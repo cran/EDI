@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+
+<html>
+
+<head>
+
+<meta charset="utf-8" />
+<meta name="generator" content="pandoc" />
+<meta http-equiv="X-UA-Compatible" content="IE=EDGE" />
+
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+
+
+<title>Notation Glossary</title>
+
+<script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
+// be compatible with the behavior of Pandoc < 2.8).
+document.addEventListener('DOMContentLoaded', function(e) {
+  var hs = document.querySelectorAll("div.section[class*='level'] > :first-child");
+  var i, h, a;
+  for (i = 0; i < hs.length; i++) {
+    h = hs[i];
+    if (!/^h[1-6]$/i.test(h.tagName)) continue;  // it should be a header h1-h6
+    a = h.attributes;
+    while (a.length > 0) h.removeAttribute(a[0].name);
+  }
+});
+</script>
+
+<style type="text/css">
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+span.underline{text-decoration: underline;}
+div.column{display: inline-block; vertical-align: top; width: 50%;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+</style>
+
+
+
+
+
+
+
+<style type="text/css">body {
+background-color: #fff;
+margin: 1em auto;
+max-width: 700px;
+overflow: visible;
+padding-left: 2em;
+padding-right: 2em;
+font-family: "Open Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+font-size: 14px;
+line-height: 1.35;
+}
+#TOC {
+clear: both;
+margin: 0 0 10px 10px;
+padding: 4px;
+width: 400px;
+border: 1px solid #CCCCCC;
+border-radius: 5px;
+background-color: #f6f6f6;
+font-size: 13px;
+line-height: 1.3;
+}
+#TOC .toctitle {
+font-weight: bold;
+font-size: 15px;
+margin-left: 5px;
+}
+#TOC ul {
+padding-left: 40px;
+margin-left: -1.5em;
+margin-top: 5px;
+margin-bottom: 5px;
+}
+#TOC ul ul {
+margin-left: -2em;
+}
+#TOC li {
+line-height: 16px;
+}
+table {
+margin: 1em auto;
+border-width: 1px;
+border-color: #DDDDDD;
+border-style: outset;
+border-collapse: collapse;
+}
+table th {
+border-width: 2px;
+padding: 5px;
+border-style: inset;
+}
+table td {
+border-width: 1px;
+border-style: inset;
+line-height: 18px;
+padding: 5px 5px;
+}
+table, table th, table td {
+border-left-style: none;
+border-right-style: none;
+}
+table thead, table tr.even {
+background-color: #f7f7f7;
+}
+p {
+margin: 0.5em 0;
+}
+blockquote {
+background-color: #f6f6f6;
+padding: 0.25em 0.75em;
+}
+hr {
+border-style: solid;
+border: none;
+border-top: 1px solid #777;
+margin: 28px 0;
+}
+dl {
+margin-left: 0;
+}
+dl dd {
+margin-bottom: 13px;
+margin-left: 13px;
+}
+dl dt {
+font-weight: bold;
+}
+ul {
+margin-top: 0;
+}
+ul li {
+list-style: circle outside;
+}
+ul ul {
+margin-bottom: 0;
+}
+pre, code {
+background-color: #f7f7f7;
+border-radius: 3px;
+color: #333;
+white-space: pre-wrap; 
+}
+pre {
+border-radius: 3px;
+margin: 5px 0px 10px 0px;
+padding: 10px;
+}
+pre:not([class]) {
+background-color: #f7f7f7;
+}
+code {
+font-family: Consolas, Monaco, 'Courier New', monospace;
+font-size: 85%;
+}
+p > code, li > code {
+padding: 2px 0px;
+}
+div.figure {
+text-align: center;
+}
+img {
+background-color: #FFFFFF;
+padding: 2px;
+border: 1px solid #DDDDDD;
+border-radius: 3px;
+border: 1px solid #CCCCCC;
+margin: 0 5px;
+}
+h1 {
+margin-top: 0;
+font-size: 35px;
+line-height: 40px;
+}
+h2 {
+border-bottom: 4px solid #f7f7f7;
+padding-top: 10px;
+padding-bottom: 2px;
+font-size: 145%;
+}
+h3 {
+border-bottom: 2px solid #f7f7f7;
+padding-top: 10px;
+font-size: 120%;
+}
+h4 {
+border-bottom: 1px solid #f7f7f7;
+margin-left: 8px;
+font-size: 105%;
+}
+h5, h6 {
+border-bottom: 1px solid #ccc;
+font-size: 105%;
+}
+a {
+color: #0033dd;
+text-decoration: none;
+}
+a:hover {
+color: #6666ff; }
+a:visited {
+color: #800080; }
+a:visited:hover {
+color: #BB00BB; }
+a[href^="http:"] {
+text-decoration: underline; }
+a[href^="https:"] {
+text-decoration: underline; }
+
+code > span.kw { color: #555; font-weight: bold; } 
+code > span.dt { color: #902000; } 
+code > span.dv { color: #40a070; } 
+code > span.bn { color: #d14; } 
+code > span.fl { color: #d14; } 
+code > span.ch { color: #d14; } 
+code > span.st { color: #d14; } 
+code > span.co { color: #888888; font-style: italic; } 
+code > span.ot { color: #007020; } 
+code > span.al { color: #ff0000; font-weight: bold; } 
+code > span.fu { color: #900; font-weight: bold; } 
+code > span.er { color: #a61717; background-color: #e3d2d2; } 
+</style>
+
+
+
+
+</head>
+
+<body>
+
+
+
+
+<h1 class="title toc-ignore">Notation Glossary</h1>
+
+
+
+<p>This page collects the symbols and naming conventions used
+consistently across EDI’s <code>Design*</code>/<code>Inference*</code>
+R6 classes and their C++/Python backends, so individual
+<code>roxygen2</code>/docstring entries can link here instead of
+re-deriving notation locally. Where a symbol’s meaning is genuinely
+family-specific (e.g. <span class="math inline">\(\alpha\)</span> means
+something different for a proportional-odds ordinal model than for a
+confidence level), that is called out explicitly rather than papered
+over — EDI does not reuse a symbol across two unrelated meanings without
+flagging it.</p>
+<div id="sample-covariates-and-the-design-matrix" class="section level2">
+<h2>Sample, covariates, and the design matrix</h2>
+<table>
+<colgroup>
+<col width="50%" />
+<col width="50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Symbol</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><span class="math inline">\(n\)</span></td>
+<td>Total sample size (number of subjects in a completed/completing
+design).</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(p\)</span></td>
+<td>Number of covariate columns.</td>
+</tr>
+<tr class="odd">
+<td><span class="math inline">\(X\)</span></td>
+<td>The covariate design matrix, <span class="math inline">\(n \times
+p\)</span> (or <span class="math inline">\(n \times q\)</span> after
+intercept/expansion), as consumed by a <code>fast_*</code> C++ backend.
+Whether <span class="math inline">\(X\)</span> includes an intercept
+column is backend-specific and is stated per function — some
+(e.g. <code>fast_coxph_regression_cpp</code>) never take one because the
+model has none; others expect the caller to add it.</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(x_i\)</span></td>
+<td>Row <span class="math inline">\(i\)</span> of <span class="math inline">\(X\)</span>: subject <span class="math inline">\(i\)</span>’s covariate vector (as a column vector
+in formulas, <span class="math inline">\(x_i^\top\beta\)</span>).</td>
+</tr>
+<tr class="odd">
+<td><span class="math inline">\(\eta_i\)</span></td>
+<td>The linear predictor for subject <span class="math inline">\(i\)</span>, <span class="math inline">\(\eta_i =
+x_i^\top\beta\)</span> (or with a treatment/offset term folded in, per
+model).</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div id="treatment-assignment" class="section level2">
+<h2>Treatment assignment</h2>
+<table>
+<colgroup>
+<col width="50%" />
+<col width="50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Symbol</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><span class="math inline">\(W\)</span> / <code>w</code></td>
+<td>The treatment assignment vector, length <span class="math inline">\(n\)</span>. <strong>Public convention throughout
+the package: <span class="math inline">\(\{0,1\}\)</span> encoding,
+<span class="math inline">\(1\)</span> = treated, <span class="math inline">\(0\)</span> = control</strong> (see
+<code>?Design</code>, “Details”). Every <code>Design</code> public
+method that returns or accepts <code>w</code> (<code>get_w()</code>,
+<code>draw_ws_according_to_design()</code>, …) uses this encoding.</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(w_i\)</span></td>
+<td>Subject <span class="math inline">\(i\)</span>’s treatment
+indicator, <span class="math inline">\(w_i \in \{0,1\}\)</span>.</td>
+</tr>
+<tr class="odd">
+<td>Signed recoding</td>
+<td>A handful of variance estimators (<code>InferenceIncidCMH</code>,
+<code>InferenceIncidExtendedRobins</code>) recode internally to a signed
+<span class="math inline">\(\{-1,+1\}\)</span> contrast where their
+formulas require it. This recoding is local to those classes and does
+not change the public <span class="math inline">\(\{0,1\}\)</span>
+convention.</td>
+</tr>
+<tr class="even">
+<td><code>SimulationFramework</code> custom hooks</td>
+<td><code>custom_apply_treatment_and_noise</code>/<code>make_estimand_fn</code>
+receive <code>w</code> in <span class="math inline">\(\{-1,+1\}\)</span>
+format for historical reasons specific to that framework’s internal DGP
+machinery; convert with <code>(w+1)/2</code> to get the <span class="math inline">\(\{0,1\}\)</span> convention used everywhere else.
+This is a documented, isolated exception, not evidence the package-wide
+convention is inconsistent.</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div id="response-censoring-and-the-yy_ly_r-schema" class="section level2">
+<h2>Response, censoring, and the
+<code>y</code>/<code>y_L</code>/<code>y_R</code> schema</h2>
+<table>
+<colgroup>
+<col width="50%" />
+<col width="50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Symbol</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><span class="math inline">\(Y\)</span> / <code>y</code></td>
+<td>The (exact, uncensored) response vector. Scale/type depends on
+<code>response_type</code>: continuous, incidence (binary), count
+(non-negative integer), proportion (in <span class="math inline">\((0,1)\)</span> or <span class="math inline">\([0,1]\)</span>), ordinal (categorical, coded <span class="math inline">\(1,\dots,K\)</span>), or survival (a time).</td>
+</tr>
+<tr class="even">
+<td><code>y_L</code>, <code>y_R</code></td>
+<td>For interval-censored survival responses, the lower/upper bounds of
+the interval a subject’s true event time is known to fall in. Supplied
+<strong>XOR</strong> with <code>y</code> on
+<code>Design$add_one_subject_response()</code>: a subject has either an
+exact <code>y</code> or a censored <code>(y_L, y_R)</code> pair, never
+both, never just one bound. Right-censored: <code>y_L</code> = last
+known survival time, <code>y_R = Inf</code>. Left-censored:
+<code>y_L = 0</code>.</td>
+</tr>
+<tr class="odd">
+<td><code>dead</code></td>
+<td>The event/censoring indicator used by the survival-specific
+C++/Python backends and simulation DGP: <code>1</code> = event observed
+(maps to an exact <code>y</code>), <code>0</code> = right-censored (maps
+to <code>y_L = y</code>, <code>y_R = Inf</code>). This is the DGP-facing
+two-column contract that <code>Design</code>’s three-column
+<code>y</code>/<code>y_L</code>/<code>y_R</code> storage schema is
+bridged to/from (see <code>dead_to_response_bounds()</code> in
+<code>other_helpers.R</code>).</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(\delta_i\)</span></td>
+<td>An event/censoring indicator in survival <em>model</em> notation
+(Cox partial likelihood, martingale residuals) — the modeling-formula
+analogue of <code>dead</code>. Not to be confused with the
+null-hypothesis <span class="math inline">\(\delta\)</span> below; which
+meaning applies is always clear from context (a per-subject subscript
+<span class="math inline">\(\delta_i\)</span> is always the censoring
+indicator, an unsubscripted <span class="math inline">\(\delta\)</span>
+in a hypothesis/CI context is always the null value).</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div id="coefficients-and-treatment-effects" class="section level2">
+<h2>Coefficients and treatment effects</h2>
+<table>
+<colgroup>
+<col width="50%" />
+<col width="50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Symbol</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><span class="math inline">\(\beta\)</span></td>
+<td>A regression coefficient vector, same order as the columns of the
+design matrix it multiplies.</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(\hat\beta\)</span></td>
+<td>The fitted (maximum-likelihood, or otherwise estimated) coefficient
+vector.</td>
+</tr>
+<tr class="odd">
+<td><span class="math inline">\(\beta_T\)</span></td>
+<td>The treatment-effect coefficient specifically — the entry of <span class="math inline">\(\beta\)</span> multiplying the treatment column.
+Its position is passed explicitly to C++/Python backends as
+<code>j_treat</code>/<code>j_T</code> (1-based in R/Rcpp, 0-based in the
+Python bindings — always stated per function).</td>
+</tr>
+<tr class="even">
+<td><code>ssq_b_j</code> / <code>ssq_b_T</code></td>
+<td>The estimated variance of <span class="math inline">\(\hat\beta_j\)</span> (generically, index
+<code>j</code>) or specifically of <span class="math inline">\(\hat\beta_T\)</span>;
+<code>se_beta_hat</code>/<code>s_beta_hat_T</code> is its square root,
+the standard error.</td>
+</tr>
+<tr class="odd">
+<td><span class="math inline">\(\alpha_k\)</span></td>
+<td><strong>Ordinal-model context only:</strong> the <span class="math inline">\(k\)</span>-th cumulative-category
+threshold/intercept in a proportional-odds, adjacent-category,
+continuation-ratio, or stereotype-logit model, <span class="math inline">\(k = 1,\dots,K-1\)</span>, with <span class="math inline">\(\alpha_1 &lt; \cdots &lt; \alpha_{K-1}\)</span>
+enforced (directly, or via a log-difference reparameterization during
+optimization). <strong>Not</strong> the same symbol as the significance
+level below — always disambiguated by whether the surrounding text is
+about an ordinal model’s thresholds or about a confidence level.</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(\alpha\)</span> (no subscript)</td>
+<td><strong>Inference context:</strong> the significance level; a
+computed interval has nominal coverage <span class="math inline">\(1-\alpha\)</span>, and <span class="math inline">\(H_0\)</span> is rejected at level <span class="math inline">\(\alpha\)</span> when a two-sided p-value is <span class="math inline">\(&lt; \alpha\)</span>.</td>
+</tr>
+<tr class="odd">
+<td><span class="math inline">\(\delta\)</span></td>
+<td>The null value a hypothesis test or confidence-interval inversion is
+built around: <span class="math inline">\(H_0: \theta = \delta\)</span>
+for the estimand <span class="math inline">\(\theta\)</span> (a risk
+difference, mean difference, quantile shift, etc.), with <span class="math inline">\(\delta = 0\)</span> the default “no effect” null
+used by <code>compute_asymp_two_sided_pval(delta = 0)</code>-style
+methods package-wide. Confidence intervals are obtained by inverting the
+test over a grid/bisection of candidate <span class="math inline">\(\delta\)</span> values (see
+<code>mn_ci_cpp</code>, <code>newcombe_independent_ci_cpp</code>, and
+the various <code>compute_rand_confidence_interval()</code>
+implementations).</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(\tau\)</span></td>
+<td>The target quantile in a quantile-regression class
+(<code>InferenceContinQuantileRegr</code>,
+<code>InferencePropQuantileRegr</code>, and their KK variants), <span class="math inline">\(0 &lt; \tau &lt; 1\)</span>; <span class="math inline">\(\tau = 0.5\)</span> (the default) is the
+median.</td>
+</tr>
+<tr class="odd">
+<td><span class="math inline">\(\phi\)</span></td>
+<td>The precision parameter of a beta-distributed response
+(<code>fast_beta_regression</code>/<code>InferencePropBetaRegr</code>;
+larger <span class="math inline">\(\phi\)</span> = less dispersion
+around the mean <span class="math inline">\(\mu\)</span>), optimized on
+the log scale (<code>log_phi</code>) for positivity.</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(\theta\)</span></td>
+<td>The dispersion/shape parameter of a negative-binomial response
+(<code>fast_neg_bin</code>/<code>InferenceCountNegBin</code>; NB2
+parameterization, <span class="math inline">\(\mathrm{Var}(Y) = \mu +
+\mu^2/\theta\)</span>, smaller <span class="math inline">\(\theta\)</span> = more overdispersion relative to
+Poisson), optimized on the log scale (<code>log_theta</code>).</td>
+</tr>
+<tr class="odd">
+<td><span class="math inline">\(\sigma\)</span> /
+<code>log_sigma</code></td>
+<td>The standard deviation of a Gaussian random effect (frailty, random
+intercept) in a GLMM/mixed-model backend
+(<code>fast_ordinal_glmm</code>, <code>fast_poisson_glmm</code>,
+<code>fast_gaussian_lmm</code>, <code>fast_weibull_frailty</code>, …),
+always optimized on the log scale and typically clamped to <span class="math inline">\([-\texttt{max\_abs\_log\_sigma},
+\texttt{max\_abs\_log\_sigma}]\)</span> during optimization to keep
+Gauss-Hermite quadrature well-behaved.</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div id="design-structure-blocks-matched-pairs-clusters-and-the-reservoir" class="section level2">
+<h2>Design structure: blocks, matched pairs, clusters, and the
+reservoir</h2>
+<table>
+<colgroup>
+<col width="50%" />
+<col width="50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Symbol</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>m</code></td>
+<td>A per-subject integer vector of block (or matched-pair) identifiers:
+subjects sharing the same value of <code>m</code> are in the same
+block/pair. Populated either directly (a supplied <code>m</code>
+argument) or computed internally
+(e.g. <code>DesignFixedBinaryMatch</code>’s non-bipartite matching); the
+only sanctioned way to assign it outside <code>design_*.R</code> is
+<code>set_m()</code>.</td>
+</tr>
+<tr class="even">
+<td>Block</td>
+<td>A group of subjects (via <code>strata_cols</code>/<code>m</code>)
+that randomization or resampling respects as a unit —
+e.g. <code>DesignFixedBlocking</code> randomizes within blocks; the
+Bayesian bootstrap can draw one Dirichlet weight per block rather than
+per subject when the design’s exchangeable resampling unit is a
+block.</td>
+</tr>
+<tr class="odd">
+<td>Matched pair</td>
+<td>The special case of a block of size exactly 2, with within-pair
+treatment randomization (<code>DesignFixedBinaryMatch</code>) or
+on-the-fly sequential matching (the KK family:
+<code>DesignSeqOneByOneKK14</code>/<code>KK21</code>/<code>KK21stepwise</code>).
+“Matched-pair” inference classes
+(<code>InferenceIncidKKCondLogitOneLik</code> and friends) condition out
+the pair’s nuisance intercept via a conditional-logit-style
+likelihood.</td>
+</tr>
+<tr class="even">
+<td>Reservoir (subjects)</td>
+<td>In a sequential KK-matched design, subjects who have not yet been
+paired at the time an allocation decision is needed — they are assigned
+via the design’s fallback (unmatched) randomization rule rather than
+within-pair randomization, and are the “concordant”/marginal-model
+component in combined pair-plus-reservoir inference kernels
+(<code>fast_cpoisson_combined</code>,
+<code>fast_clogit_plus_glmm</code>), contrasted with the
+“discordant”/matched-pair component.</td>
+</tr>
+<tr class="odd">
+<td>Cluster</td>
+<td>A group of subjects sharing a <code>cluster_col</code> value,
+randomized/resampled as a unit at the whole-cluster level
+(<code>DesignFixedCluster</code>, <code>DesignFixedBlockedCluster</code>
+— the latter combines cluster-level and block-level structure,
+strata-then-cluster).</td>
+</tr>
+<tr class="even">
+<td><code>group_id</code></td>
+<td>The generic per-row grouping identifier passed to GLMM/frailty C++
+backends (<code>fast_ordinal_glmm</code>,
+<code>fast_poisson_glmm</code>, <code>fast_weibull_frailty</code>, …)
+identifying which rows share a random effect — the member-level analogue
+of a block/pair/cluster ID for backends that don’t themselves know
+whether the grouping is a matched pair or something else.</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div id="resampling-and-randomization" class="section level2">
+<h2>Resampling and randomization</h2>
+<table>
+<colgroup>
+<col width="50%" />
+<col width="50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Symbol</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>B_boot</code> / <code>num_boot</code></td>
+<td>Number of nonparametric or Bayesian bootstrap resamples.</td>
+</tr>
+<tr class="even">
+<td><code>r_rand</code> / <code>r</code></td>
+<td>Number of randomization-distribution draws (permutations of
+<code>w</code> consistent with the design) used for a randomization
+p-value or as bisection steps of a randomization-based confidence
+interval.</td>
+</tr>
+<tr class="odd">
+<td>Bootstrap weights</td>
+<td>Nonparametric bootstrap: implicit multinomial resample counts (one
+full resample = drawing <span class="math inline">\(n\)</span>
+subjects/blocks with replacement). Bayesian bootstrap: explicit
+Dirichlet<span class="math inline">\((1,\dots,1)\)</span> weights, one
+per exchangeable resampling unit (subject or block — whichever the
+design supports; see <code>subject_or_block_weights</code> on
+<code>compute_estimate_with_bootstrap_weights()</code> methods
+package-wide), summing to <span class="math inline">\(n\)</span> (or the
+unit count) in expectation, used to reweight every subject’s/block’s
+contribution to the estimating equations rather than physically
+resampling rows.</td>
+</tr>
+<tr class="even">
+<td>Randomization permutation</td>
+<td>One re-draw of <code>w</code> from the design’s own randomization
+distribution (respecting blocks/pairs/clusters exactly as the original
+design would have), used to build a reference (null or shifted-null)
+distribution for a treatment-effect statistic under <span class="math inline">\(H_0\)</span> — the basis of every
+<code>compute_rand_two_sided_pval()</code>/<code>compute_rand_confidence_interval()</code>
+implementation.</td>
+</tr>
+<tr class="odd">
+<td><code>seed</code></td>
+<td>An integer RNG seed. Supplying <code>seed</code> makes a
+design’s/simulation’s draws reproducible; every current concrete
+<code>Design</code> class is seed-reproducible (see
+<code>vignette(&quot;reproducibility&quot;)</code> for the mechanism, including
+<code>DesignFixedGreedyDOptimal</code>’s local-generator approach and
+<code>DesignFixedGreedy</code>’s parallel-safe per-thread seeding).</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div id="treatment-effect-scales" class="section level2">
+<h2>Treatment-effect scales</h2>
+<p>The estimand returned by <code>compute_estimate()</code> (and the
+scale a confidence interval/p-value is computed on) is family-specific;
+individual class documentation states which of these applies, but as a
+map:</p>
+<table>
+<colgroup>
+<col width="50%" />
+<col width="50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Response family</th>
+<th>Typical effect scale</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Continuous</td>
+<td>Mean difference, or a quantile shift (<code>tau</code>-quantile
+regression)</td>
+</tr>
+<tr class="even">
+<td>Incidence (binary)</td>
+<td>Risk difference, log risk ratio, or log odds ratio, depending on the
+link (identity/log/logit)</td>
+</tr>
+<tr class="odd">
+<td>Count</td>
+<td>Log rate ratio (Poisson/NegBin log link)</td>
+</tr>
+<tr class="even">
+<td>Proportion</td>
+<td>Difference in standardized (G-computation) mean, or a logit-scale
+quantile shift</td>
+</tr>
+<tr class="odd">
+<td>Survival</td>
+<td>Log hazard ratio (Cox-family), log-time ratio (Weibull AFT), RMST
+difference, or a KM-median difference</td>
+</tr>
+<tr class="even">
+<td>Ordinal</td>
+<td>A cumulative-log-odds shift (proportional-odds <span class="math inline">\(\beta\)</span>), a mean-rank/ridit statistic, or a
+standardized mean-category-score difference (G-computation)</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div id="transformed-outcomes" class="section level2">
+<h2>Transformed outcomes</h2>
+<p>Several inference classes work on a transformed scale internally
+while reporting the estimand on that same transformed scale (never
+silently back-transforming to the raw scale unless the class’s own
+documentation says so):</p>
+<ul>
+<li><strong>Logit transform</strong>
+(<code>logit()</code>/<code>inv_logit()</code> in
+<code>other_helpers.R</code>): used to map a proportion/incidence
+response to the real line before applying continuous-response machinery
+(e.g. <code>InferencePropQuantileRegr</code> fits quantile regression on
+<code>logit(y)</code>, so its estimand is a log-odds-ratio shift, not a
+raw-scale quantile shift). Both directions clamp near the <span class="math inline">\(\{0,1\}\)</span> boundary to avoid non-finite
+values.</li>
+<li><strong>Log transform</strong>: count and rate models (Poisson,
+NegBin, log-binomial) use a log link, so coefficients are log rate/risk
+ratios unless exponentiated in the returned summary.</li>
+<li><strong>Quantile transform</strong>:
+<code>InferenceContinQuantileRegr</code>/
+<code>InferencePropQuantileRegr</code> report a shift in the response’s
+<code>tau</code>-quantile (on the logit scale for the proportion
+variant), not a mean difference.</li>
+</ul>
+</div>
+<div id="where-this-glossary-does-not-apply" class="section level2">
+<h2>Where this glossary does not apply</h2>
+<p>This page documents the <em>package-wide</em> conventions. A small
+number of low-level numerical kernels (<code>fast_pchisq_upper</code>,
+<code>fast_qnorm</code>, and other <code>fast_*</code> math utilities in
+<code>bindings_fast_math.cpp</code>/<code>fast_math_utils.cpp</code>)
+use single-letter mathematical arguments (<code>x</code>,
+<code>p</code>, <code>df</code>, <code>a</code>, <code>b</code>) with
+their ordinary textbook meanings, unrelated to the design/inference
+notation above; those are documented locally on each function
+instead.</p>
+</div>
+
+
+
+<!-- code folding -->
+
+
+<!-- dynamically load mathjax for compatibility with self-contained -->
+<script>
+  (function () {
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src  = "https://mathjax.rstudio.com/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML";
+    document.getElementsByTagName("head")[0].appendChild(script);
+  })();
+</script>
+
+</body>
+</html>

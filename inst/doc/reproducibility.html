@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+
+<html>
+
+<head>
+
+<meta charset="utf-8" />
+<meta name="generator" content="pandoc" />
+<meta http-equiv="X-UA-Compatible" content="IE=EDGE" />
+
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+
+
+<title>Reproducibility: RNG and Seed Conventions</title>
+
+<script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
+// be compatible with the behavior of Pandoc < 2.8).
+document.addEventListener('DOMContentLoaded', function(e) {
+  var hs = document.querySelectorAll("div.section[class*='level'] > :first-child");
+  var i, h, a;
+  for (i = 0; i < hs.length; i++) {
+    h = hs[i];
+    if (!/^h[1-6]$/i.test(h.tagName)) continue;  // it should be a header h1-h6
+    a = h.attributes;
+    while (a.length > 0) h.removeAttribute(a[0].name);
+  }
+});
+</script>
+
+<style type="text/css">
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+span.underline{text-decoration: underline;}
+div.column{display: inline-block; vertical-align: top; width: 50%;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+</style>
+
+
+
+
+
+
+
+<style type="text/css">body {
+background-color: #fff;
+margin: 1em auto;
+max-width: 700px;
+overflow: visible;
+padding-left: 2em;
+padding-right: 2em;
+font-family: "Open Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+font-size: 14px;
+line-height: 1.35;
+}
+#TOC {
+clear: both;
+margin: 0 0 10px 10px;
+padding: 4px;
+width: 400px;
+border: 1px solid #CCCCCC;
+border-radius: 5px;
+background-color: #f6f6f6;
+font-size: 13px;
+line-height: 1.3;
+}
+#TOC .toctitle {
+font-weight: bold;
+font-size: 15px;
+margin-left: 5px;
+}
+#TOC ul {
+padding-left: 40px;
+margin-left: -1.5em;
+margin-top: 5px;
+margin-bottom: 5px;
+}
+#TOC ul ul {
+margin-left: -2em;
+}
+#TOC li {
+line-height: 16px;
+}
+table {
+margin: 1em auto;
+border-width: 1px;
+border-color: #DDDDDD;
+border-style: outset;
+border-collapse: collapse;
+}
+table th {
+border-width: 2px;
+padding: 5px;
+border-style: inset;
+}
+table td {
+border-width: 1px;
+border-style: inset;
+line-height: 18px;
+padding: 5px 5px;
+}
+table, table th, table td {
+border-left-style: none;
+border-right-style: none;
+}
+table thead, table tr.even {
+background-color: #f7f7f7;
+}
+p {
+margin: 0.5em 0;
+}
+blockquote {
+background-color: #f6f6f6;
+padding: 0.25em 0.75em;
+}
+hr {
+border-style: solid;
+border: none;
+border-top: 1px solid #777;
+margin: 28px 0;
+}
+dl {
+margin-left: 0;
+}
+dl dd {
+margin-bottom: 13px;
+margin-left: 13px;
+}
+dl dt {
+font-weight: bold;
+}
+ul {
+margin-top: 0;
+}
+ul li {
+list-style: circle outside;
+}
+ul ul {
+margin-bottom: 0;
+}
+pre, code {
+background-color: #f7f7f7;
+border-radius: 3px;
+color: #333;
+white-space: pre-wrap; 
+}
+pre {
+border-radius: 3px;
+margin: 5px 0px 10px 0px;
+padding: 10px;
+}
+pre:not([class]) {
+background-color: #f7f7f7;
+}
+code {
+font-family: Consolas, Monaco, 'Courier New', monospace;
+font-size: 85%;
+}
+p > code, li > code {
+padding: 2px 0px;
+}
+div.figure {
+text-align: center;
+}
+img {
+background-color: #FFFFFF;
+padding: 2px;
+border: 1px solid #DDDDDD;
+border-radius: 3px;
+border: 1px solid #CCCCCC;
+margin: 0 5px;
+}
+h1 {
+margin-top: 0;
+font-size: 35px;
+line-height: 40px;
+}
+h2 {
+border-bottom: 4px solid #f7f7f7;
+padding-top: 10px;
+padding-bottom: 2px;
+font-size: 145%;
+}
+h3 {
+border-bottom: 2px solid #f7f7f7;
+padding-top: 10px;
+font-size: 120%;
+}
+h4 {
+border-bottom: 1px solid #f7f7f7;
+margin-left: 8px;
+font-size: 105%;
+}
+h5, h6 {
+border-bottom: 1px solid #ccc;
+font-size: 105%;
+}
+a {
+color: #0033dd;
+text-decoration: none;
+}
+a:hover {
+color: #6666ff; }
+a:visited {
+color: #800080; }
+a:visited:hover {
+color: #BB00BB; }
+a[href^="http:"] {
+text-decoration: underline; }
+a[href^="https:"] {
+text-decoration: underline; }
+
+code > span.kw { color: #555; font-weight: bold; } 
+code > span.dt { color: #902000; } 
+code > span.dv { color: #40a070; } 
+code > span.bn { color: #d14; } 
+code > span.fl { color: #d14; } 
+code > span.ch { color: #d14; } 
+code > span.st { color: #d14; } 
+code > span.co { color: #888888; font-style: italic; } 
+code > span.ot { color: #007020; } 
+code > span.al { color: #ff0000; font-weight: bold; } 
+code > span.fu { color: #900; font-weight: bold; } 
+code > span.er { color: #a61717; background-color: #e3d2d2; } 
+</style>
+
+
+
+
+</head>
+
+<body>
+
+
+
+
+<h1 class="title toc-ignore">Reproducibility: RNG and Seed
+Conventions</h1>
+
+
+
+<p>EDI draws randomness in several different places — design allocation,
+non-parametric/Bayesian/parametric bootstrap, randomization-based
+inference, and Monte Carlo simulation — from several different RNG
+sources (R’s own generator, a portable C++ reimplementation of it, and,
+in exactly two documented cases, hardware entropy that is <em>not</em>
+reproducible at all). This page is the single place that explains which
+mechanism applies where, so individual class/function documentation can
+link here instead of repeating it. See
+<code>vignette(&quot;notation-glossary&quot;)</code> for the symbols referenced
+below.</p>
+<div id="the-default-case-seed-sets-rs-own-rng-state-once" class="section level2">
+<h2>The default case: <code>seed</code> sets R’s own RNG state once</h2>
+<p>Every <code>Design</code> constructor accepts a <code>seed</code>
+argument. Internally this does <strong>not</strong> call
+<code>set.seed()</code> immediately; it stores <code>private$seed</code>
+and calls <code>private$maybe_set_seed()</code> —
+<code>if (!is.null(private$seed)) set.seed(private$seed)</code> — once,
+immediately before each call that consumes randomness
+(<code>draw_ws_raw()</code>/<code>assign_w_to_all_subjects()</code>).
+This means:</p>
+<ul>
+<li>Two designs constructed with the same <code>seed</code> and then
+drawn from once each produce identical allocations.</li>
+<li>Calling a draw method a second time on the <em>same</em> object
+re-seeds again (since <code>maybe_set_seed()</code> runs before every
+draw), so it reproduces the <strong>first</strong> draw again rather
+than advancing to a fresh one — draws are not incremented automatically
+across repeated calls on one object. If you want <code>r</code>
+independent replicate columns, request them in one call
+(<code>draw_ws_according_to_design(r)</code>), not via <code>r</code>
+separate single-draw calls.</li>
+<li><code>seed = NULL</code> (the default) leaves R’s ambient RNG state
+untouched — draws consume whatever state R’s global stream happens to be
+in, exactly like any other call to
+<code>sample()</code>/<code>runif()</code>.</li>
+</ul>
+<p>This is the mechanism behind the overwhelming majority of
+<code>Design</code> subclasses (<code>DesignFixedBernoulli</code>,
+<code>DesignFixedFactorial</code>, <code>DesignFixedBlocking</code>, the
+<code>DesignSeqOneByOne*</code> family, etc.). Three design families
+implement “seed means R’s <code>set.seed()</code> governs the draw” via
+a different, local-generator mechanism, documented in detail below:
+<code>DesignFixedGreedy</code> (parallel-safe per-thread generators),
+<code>DesignFixedGreedyDOptimal</code> (a single local generator seeded
+from R’s stream), and <code>DesignFixedOptimal</code> (per-chain
+generators for its annealing solver plus an R-level mirror coin; see its
+own subsection below). Every concrete design is seed-reproducible; the
+package currently has no exceptions.</p>
+</div>
+<div id="designfixedoptimal-deterministic-solves-seeded-coin-and-chains" class="section level2">
+<h2><code>DesignFixedOptimal</code>: deterministic solves, seeded coin
+and chains</h2>
+<p><code>DesignFixedOptimal</code> computes one optimal allocation
+rather than drawing from a randomization distribution, so most of its
+“draw” is not random at all:</p>
+<ul>
+<li><strong>The exact <code>&quot;ompr&quot;</code> MILP path is fully
+deterministic</strong> — same data, same arguments, same allocation, no
+RNG consumed by the solve itself.</li>
+<li><strong>The mirror coin is R-seeded.</strong> With
+<code>mirror_coin = TRUE</code> (the default) and a verified co-optimal
+mirror at <code>prob_T = 0.5</code>, one <code>runif(1)</code> draw from
+R’s live stream decides between <code>w*</code> and <code>1 - w*</code>.
+Under the constructor’s <code>seed</code>, <code>maybe_set_seed()</code>
+runs before the solve, so the flip is reproducible; the MILP path is
+therefore “deterministic up to the seeded label flip.”</li>
+<li><strong>The annealing solver seeds one <code>edi_rng::RRng</code>
+per chain</strong> (not per thread), each from one
+<code>R::unif_rand()</code> draw before the parallel region — so a given
+<code>set.seed()</code> reproduces the identical search under
+<strong>any</strong> OpenMP thread count, a deliberately stronger
+guarantee than <code>DesignFixedGreedy</code>’s per-thread seeding. When
+<code>initial_temp</code> is auto-calibrated, the calibration probe also
+consumes R’s stream (and is therefore covered by the same seed).
+Annealing carries certificate <code>&quot;annealing_converged&quot;</code>, never
+<code>&quot;global&quot;</code>: Hajek (1988) guarantees convergence in
+probability only under a logarithmic cooling schedule, and the practical
+geometric schedule used here is asymptotically motivated, not a
+finite-time proof.</li>
+<li><strong>BRT replicates replay the coin-inclusive mechanism</strong>:
+each replicate’s re-optimization (reduced annealing by default,
+<code>solver_args$brt_*</code>) and its own mirror flip consume the
+worker’s seeded stream, so bootstrap randomization p-values are
+reproducible under <code>set.seed()</code> like every other BRT in the
+package.</li>
+</ul>
+</div>
+<div id="the-portable-cross-language-rng-edi_rngrrng" class="section level2">
+<h2>The portable cross-language RNG: <code>edi_rng::RRng</code></h2>
+<p>Most C++ backends that need bulk random draws (Pocock-Simon
+minimization’s <code>pocock_simon_assign_cpp</code>, the bootstrap-index
+generators
+<code>bootstrap_indices.cpp</code>/<code>bootstrap_match_indices.cpp</code>,
+weighted-distance sampling, and others) do <strong>not</strong> call
+back into R’s <code>unif_rand()</code> for every individual draw — that
+has real per-call overhead. Instead they use a two-step pattern:</p>
+<ol style="list-style-type: decimal">
+<li>Draw <strong>exactly one</strong> value from R’s live RNG stream via
+<code>R::unif_rand()</code>, and convert it to a 32-bit integer seed
+(<code>edi_rng::seed_from_unif01()</code>).</li>
+<li>Seed a fresh <code>edi_rng::RRng</code> instance
+(<code>RNG.h</code>) from that one integer, and do every subsequent draw
+against that instance instead of R’s own generator.</li>
+</ol>
+<p><code>edi_rng::RRng</code> is a <strong>portable, from-scratch
+reimplementation of R’s own Mersenne-Twister + Inversion
+generator</strong> (not a wrapper around it) — the same generator,
+byte-for-byte, callable from C++ or Python without linking against R’s
+runtime. This is what makes a given seed produce <strong>identical draws
+in R and in the Python bindings (<code>edi_kernels</code>)</strong>
+using the same core, and is why individual function docstrings describe
+this as “seeded from one <code>R::unif_rand()</code> draw into
+<code>edi_rng::RRng</code>.”</p>
+<p><strong>Consequence worth internalizing:</strong> because only one
+<code>unif_rand()</code> value is consumed from R’s stream per call, R’s
+own <code>.Random.seed</code> afterward has advanced by exactly one
+draw, not by however many draws happened inside the C++ function — so
+R-level code interleaving several such calls still gets a well-defined,
+reproducible (if not obviously predictable) sequence of R-level draws in
+between them.</p>
+<div id="the-one-documented-exception-continuing-rs-live-stream-bit-for-bit" class="section level3">
+<h3>The one documented exception: continuing R’s live stream
+bit-for-bit</h3>
+<p><code>pocock_simon_redraw_w_cpp</code> is the <strong>only</strong>
+function in the package that does <em>not</em> use the one-draw-seeded
+pattern above. It instead reads R’s live <code>.Random.seed</code>
+directly, continues R’s Mersenne-Twister stream exactly where it left
+off for every draw inside the loop, and writes the advanced state back
+to <code>.Random.seed</code> when done — so its output is bit-identical
+to what a subject-by-subject R-level loop calling
+<code>unif_rand()</code> directly would have produced (verified against
+an independent pure-R reference implementation in
+<code>test-pocock-simon-redraw-buffers.R</code>). This requires
+<code>RNGkind(c(&quot;Mersenne-Twister&quot;, &quot;Inversion&quot;))</code> — R’s default —
+and errors if <code>.Random.seed</code> is not the expected 626-element
+Mersenne-Twister state vector (e.g. if <code>RNGkind()</code> was
+changed). Every other Pocock-Simon/bootstrap function in the package
+uses the one-draw-seeded independent-<code>RRng</code> pattern instead,
+specifically so that it does <em>not</em> need to make this assumption
+about <code>.Random.seed</code>’s internal shape.</p>
+</div>
+</div>
+<div id="seed-reproducible-via-a-local-generator-designfixedgreedydoptimal" class="section level2">
+<h2>Seed-reproducible via a local generator:
+<code>DesignFixedGreedyDOptimal</code></h2>
+<p>Historical note: the two classes this design merges
+(<code>DesignFixedAOptimal</code>/<code>DesignFixedDOptimal</code>)
+originally seeded their exchange-search kernels’ initial random shuffles
+from <code>std::random_device</code> (hardware entropy), which made
+their draws genuinely not reproducible via <code>seed</code>. The RNG
+migration (see the SEXP-removal spec’s RNG section) replaced that with a
+local <code>edi_rng::RRng</code> generator seeded from R’s own stream
+(<code>R::unif_rand()</code>) inside
+<code>d_optimal_search_cpp()</code>/<code>a_optimal_search_cpp()</code>,
+and the merged <code>DesignFixedGreedyDOptimal</code> class inherits
+that behavior: <strong>repeated calls with the same <code>seed</code>
+return identical allocations</strong> (verified empirically in
+<code>test-greedy-d-optimal-merged.R</code>, and reflected in the
+<code>seed_reproducible_draw</code> registry field). Because
+randomization-based inference
+(<code>compute_rand_two_sided_pval()</code>,
+<code>compute_rand_confidence_interval()</code>) generates its reference
+distribution by calling the design’s own
+<code>draw_ws_according_to_design()</code> (see below), randomization
+p-values/CIs against this design are exactly reproducible with
+<code>seed</code> set, like every other design’s.</p>
+</div>
+<div id="seed-reproducible-despite-being-parallel-designfixedgreedy" class="section level2">
+<h2>Seed-reproducible despite being parallel:
+<code>DesignFixedGreedy</code></h2>
+<p><code>DesignFixedGreedy</code>‘s search
+(<code>greedy_design_search_cpp()</code>) runs <code>r</code>
+independent searches in parallel via OpenMP, each with its own
+<code>std::mt19937</code> generator — but unlike the A-/D-optimal
+kernels, these per-thread generators are <strong>seeded from R’s own RNG
+state</strong> (<code>GetRNGstate()</code>/<code>unif_rand()</code>)
+<strong>before the parallel region begins</strong>, so
+<code>private$maybe_set_seed()</code> does govern the resulting
+allocation, and the result is identical regardless of how many OpenMP
+threads (<code>RhpcBLASctl</code>/ <code>set_num_cores()</code>) are
+actually used at draw time. This is the template other designs’ parallel
+kernels should follow if they need both speed and seed-reproducibility
+simultaneously — draw all per-worker seeds from R’s stream up front,
+before fanning out.</p>
+</div>
+<div id="randomization-inference-reuses-the-designs-own-draw-mechanism" class="section level2">
+<h2>Randomization inference reuses the design’s own draw mechanism</h2>
+<p><code>InferenceRand</code>’s <code>generate_permutations(r)</code>
+does not implement its own permutation-drawing logic; it duplicates the
+design object (<code>des_obj$duplicate()</code>) and calls that
+duplicate’s <code>draw_ws_according_to_design(r)</code> — the exact same
+entry point <code>assign_w_to_all_subjects()</code> uses.
+Consequences:</p>
+<ul>
+<li><strong>RNG/seed-reproducibility of a randomization p-value or CI is
+exactly whatever the underlying <code>Design</code> subclass’s
+is</strong> — and every concrete design is currently seed-reproducible
+(see above).</li>
+<li><strong>Draw reuse / caching:</strong> the generated permutation
+matrix is cached, keyed on <code>r</code> and a stable signature of the
+design’s structural parameters (class, <code>n</code>,
+<code>prob_T</code>, <code>m</code>, <code>strata_cols</code>). A second
+call for the same <code>r</code> against a structurally-identical design
+reuses the cached matrix rather than drawing again — so, for example,
+computing both a randomization p-value and a randomization confidence
+interval (which internally makes several p-value evaluations at
+different <code>delta</code>) against the same object draws the
+reference permutation set <strong>once</strong>, not once per
+evaluation.</li>
+</ul>
+</div>
+<div id="bootstrap-resampling" class="section level2">
+<h2>Bootstrap resampling</h2>
+<ul>
+<li><strong>Non-parametric bootstrap:</strong> the default fallback is
+<code>sample.int(n, n, replace = TRUE)</code> — plain R-level sampling,
+governed by R’s ambient RNG state / <code>set.seed()</code> exactly like
+any base-R code. Block/pair/cluster-structured designs instead call
+<code>des_obj$draw_bootstrap_indices(bootstrap_type)</code>, which for
+most designs routes to the one-draw-seeded <code>edi_rng::RRng</code>
+C++ backends described above
+(<code>draw_matching_bootstrap_sample_cpp</code>,
+<code>stratified_bootstrap_indices_cpp</code>,
+<code>resample_group_rows_cpp</code>) — reproducible via
+<code>set.seed()</code> acting on R’s stream at the point the one
+seeding draw is taken.</li>
+<li><strong>Bayesian bootstrap:</strong> weights are drawn as
+<code>stats::rgamma(length(idx), shape = 1, rate = 1)</code>, one
+Gamma(1,1) draw per exchangeable resampling unit (subject or block),
+which is the standard construction of Dirichlet<span class="math inline">\((1,\dots,1)\)</span> weights (a Dirichlet draw is
+a Gamma<span class="math inline">\((1,1)\)</span> vector normalized to
+sum to the unit count — see <code>vignette(&quot;notation-glossary&quot;)</code>’s
+“Resampling and randomization” section). This is plain R-level
+<code>rgamma()</code>, governed by R’s ambient RNG state.</li>
+<li><strong>Parametric bootstrap / warm-start / factorization
+reuse:</strong> several inference classes cache a factorization or
+warm-start state across bootstrap replicates purely for <em>speed</em>
+(see
+<code>get_warm_start_dispatch_policy()</code>/<code>set_warm_start_dispatch_policy()</code>);
+this caching does not change which random draws are made, only how fast
+each replicate’s model fit converges.</li>
+</ul>
+</div>
+<div id="machine-dependent-performance-defaults-tune_edi_for_this_machine" class="section level2">
+<h2>Machine-dependent performance defaults:
+<code>tune_EDI_for_this_machine()</code></h2>
+<p>Every performance-policy default mentioned above — whether an
+inference class’s C++ backend uses a <code>smart_cold_start</code> OLS
+warm-up or a plain zero start, whether resampling reuses a previous
+replicate’s warm start (and at what sample size that stops paying off),
+which optimizer algorithm a family uses by default, and at what sample
+size parallel bootstrapping starts to beat serial execution — was
+measured empirically on the maintainer’s machine. These are
+<em>speed</em> judgments, not statistical ones: core count, cache sizes,
+and BLAS backend all affect which setting wins, so a default that is
+net-positive on the maintainer’s machine can be net-negative on yours,
+and vice versa.</p>
+<p><code>tune_EDI_for_this_machine()</code> re-runs those same
+benchmarks on your own hardware, keeps only the settings that win by a
+real margin (median improvement past a noise threshold, not any
+transient win), and persists the result to a per-user config file that
+every subsequent <code>library(EDI)</code> re-applies automatically.
+This does not weaken anything this vignette documents: tuning never
+changes <em>which</em> random draws are made or <em>which</em>
+estimate/CI a fit produces — only how fast it gets there. Concretely,
+every accepted change is re-fit once under both settings before being
+kept, and any disagreement in the result discards that change rather
+than applying it (the same “measure, don’t assume” discipline this
+vignette applies to RNG behavior, applied here to timing behavior). The
+one axis with a partial exception is the parallel/core-count benchmark
+itself, since forked workers draw from an independent RNG stream by
+construction — that axis compares the (core-count-invariant) point
+estimate instead of the resampling distribution, for exactly the reason
+a bootstrap CI is <em>expected</em> to differ across independent Monte
+Carlo draws.</p>
+<p>To see what has been tuned on your machine, call
+<code>get_local_EDI_optimization()</code>; to discard it and return to
+the shipped defaults, call <code>clear_local_EDI_optimization()</code>.
+Setting <code>EDI_SKIP_LOCAL_TUNING=1</code> (e.g. before
+<code>library(EDI)</code>) skips the automatic import for one session
+without deleting the saved file — useful when isolating whether a saved
+tuning is responsible for an observed timing difference.</p>
+</div>
+<div id="simulation-simulationframework-per-replication-and-per-cache-job-seeds" class="section level2">
+<h2>Simulation (<code>SimulationFramework</code>): per-replication and
+per-cache-job seeds</h2>
+<p><code>SimulationFramework$new(seed = ...)</code> does
+<strong>not</strong> rely on a single global <code>set.seed()</code>
+call covering the entire run. At the top of <code>run()</code>, if
+<code>seed</code> is non-<code>NULL</code>, R’s
+<code>.Random.seed</code> is saved (to be restored via
+<code>on.exit()</code> when <code>run()</code> returns, so a simulation
+run never leaks RNG state into the caller’s session) and
+<code>set.seed(private$seed)</code> is called once — but the more
+important mechanism is per-unit <strong>deterministic seed
+derivation</strong>:</p>
+<ul>
+<li>Each replication <code>i</code> (within a <code>w</code>-rep loop)
+is dispatched with <code>rep_seed = seed + i</code>, and the worker
+executing that replication calls <code>set.seed(rep_seed)</code> itself
+before drawing anything.</li>
+<li>Each cache-building job (pre-generating the design/SE caches used
+across replications) is dispatched with
+<code>cache_seed = seed + 1000003L + job_idx</code> — a large additive
+offset specifically chosen so the cache-job seed range and the
+replication seed range do not collide for any realistic
+<code>Nrep_W</code>/ cell count.</li>
+</ul>
+<p><strong>Why this matters for parallel execution:</strong> because
+every unit of work carries its <em>own</em> explicit seed and calls
+<code>set.seed()</code> itself, the ambient RNG state of whichever
+worker process executes it is irrelevant — this is what makes a
+<code>SimulationFramework</code> run reproducible <strong>regardless of
+<code>num_cores</code>, regardless of whether the fork-cluster or
+<code>mirai</code>-daemon backend is used, and regardless of the order
+in which the scheduler happens to dispatch replications/cache
+jobs</strong> across workers. Each saved on-disk cache record
+additionally stores the RNG state present right after that cache object
+was built (<code>rng_after</code>); <code>restore_rng</code> (default
+<code>FALSE</code> on cache <em>loads</em>) controls whether a cache
+<strong>hit</strong> replays that saved state into the current session.
+Since a cache hit skips the computation that would have consumed that
+randomness anyway, leaving <code>restore_rng = FALSE</code> is the
+correct default — cache hits are RNG-inert (they neither consume nor
+need to replay randomness), while a cache <strong>miss</strong> (an
+actual fresh <code>.run_simulation_cache_job()</code> call) still
+explicitly seeds itself via the same
+<code>seed + 1000003L + job_idx</code> derivation as any other cache
+job.</p>
+<p><strong>Consequence:</strong> a <code>SimulationFramework</code>
+run’s results are reproducible across separate <code>run()</code>
+invocations with the same <code>seed</code> and the same
+<code>(design_classes_and_params, inference_classes_and_params, n, p, betaT, ...)</code>
+configuration. (Historically this carried an exception for the two
+pre-merge optimal-design classes, whose kernels were not seeded from R’s
+stream; since the RNG migration and the
+<code>DesignFixedGreedyDOptimal</code> merge, no such exception
+exists.)</p>
+</div>
+<div id="monte-carlo-error" class="section level2">
+<h2>Monte Carlo error</h2>
+<p>None of <code>B_boot</code>, <code>r_rand</code>, or
+<code>Nrep_W</code>/<code>Nrep_Y_w</code> has a closed-form “this value
+is large enough” answer baked into the package — larger values reduce
+simulation noise at the cost of runtime, and the right value is
+estimand/design-specific. Rules of thumb used elsewhere in statistics
+apply directly here:</p>
+<ul>
+<li>A <strong>randomization or bootstrap p-value</strong> built from
+<code>r</code>/<code>B</code> draws has Monte Carlo standard error on
+the order of <span class="math inline">\(\sqrt{\hat p (1-\hat p) /
+r}\)</span> (treating “did this draw’s statistic exceed the observed
+one” as a Bernoulli(<span class="math inline">\(\hat p\)</span>)
+indicator) — e.g. <code>r</code> = 999 gives a Monte Carlo SE of roughly
+<span class="math inline">\(0.016\)</span> at <span class="math inline">\(\hat p \approx 0.5\)</span>, tighter near the
+tails that usually matter for a decision at <span class="math inline">\(\alpha = 0.05\)</span>.</li>
+<li>A <strong>bootstrap confidence interval’s</strong> endpoints
+(percentile or BCa) are themselves noisy quantile estimates from
+<code>B</code> draws; their Monte Carlo error shrinks roughly like <span class="math inline">\(O(1/\sqrt{B})\)</span>, but unlike the p-value
+case there is no single clean formula — the standard practical guidance
+is to re-run with a different seed and confirm the interval doesn’t move
+appreciably before trusting a <code>B_boot</code> choice for a final
+reported result.</li>
+<li>A <strong><code>SimulationFramework</code> operating
+characteristic</strong> (<code>MSE</code>, <code>coverage</code>,
+<code>power</code>/<code>size</code> in
+<code>SimulationFrameworkReport$summarize()</code>) is itself a Monte
+Carlo estimate over <code>Nrep_W * Nrep_Y_w</code> replications;
+<code>coverage_pval</code>/<code>size_pval</code> (exact two-sided
+binomial test p-values against the nominal <span class="math inline">\(1-\alpha\)</span>/<span class="math inline">\(\alpha\)</span> target) are provided specifically
+so a large enough <code>Nrep_W</code> can be chosen to distinguish
+“genuinely miscalibrated” from “within Monte Carlo noise of nominal”
+rather than eyeballing a point estimate.</li>
+</ul>
+</div>
+<div id="reproducing-a-documented-example" class="section level2">
+<h2>Reproducing a documented example</h2>
+<p>To exactly reproduce a design allocation, bootstrap replicate, or
+simulation run shown in this package’s own examples/vignettes/published
+comparisons:</p>
+<ol style="list-style-type: decimal">
+<li>Use the same R version and the default <code>RNGkind()</code>
+(<code>c(&quot;Mersenne-Twister&quot;, &quot;Inversion&quot;, &quot;Rejection&quot;)</code>) — the
+portable <code>edi_rng::RRng</code> reimplementation and
+<code>pocock_simon_redraw_w_cpp</code>’s live-stream continuation both
+assume the Mersenne-Twister + Inversion normal-sampling kind
+specifically.</li>
+<li>Pass an explicit <code>seed</code> to the
+<code>Design</code>/<code>SimulationFramework</code> constructor rather
+than relying on ambient RNG state, and do not call any other
+RNG-consuming code between construction and the draw you want to
+reproduce (anything that advances R’s global stream in between —
+including, per above, a <em>second</em> call to a draw method on the
+same object — changes what gets drawn next).</li>
+<li>For parallel <code>SimulationFramework</code> runs,
+<code>num_cores</code> and the fork/<code>mirai</code> backend choice do
+not need to match the original run for reproducibility (per-unit seed
+derivation makes them irrelevant) — only <code>seed</code> and the
+simulation configuration do.</li>
+</ol>
+</div>
+
+
+
+<!-- code folding -->
+
+
+<!-- dynamically load mathjax for compatibility with self-contained -->
+<script>
+  (function () {
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src  = "https://mathjax.rstudio.com/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML";
+    document.getElementsByTagName("head")[0].appendChild(script);
+  })();
+</script>
+
+</body>
+</html>

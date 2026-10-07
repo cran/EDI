@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+
+<html>
+
+<head>
+
+<meta charset="utf-8" />
+<meta name="generator" content="pandoc" />
+<meta http-equiv="X-UA-Compatible" content="IE=EDGE" />
+
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+
+
+<title>Cookbook: Incidence (Binary) Outcome, End to End</title>
+
+<script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
+// be compatible with the behavior of Pandoc < 2.8).
+document.addEventListener('DOMContentLoaded', function(e) {
+  var hs = document.querySelectorAll("div.section[class*='level'] > :first-child");
+  var i, h, a;
+  for (i = 0; i < hs.length; i++) {
+    h = hs[i];
+    if (!/^h[1-6]$/i.test(h.tagName)) continue;  // it should be a header h1-h6
+    a = h.attributes;
+    while (a.length > 0) h.removeAttribute(a[0].name);
+  }
+});
+</script>
+
+<style type="text/css">
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+span.underline{text-decoration: underline;}
+div.column{display: inline-block; vertical-align: top; width: 50%;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+</style>
+
+
+
+<style type="text/css">
+code {
+white-space: pre;
+}
+.sourceCode {
+overflow: visible;
+}
+</style>
+<style type="text/css" data-origin="pandoc">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+{ counter-reset: source-line 0; }
+pre.numberSource code > span
+{ position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+{ content: counter(source-line);
+position: relative; left: -1em; text-align: right; vertical-align: baseline;
+border: none; display: inline-block;
+-webkit-touch-callout: none; -webkit-user-select: none;
+-khtml-user-select: none; -moz-user-select: none;
+-ms-user-select: none; user-select: none;
+padding: 0 4px; width: 4em;
+color: #aaaaaa;
+}
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa; padding-left: 4px; }
+div.sourceCode
+{ }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } 
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.at { color: #7d9029; } 
+code span.bn { color: #40a070; } 
+code span.bu { color: #008000; } 
+code span.cf { color: #007020; font-weight: bold; } 
+code span.ch { color: #4070a0; } 
+code span.cn { color: #880000; } 
+code span.co { color: #60a0b0; font-style: italic; } 
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.do { color: #ba2121; font-style: italic; } 
+code span.dt { color: #902000; } 
+code span.dv { color: #40a070; } 
+code span.er { color: #ff0000; font-weight: bold; } 
+code span.ex { } 
+code span.fl { color: #40a070; } 
+code span.fu { color: #06287e; } 
+code span.im { color: #008000; font-weight: bold; } 
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.kw { color: #007020; font-weight: bold; } 
+code span.op { color: #666666; } 
+code span.ot { color: #007020; } 
+code span.pp { color: #bc7a00; } 
+code span.sc { color: #4070a0; } 
+code span.ss { color: #bb6688; } 
+code span.st { color: #4070a0; } 
+code span.va { color: #19177c; } 
+code span.vs { color: #4070a0; } 
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } 
+</style>
+<script>
+// apply pandoc div.sourceCode style to pre.sourceCode instead
+(function() {
+  var sheets = document.styleSheets;
+  for (var i = 0; i < sheets.length; i++) {
+    if (sheets[i].ownerNode.dataset["origin"] !== "pandoc") continue;
+    try { var rules = sheets[i].cssRules; } catch (e) { continue; }
+    var j = 0;
+    while (j < rules.length) {
+      var rule = rules[j];
+      // check if there is a div.sourceCode rule
+      if (rule.type !== rule.STYLE_RULE || rule.selectorText !== "div.sourceCode") {
+        j++;
+        continue;
+      }
+      var style = rule.style.cssText;
+      // check if color or background-color is set
+      if (rule.style.color === '' && rule.style.backgroundColor === '') {
+        j++;
+        continue;
+      }
+      // replace div.sourceCode by a pre.sourceCode rule
+      sheets[i].deleteRule(j);
+      sheets[i].insertRule('pre.sourceCode{' + style + '}', j);
+    }
+  }
+})();
+</script>
+
+
+
+
+<style type="text/css">body {
+background-color: #fff;
+margin: 1em auto;
+max-width: 700px;
+overflow: visible;
+padding-left: 2em;
+padding-right: 2em;
+font-family: "Open Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+font-size: 14px;
+line-height: 1.35;
+}
+#TOC {
+clear: both;
+margin: 0 0 10px 10px;
+padding: 4px;
+width: 400px;
+border: 1px solid #CCCCCC;
+border-radius: 5px;
+background-color: #f6f6f6;
+font-size: 13px;
+line-height: 1.3;
+}
+#TOC .toctitle {
+font-weight: bold;
+font-size: 15px;
+margin-left: 5px;
+}
+#TOC ul {
+padding-left: 40px;
+margin-left: -1.5em;
+margin-top: 5px;
+margin-bottom: 5px;
+}
+#TOC ul ul {
+margin-left: -2em;
+}
+#TOC li {
+line-height: 16px;
+}
+table {
+margin: 1em auto;
+border-width: 1px;
+border-color: #DDDDDD;
+border-style: outset;
+border-collapse: collapse;
+}
+table th {
+border-width: 2px;
+padding: 5px;
+border-style: inset;
+}
+table td {
+border-width: 1px;
+border-style: inset;
+line-height: 18px;
+padding: 5px 5px;
+}
+table, table th, table td {
+border-left-style: none;
+border-right-style: none;
+}
+table thead, table tr.even {
+background-color: #f7f7f7;
+}
+p {
+margin: 0.5em 0;
+}
+blockquote {
+background-color: #f6f6f6;
+padding: 0.25em 0.75em;
+}
+hr {
+border-style: solid;
+border: none;
+border-top: 1px solid #777;
+margin: 28px 0;
+}
+dl {
+margin-left: 0;
+}
+dl dd {
+margin-bottom: 13px;
+margin-left: 13px;
+}
+dl dt {
+font-weight: bold;
+}
+ul {
+margin-top: 0;
+}
+ul li {
+list-style: circle outside;
+}
+ul ul {
+margin-bottom: 0;
+}
+pre, code {
+background-color: #f7f7f7;
+border-radius: 3px;
+color: #333;
+white-space: pre-wrap; 
+}
+pre {
+border-radius: 3px;
+margin: 5px 0px 10px 0px;
+padding: 10px;
+}
+pre:not([class]) {
+background-color: #f7f7f7;
+}
+code {
+font-family: Consolas, Monaco, 'Courier New', monospace;
+font-size: 85%;
+}
+p > code, li > code {
+padding: 2px 0px;
+}
+div.figure {
+text-align: center;
+}
+img {
+background-color: #FFFFFF;
+padding: 2px;
+border: 1px solid #DDDDDD;
+border-radius: 3px;
+border: 1px solid #CCCCCC;
+margin: 0 5px;
+}
+h1 {
+margin-top: 0;
+font-size: 35px;
+line-height: 40px;
+}
+h2 {
+border-bottom: 4px solid #f7f7f7;
+padding-top: 10px;
+padding-bottom: 2px;
+font-size: 145%;
+}
+h3 {
+border-bottom: 2px solid #f7f7f7;
+padding-top: 10px;
+font-size: 120%;
+}
+h4 {
+border-bottom: 1px solid #f7f7f7;
+margin-left: 8px;
+font-size: 105%;
+}
+h5, h6 {
+border-bottom: 1px solid #ccc;
+font-size: 105%;
+}
+a {
+color: #0033dd;
+text-decoration: none;
+}
+a:hover {
+color: #6666ff; }
+a:visited {
+color: #800080; }
+a:visited:hover {
+color: #BB00BB; }
+a[href^="http:"] {
+text-decoration: underline; }
+a[href^="https:"] {
+text-decoration: underline; }
+
+code > span.kw { color: #555; font-weight: bold; } 
+code > span.dt { color: #902000; } 
+code > span.dv { color: #40a070; } 
+code > span.bn { color: #d14; } 
+code > span.fl { color: #d14; } 
+code > span.ch { color: #d14; } 
+code > span.st { color: #d14; } 
+code > span.co { color: #888888; font-style: italic; } 
+code > span.ot { color: #007020; } 
+code > span.al { color: #ff0000; font-weight: bold; } 
+code > span.fu { color: #900; font-weight: bold; } 
+code > span.er { color: #a61717; background-color: #e3d2d2; } 
+</style>
+
+
+
+
+</head>
+
+<body>
+
+
+
+
+<h1 class="title toc-ignore">Cookbook: Incidence (Binary) Outcome, End
+to End</h1>
+
+
+
+<p>One complete, runnable script for a binary (“incidence”) outcome —
+did the event happen or not. Same four steps as every cookbook (design →
+assign → record → infer); see
+<code>vignette(&quot;cookbook-continuous&quot;)</code> for the narrated version of
+the pattern. Here the response is 0/1, the natural estimand is a log
+odds ratio (or a risk difference / risk ratio via the g-computation
+classes), and the inference classes are the <code>InferenceIncid*</code>
+family.</p>
+<div id="setup" class="section level2">
+<h2>Setup</h2>
+<p>EDI is not on CRAN yet, so <code>install.packages(&quot;EDI&quot;)</code> fails
+— install from R-universe (fallback: GitHub,
+<code>subdir = &quot;R/EDI&quot;</code>). Not evaluated here.</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">install.packages</span>(<span class="st">&quot;EDI&quot;</span>, <span class="at">repos =</span> <span class="fu">c</span>(<span class="st">&quot;https://kapelner.r-universe.dev&quot;</span>, <span class="st">&quot;https://cloud.r-project.org&quot;</span>))</span>
+<span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="co"># or: remotes::install_github(&quot;kapelner/EDI&quot;, subdir = &quot;R/EDI&quot;)</span></span></code></pre></div>
+<div class="sourceCode" id="cb2"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a><span class="fu">library</span>(EDI)</span>
+<span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">20260916</span>)</span>
+<span id="cb2-3"><a href="#cb2-3" tabindex="-1"></a></span>
+<span id="cb2-4"><a href="#cb2-4" tabindex="-1"></a>n <span class="ot">=</span> <span class="dv">80</span></span>
+<span id="cb2-5"><a href="#cb2-5" tabindex="-1"></a>X <span class="ot">=</span> <span class="fu">data.frame</span>(</span>
+<span id="cb2-6"><a href="#cb2-6" tabindex="-1"></a>  <span class="at">age    =</span> <span class="fu">round</span>(<span class="fu">rnorm</span>(n, <span class="dv">50</span>, <span class="dv">10</span>)),</span>
+<span id="cb2-7"><a href="#cb2-7" tabindex="-1"></a>  <span class="at">smoker =</span> <span class="fu">rbinom</span>(n, <span class="dv">1</span>, <span class="fl">0.3</span>)</span>
+<span id="cb2-8"><a href="#cb2-8" tabindex="-1"></a>)</span>
+<span id="cb2-9"><a href="#cb2-9" tabindex="-1"></a>true_log_or <span class="ot">=</span> <span class="fl">0.9</span></span></code></pre></div>
+</div>
+<div id="fixed-design-logistic-regression" class="section level2">
+<h2>Fixed design, logistic regression</h2>
+<div class="sourceCode" id="cb3"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a>des <span class="ot">=</span> DesignFixedBernoulli<span class="sc">$</span><span class="fu">new</span>(<span class="at">n =</span> n, <span class="at">response_type =</span> <span class="st">&quot;incidence&quot;</span>, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a>des<span class="sc">$</span><span class="fu">add_all_subjects_to_experiment</span>(X)</span>
+<span id="cb3-3"><a href="#cb3-3" tabindex="-1"></a>des<span class="sc">$</span><span class="fu">assign_w_to_all_subjects</span>()</span>
+<span id="cb3-4"><a href="#cb3-4" tabindex="-1"></a>w <span class="ot">=</span> des<span class="sc">$</span><span class="fu">get_w</span>()</span>
+<span id="cb3-5"><a href="#cb3-5" tabindex="-1"></a></span>
+<span id="cb3-6"><a href="#cb3-6" tabindex="-1"></a>p <span class="ot">=</span> <span class="fu">plogis</span>(<span class="sc">-</span><span class="fl">1.2</span> <span class="sc">+</span> true_log_or <span class="sc">*</span> w <span class="sc">+</span> <span class="fl">0.03</span> <span class="sc">*</span> (X<span class="sc">$</span>age <span class="sc">-</span> <span class="dv">50</span>) <span class="sc">+</span> <span class="fl">0.6</span> <span class="sc">*</span> X<span class="sc">$</span>smoker)</span>
+<span id="cb3-7"><a href="#cb3-7" tabindex="-1"></a>y <span class="ot">=</span> <span class="fu">rbinom</span>(n, <span class="dv">1</span>, p)</span>
+<span id="cb3-8"><a href="#cb3-8" tabindex="-1"></a>des<span class="sc">$</span><span class="fu">add_all_subject_responses</span>(y)</span>
+<span id="cb3-9"><a href="#cb3-9" tabindex="-1"></a></span>
+<span id="cb3-10"><a href="#cb3-10" tabindex="-1"></a>inf <span class="ot">=</span> InferenceIncidLogRegr<span class="sc">$</span><span class="fu">new</span>(des, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb3-11"><a href="#cb3-11" tabindex="-1"></a>inf<span class="sc">$</span>num_cores <span class="ot">=</span> <span class="dv">1</span><span class="dt">L</span></span>
+<span id="cb3-12"><a href="#cb3-12" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_estimate</span>()                         <span class="co"># log odds ratio for treatment</span></span>
+<span id="cb3-13"><a href="#cb3-13" tabindex="-1"></a><span class="co">#&gt; [1] 1.499761</span></span>
+<span id="cb3-14"><a href="#cb3-14" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_asymp_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>)</span>
+<span id="cb3-15"><a href="#cb3-15" tabindex="-1"></a><span class="co">#&gt;      2.5%     97.5% </span></span>
+<span id="cb3-16"><a href="#cb3-16" tabindex="-1"></a><span class="co">#&gt; 0.4997003 2.4998222</span></span>
+<span id="cb3-17"><a href="#cb3-17" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_asymp_two_sided_pval</span>()</span>
+<span id="cb3-18"><a href="#cb3-18" tabindex="-1"></a><span class="co">#&gt; [1] 0.003289556</span></span></code></pre></div>
+<p>Randomization test and bootstrap, as in the continuous cookbook:</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">set_seed</span>(<span class="dv">1</span>)</span>
+<span id="cb4-2"><a href="#cb4-2" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_rand_two_sided_pval</span>(<span class="at">r =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb4-3"><a href="#cb4-3" tabindex="-1"></a><span class="co">#&gt; [1] 0.00264537</span></span>
+<span id="cb4-4"><a href="#cb4-4" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">set_seed</span>(<span class="dv">1</span>)</span>
+<span id="cb4-5"><a href="#cb4-5" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_bootstrap_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>, <span class="at">B =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb4-6"><a href="#cb4-6" tabindex="-1"></a><span class="co">#&gt;  2.5% 97.5% </span></span>
+<span id="cb4-7"><a href="#cb4-7" tabindex="-1"></a><span class="co">#&gt;    NA    NA</span></span></code></pre></div>
+</div>
+<div id="a-risk-difference-instead-of-an-odds-ratio" class="section level2">
+<h2>A risk difference instead of an odds ratio</h2>
+<p>The g-computation classes estimate a marginal risk difference or risk
+ratio by standardizing over the covariates — often the estimand a trial
+actually reports. Same design object, different class:</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a>inf_rd <span class="ot">=</span> InferenceIncidGCompRiskDiff<span class="sc">$</span><span class="fu">new</span>(des, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a>inf_rd<span class="sc">$</span>num_cores <span class="ot">=</span> <span class="dv">1</span><span class="dt">L</span></span>
+<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a>inf_rd<span class="sc">$</span><span class="fu">compute_estimate</span>()</span>
+<span id="cb5-4"><a href="#cb5-4" tabindex="-1"></a><span class="co">#&gt; [1] 0.3322325</span></span>
+<span id="cb5-5"><a href="#cb5-5" tabindex="-1"></a>inf_rd<span class="sc">$</span><span class="fu">compute_asymp_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>)</span>
+<span id="cb5-6"><a href="#cb5-6" tabindex="-1"></a><span class="co">#&gt;      2.5%     97.5% </span></span>
+<span id="cb5-7"><a href="#cb5-7" tabindex="-1"></a><span class="co">#&gt; 0.1300459 0.5344191</span></span></code></pre></div>
+</div>
+<div id="everything-at-once" class="section level2">
+<h2>Everything at once</h2>
+<div class="sourceCode" id="cb6"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" tabindex="-1"></a>suite <span class="ot">=</span> InferenceSuite<span class="sc">$</span><span class="fu">new</span>(des)</span>
+<span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a>res <span class="ot">=</span> suite<span class="sc">$</span><span class="fu">run_all_inference</span>(<span class="at">screen =</span> <span class="cn">TRUE</span>, <span class="at">plots =</span> <span class="cn">FALSE</span>, <span class="at">num_cores =</span> <span class="dv">1</span><span class="dt">L</span>,</span>
+<span id="cb6-3"><a href="#cb6-3" tabindex="-1"></a>                              <span class="at">methods =</span> <span class="fu">c</span>(<span class="st">&quot;wald&quot;</span>, <span class="st">&quot;score&quot;</span>, <span class="st">&quot;lik_ratio&quot;</span>), <span class="at">max_secs_per_class =</span> <span class="dv">15</span>)</span>
+<span id="cb6-4"><a href="#cb6-4" tabindex="-1"></a><span class="co">#&gt; inference       cov      estimand    est       se        pval       pval method     status </span></span>
+<span id="cb6-5"><a href="#cb6-5" tabindex="-1"></a><span class="co">#&gt; class           mod                                                                        </span></span>
+<span id="cb6-6"><a href="#cb6-6" tabindex="-1"></a><span class="co">#&gt; ===========================================================================================</span></span>
+<span id="cb6-7"><a href="#cb6-7" tabindex="-1"></a><span class="co">#&gt; Classes 0/25  [                0%                 ] Status: Estimating...[KAvg Δ                    mean Δ      0.331     0.104     2.19e-03   wald            ok     </span></span>
+<span id="cb6-8"><a href="#cb6-8" tabindex="-1"></a><span class="co">#&gt; Classes 1/25  [=              4%                ] Estimated Time Left: 2s[KAvg Δ Pooled …           mean Δ      0.331     0.103     1.81e-03   wald            ok     </span></span>
+<span id="cb6-9"><a href="#cb6-9" tabindex="-1"></a><span class="co">#&gt; Classes 2/25  [==             8%                ] Estimated Time Left: 1s[KBinom Ident R…  ~.       mean Δ      0.343     0.104     8.85e-04   wald            ok     </span></span>
+<span id="cb6-10"><a href="#cb6-10" tabindex="-1"></a><span class="co">#&gt; Classes 3/25  [===            12%               ] Estimated Time Left: 1s[KBinom Ident R…  ~.       mean Δ      0.343     0.104     1.95e-03   score           ok     </span></span>
+<span id="cb6-11"><a href="#cb6-11" tabindex="-1"></a><span class="co">#&gt; Classes 4/25  [=====          16%               ] Estimated Time Left: 1s[KBinom Ident R…  ~.       mean Δ      0.343     0.104     1.95e-03   lik_ratio       ok     </span></span>
+<span id="cb6-12"><a href="#cb6-12" tabindex="-1"></a><span class="co">#&gt; Classes 5/25  [======         20%               ] Estimated Time Left: 1s[KCMH                      mean Δ      0.331     0.135     1.38e-02   wald            ok     </span></span>
+<span id="cb6-13"><a href="#cb6-13" tabindex="-1"></a><span class="co">#&gt; Classes 6/25  [=======        24%               ] Estimated Time Left: 1s[KExact Zhang              logodds c…  1.45      NA        NA         NA              ok     </span></span>
+<span id="cb6-14"><a href="#cb6-14" tabindex="-1"></a><span class="co">#&gt; Classes 7/25  [=========      28%               ] Estimated Time Left: 1s[KG Comp Risk Δ   ~.       mean Δ      0.332     0.103     1.28e-03   wald            ok     </span></span>
+<span id="cb6-15"><a href="#cb6-15" tabindex="-1"></a><span class="co">#&gt; Classes 8/25  [==========     32%               ] Estimated Time Left: 1s[KG Comp Risk R…  ~.       risk ratio  2.59      0.850     3.72e-03   wald            ok     </span></span>
+<span id="cb6-16"><a href="#cb6-16" tabindex="-1"></a><span class="co">#&gt; Classes 9/25  [===========    36%               ] Estimated Time Left: 1s[KLog Binom       ~.       log risk …  0.941     0.333     5.36e-03   wald            ok     </span></span>
+<span id="cb6-17"><a href="#cb6-17" tabindex="-1"></a><span class="co">#&gt; Classes 10/25 [=============  40%               ] Estimated Time Left: 1s[KLog Binom       ~.       log risk …  0.941     0.333     1.32e-03   score           ok     </span></span>
+<span id="cb6-18"><a href="#cb6-18" tabindex="-1"></a><span class="co">#&gt; Classes 11/25 [============== 44%               ] Estimated Time Left: 1s[KLog Binom       ~.       log risk …  0.941     0.333     2.13e-03   lik_ratio       ok     </span></span>
+<span id="cb6-19"><a href="#cb6-19" tabindex="-1"></a><span class="co">#&gt; Classes 12/25 [============== 48%               ] Estimated Time Left: 0s[KLogist Regr     ~.       logodds m…  1.50      0.510     3.29e-03   wald            ok     </span></span>
+<span id="cb6-20"><a href="#cb6-20" tabindex="-1"></a><span class="co">#&gt; Classes 13/25 [============== 52%               ] Estimated Time Left: 0s[KLogist Regr     ~.       logodds m…  1.50      0.510     2.45e-03   score           ok     </span></span>
+<span id="cb6-21"><a href="#cb6-21" tabindex="-1"></a><span class="co">#&gt; Classes 14/25 [============== 56%               ] Estimated Time Left: 0s[KLogist Regr     ~.       logodds m…  1.50      0.510     2.25e-03   lik_ratio       ok     </span></span>
+<span id="cb6-22"><a href="#cb6-22" tabindex="-1"></a><span class="co">#&gt; Classes 15/25 [============== 60%               ] Estimated Time Left: 0s[KMiettinen Ris…           mean Δ      0.331     0.103     2.26e-03   wald            ok     </span></span>
+<span id="cb6-23"><a href="#cb6-23" tabindex="-1"></a><span class="co">#&gt; Classes 16/25 [============== 64% ==            ] Estimated Time Left: 0s[KModified Pois…  ~.       log risk …  0.951     0.409     1.99e-02   wald            ok     </span></span>
+<span id="cb6-24"><a href="#cb6-24" tabindex="-1"></a><span class="co">#&gt; Classes 17/25 [============== 68% ===           ] Estimated Time Left: 0s[KModified Pois…  ~.       log risk …  0.951     0.409     1.60e-02   score           ok     </span></span>
+<span id="cb6-25"><a href="#cb6-25" tabindex="-1"></a><span class="co">#&gt; Classes 18/25 [============== 72% ====          ] Estimated Time Left: 0s[KModified Pois…  ~.       log risk …  0.951     0.409     1.51e-02   lik_ratio       ok     </span></span>
+<span id="cb6-26"><a href="#cb6-26" tabindex="-1"></a><span class="co">#&gt; Classes 19/25 [============== 76% ======        ] Estimated Time Left: 0s[KNewcombe Risk…           mean Δ      0.331     NA        1.99e-03   wald            ok     </span></span>
+<span id="cb6-27"><a href="#cb6-27" tabindex="-1"></a><span class="co">#&gt; Classes 20/25 [============== 80% =======       ] Estimated Time Left: 0s[KProbit Regr     ~.       probit ma…  0.922     0.305     2.52e-03   wald            ok     </span></span>
+<span id="cb6-28"><a href="#cb6-28" tabindex="-1"></a><span class="co">#&gt; Classes 21/25 [============== 84% ========      ] Estimated Time Left: 0s[KProbit Regr     ~.       probit ma…  0.922     0.305     2.56e-03   score           ok     </span></span>
+<span id="cb6-29"><a href="#cb6-29" tabindex="-1"></a><span class="co">#&gt; Classes 22/25 [============== 88% ==========    ] Estimated Time Left: 0s[KProbit Regr     ~.       probit ma…  0.922     0.305     2.21e-03   lik_ratio       ok     </span></span>
+<span id="cb6-30"><a href="#cb6-30" tabindex="-1"></a><span class="co">#&gt; Classes 23/25 [============== 92% ===========   ] Estimated Time Left: 0s[KRisk Δ          ~.       mean Δ      0.332     0.103     1.24e-03   wald            ok     </span></span>
+<span id="cb6-31"><a href="#cb6-31" tabindex="-1"></a><span class="co">#&gt; Classes 24/25 [============== 96% ============  ] Estimated Time Left: 0s[KWald                     mean Δ      0.331     0.103     1.27e-03   wald            ok     </span></span>
+<span id="cb6-32"><a href="#cb6-32" tabindex="-1"></a><span class="co">#&gt; Classes 25/25 [============= 100% ==============] Estimated Time Left: 0s[K-------------------------------------------------------------------------------------------</span></span>
+<span id="cb6-33"><a href="#cb6-33" tabindex="-1"></a><span class="co">#&gt; Status: Completed in 1s.</span></span>
+<span id="cb6-34"><a href="#cb6-34" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb6-35"><a href="#cb6-35" tabindex="-1"></a><span class="co">#&gt;   Estimand: risk ratio (1 inferences)      : p =      NA</span></span>
+<span id="cb6-36"><a href="#cb6-36" tabindex="-1"></a><span class="co">#&gt;   Estimand: logodds marginal (3 inferences): p = 0.00259</span></span>
+<span id="cb6-37"><a href="#cb6-37" tabindex="-1"></a><span class="co">#&gt;   Estimand: log risk ratio (6 inferences)  : p = 0.00377</span></span>
+<span id="cb6-38"><a href="#cb6-38" tabindex="-1"></a><span class="co">#&gt;   Estimand: mean Δ (11 inferences)         : p = 0.00168</span></span>
+<span id="cb6-39"><a href="#cb6-39" tabindex="-1"></a><span class="co">#&gt;   Estimand: probit marginal (3 inferences) : p = 0.00242</span></span>
+<span id="cb6-40"><a href="#cb6-40" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb6-41"><a href="#cb6-41" tabindex="-1"></a><span class="co">#&gt; Combined evidence against the sharp null across 5 estimands</span></span>
+<span id="cb6-42"><a href="#cb6-42" tabindex="-1"></a><span class="co">#&gt; (24 inferences, weighting = uniform within estimand):</span></span>
+<span id="cb6-43"><a href="#cb6-43" tabindex="-1"></a><span class="co">#&gt; p = 0.00259</span></span></code></pre></div>
+</div>
+<div id="sequential-design-matching-on-the-fly" class="section level2">
+<h2>Sequential design: matching on the fly</h2>
+<p><code>DesignSeqOneByOneKK14</code> matches each arrival to an earlier
+unmatched subject when a close enough match exists. Its matched
+inference class for a binary outcome,
+<code>InferenceIncidKKGCompRiskDiff</code>, uses the pair/reservoir
+structure directly. As on every sequential design whose assignments
+depend on earlier subjects, the nonparametric bootstrap is not offered;
+randomization inference replays the design’s own mechanism instead.</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb7-1"><a href="#cb7-1" tabindex="-1"></a>des_seq <span class="ot">=</span> DesignSeqOneByOneKK14<span class="sc">$</span><span class="fu">new</span>(<span class="at">n =</span> n, <span class="at">response_type =</span> <span class="st">&quot;incidence&quot;</span>, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb7-2"><a href="#cb7-2" tabindex="-1"></a><span class="cf">for</span> (i <span class="cf">in</span> <span class="fu">seq_len</span>(n)) {</span>
+<span id="cb7-3"><a href="#cb7-3" tabindex="-1"></a>  w_i <span class="ot">=</span> des_seq<span class="sc">$</span><span class="fu">add_one_subject_to_experiment_and_assign</span>(X[i, , <span class="at">drop =</span> <span class="cn">FALSE</span>])</span>
+<span id="cb7-4"><a href="#cb7-4" tabindex="-1"></a>  p_i <span class="ot">=</span> <span class="fu">plogis</span>(<span class="sc">-</span><span class="fl">1.2</span> <span class="sc">+</span> true_log_or <span class="sc">*</span> w_i <span class="sc">+</span> <span class="fl">0.03</span> <span class="sc">*</span> (X<span class="sc">$</span>age[i] <span class="sc">-</span> <span class="dv">50</span>) <span class="sc">+</span> <span class="fl">0.6</span> <span class="sc">*</span> X<span class="sc">$</span>smoker[i])</span>
+<span id="cb7-5"><a href="#cb7-5" tabindex="-1"></a>  des_seq<span class="sc">$</span><span class="fu">add_one_subject_response</span>(i, <span class="fu">rbinom</span>(<span class="dv">1</span>, <span class="dv">1</span>, p_i))</span>
+<span id="cb7-6"><a href="#cb7-6" tabindex="-1"></a>}</span>
+<span id="cb7-7"><a href="#cb7-7" tabindex="-1"></a></span>
+<span id="cb7-8"><a href="#cb7-8" tabindex="-1"></a>inf_seq <span class="ot">=</span> InferenceIncidKKGCompRiskDiff<span class="sc">$</span><span class="fu">new</span>(des_seq, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb7-9"><a href="#cb7-9" tabindex="-1"></a>inf_seq<span class="sc">$</span>num_cores <span class="ot">=</span> <span class="dv">1</span><span class="dt">L</span></span>
+<span id="cb7-10"><a href="#cb7-10" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">compute_estimate</span>()</span>
+<span id="cb7-11"><a href="#cb7-11" tabindex="-1"></a><span class="co">#&gt; [1] 0.2046291</span></span>
+<span id="cb7-12"><a href="#cb7-12" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">compute_asymp_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>)</span>
+<span id="cb7-13"><a href="#cb7-13" tabindex="-1"></a><span class="co">#&gt;       2.5%      97.5% </span></span>
+<span id="cb7-14"><a href="#cb7-14" tabindex="-1"></a><span class="co">#&gt; 0.01616501 0.39309318</span></span>
+<span id="cb7-15"><a href="#cb7-15" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">set_seed</span>(<span class="dv">1</span>)</span>
+<span id="cb7-16"><a href="#cb7-16" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">compute_rand_two_sided_pval</span>(<span class="at">r =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb7-17"><a href="#cb7-17" tabindex="-1"></a><span class="co">#&gt; [1] 0.1553835</span></span></code></pre></div>
+</div>
+<div id="where-to-go-next" class="section level2">
+<h2>Where to go next</h2>
+<ul>
+<li>Every incidence class: the reference index, section <em>Inference:
+Incidence (Binary) Outcomes</em>.</li>
+<li>Exact (Fisher-style) and CMH procedures for stratified/blocked
+designs are in the same family — <code>InferenceSuite</code> will run
+whichever apply to your design.</li>
+<li><code>vignette(&quot;validation-evidence&quot;)</code> lists how each was
+checked.</li>
+</ul>
+</div>
+
+
+
+<!-- code folding -->
+
+
+<!-- dynamically load mathjax for compatibility with self-contained -->
+<script>
+  (function () {
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src  = "https://mathjax.rstudio.com/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML";
+    document.getElementsByTagName("head")[0].appendChild(script);
+  })();
+</script>
+
+</body>
+</html>

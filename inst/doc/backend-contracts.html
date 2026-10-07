@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+
+<html>
+
+<head>
+
+<meta charset="utf-8" />
+<meta name="generator" content="pandoc" />
+<meta http-equiv="X-UA-Compatible" content="IE=EDGE" />
+
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+
+
+<title>Backend Contracts: fast_* and C++ Utilities</title>
+
+<script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
+// be compatible with the behavior of Pandoc < 2.8).
+document.addEventListener('DOMContentLoaded', function(e) {
+  var hs = document.querySelectorAll("div.section[class*='level'] > :first-child");
+  var i, h, a;
+  for (i = 0; i < hs.length; i++) {
+    h = hs[i];
+    if (!/^h[1-6]$/i.test(h.tagName)) continue;  // it should be a header h1-h6
+    a = h.attributes;
+    while (a.length > 0) h.removeAttribute(a[0].name);
+  }
+});
+</script>
+
+<style type="text/css">
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+span.underline{text-decoration: underline;}
+div.column{display: inline-block; vertical-align: top; width: 50%;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+</style>
+
+
+
+
+
+
+
+<style type="text/css">body {
+background-color: #fff;
+margin: 1em auto;
+max-width: 700px;
+overflow: visible;
+padding-left: 2em;
+padding-right: 2em;
+font-family: "Open Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+font-size: 14px;
+line-height: 1.35;
+}
+#TOC {
+clear: both;
+margin: 0 0 10px 10px;
+padding: 4px;
+width: 400px;
+border: 1px solid #CCCCCC;
+border-radius: 5px;
+background-color: #f6f6f6;
+font-size: 13px;
+line-height: 1.3;
+}
+#TOC .toctitle {
+font-weight: bold;
+font-size: 15px;
+margin-left: 5px;
+}
+#TOC ul {
+padding-left: 40px;
+margin-left: -1.5em;
+margin-top: 5px;
+margin-bottom: 5px;
+}
+#TOC ul ul {
+margin-left: -2em;
+}
+#TOC li {
+line-height: 16px;
+}
+table {
+margin: 1em auto;
+border-width: 1px;
+border-color: #DDDDDD;
+border-style: outset;
+border-collapse: collapse;
+}
+table th {
+border-width: 2px;
+padding: 5px;
+border-style: inset;
+}
+table td {
+border-width: 1px;
+border-style: inset;
+line-height: 18px;
+padding: 5px 5px;
+}
+table, table th, table td {
+border-left-style: none;
+border-right-style: none;
+}
+table thead, table tr.even {
+background-color: #f7f7f7;
+}
+p {
+margin: 0.5em 0;
+}
+blockquote {
+background-color: #f6f6f6;
+padding: 0.25em 0.75em;
+}
+hr {
+border-style: solid;
+border: none;
+border-top: 1px solid #777;
+margin: 28px 0;
+}
+dl {
+margin-left: 0;
+}
+dl dd {
+margin-bottom: 13px;
+margin-left: 13px;
+}
+dl dt {
+font-weight: bold;
+}
+ul {
+margin-top: 0;
+}
+ul li {
+list-style: circle outside;
+}
+ul ul {
+margin-bottom: 0;
+}
+pre, code {
+background-color: #f7f7f7;
+border-radius: 3px;
+color: #333;
+white-space: pre-wrap; 
+}
+pre {
+border-radius: 3px;
+margin: 5px 0px 10px 0px;
+padding: 10px;
+}
+pre:not([class]) {
+background-color: #f7f7f7;
+}
+code {
+font-family: Consolas, Monaco, 'Courier New', monospace;
+font-size: 85%;
+}
+p > code, li > code {
+padding: 2px 0px;
+}
+div.figure {
+text-align: center;
+}
+img {
+background-color: #FFFFFF;
+padding: 2px;
+border: 1px solid #DDDDDD;
+border-radius: 3px;
+border: 1px solid #CCCCCC;
+margin: 0 5px;
+}
+h1 {
+margin-top: 0;
+font-size: 35px;
+line-height: 40px;
+}
+h2 {
+border-bottom: 4px solid #f7f7f7;
+padding-top: 10px;
+padding-bottom: 2px;
+font-size: 145%;
+}
+h3 {
+border-bottom: 2px solid #f7f7f7;
+padding-top: 10px;
+font-size: 120%;
+}
+h4 {
+border-bottom: 1px solid #f7f7f7;
+margin-left: 8px;
+font-size: 105%;
+}
+h5, h6 {
+border-bottom: 1px solid #ccc;
+font-size: 105%;
+}
+a {
+color: #0033dd;
+text-decoration: none;
+}
+a:hover {
+color: #6666ff; }
+a:visited {
+color: #800080; }
+a:visited:hover {
+color: #BB00BB; }
+a[href^="http:"] {
+text-decoration: underline; }
+a[href^="https:"] {
+text-decoration: underline; }
+
+code > span.kw { color: #555; font-weight: bold; } 
+code > span.dt { color: #902000; } 
+code > span.dv { color: #40a070; } 
+code > span.bn { color: #d14; } 
+code > span.fl { color: #d14; } 
+code > span.ch { color: #d14; } 
+code > span.st { color: #d14; } 
+code > span.co { color: #888888; font-style: italic; } 
+code > span.ot { color: #007020; } 
+code > span.al { color: #ff0000; font-weight: bold; } 
+code > span.fu { color: #900; font-weight: bold; } 
+code > span.er { color: #a61717; background-color: #e3d2d2; } 
+</style>
+
+
+
+
+</head>
+
+<body>
+
+
+
+
+<h1 class="title toc-ignore">Backend Contracts: fast_* and C++
+Utilities</h1>
+
+
+
+<p>EDI’s statistical model-fitting is implemented once, in C++, under
+<code>R/EDI/src/</code>, and exposed twice: to R via Rcpp
+(<code>fast_*_cpp</code> exports) and to Python via pybind11
+(<code>edi_kernels</code>, same argument names minus the
+<code>_cpp</code> suffix, and 0-based instead of 1-based indices — see
+below). This page documents the conventions and guarantees (and, just as
+importantly, the non-guarantees) that hold across essentially every one
+of those backend functions, so individual function docs can link here
+rather than repeating “not validated by this function” verbatim on every
+page. See <code>vignette(&quot;notation-glossary&quot;)</code> for symbol meanings
+and <code>vignette(&quot;reproducibility&quot;)</code> for RNG/seed conventions
+specifically.</p>
+<div id="the-validation-boundary-r6-wrapper-vs.-raw-backend" class="section level2">
+<h2>The validation boundary: R6 wrapper vs. raw backend</h2>
+<p><strong>Validation happens in the R6
+<code>Design</code>/<code>Inference</code> layer, not in the
+<code>_cpp</code> backend it calls.</strong> A public method like
+<code>InferenceContinOLS$compute_estimate()</code> runs
+<code>checkmate</code> assertions (gated by
+<code>should_run_asserts()</code>/<code>toggle_asserts()</code>) on its
+own arguments <em>before</em> calling into a <code>fast_*_cpp</code>
+function — dimension checks, type checks, range checks, NA checks. The
+backend function itself then does essentially none of that: it trusts
+the shapes and values it receives. This means:</p>
+<ul>
+<li><strong>Calling a raw
+<code>fast_*_cpp</code>/<code>edi_kernels.fast_*</code> function
+directly</strong> (bypassing the R6 class layer entirely — legitimate
+for performance- sensitive code, and the whole point of the Python
+bindings) <strong>skips the R6 layer’s validation.</strong> Malformed
+input (wrong dimensions, non-finite values where they’re not expected,
+an unsorted or malformed censoring structure) will not be caught with a
+clear error message; the most likely outcomes are silently wrong
+results, an opaque linear-algebra failure (e.g. a Cholesky/LDLT
+decomposition throwing on a non-positive-definite matrix), or, in the
+worst case, a segfault. Individual function docs that say “not validated
+by this function” are describing exactly this boundary, not an
+oversight.</li>
+<li><strong>One documented, deliberate exception:</strong>
+<code>fixed_idx</code>/<code>fixed_values</code> (the
+optional-parameter-fixing mechanism shared by nearly every iterative
+fitting backend) <em>is</em> validated at the C++ level, by
+<code>make_fixed_param_spec()</code>
+(<code>_helper_functions_core.h</code>): it checks
+<code>fixed_idx</code> entries are in-range one-based indices, rejects
+duplicates, and requires <code>fixed_values</code> to be finite and the
+same length as <code>fixed_idx</code> — throwing
+<code>std::invalid_argument</code> (surfaced as an R/Python error)
+rather than silently misbehaving. This one mechanism is validated
+everywhere specifically because a silently-wrong fixed-parameter index
+would corrupt every downstream coefficient, not just one.</li>
+</ul>
+</div>
+<div id="argument-dimensions-and-storage-order" class="section level2">
+<h2>Argument dimensions and storage order</h2>
+<ul>
+<li><strong>Design matrices</strong> are passed as
+<code>Eigen::Map&lt;const Eigen::MatrixXd&gt;</code> or
+<code>Eigen::Ref&lt;const Eigen::MatrixXd&gt;</code>, <span class="math inline">\(n\)</span> rows <span class="math inline">\(\times\)</span> <span class="math inline">\(p\)</span> columns. Whether an intercept column is
+expected to already be included in <span class="math inline">\(X\)</span> is <strong>function-specific, not a
+package-wide rule</strong> — e.g. Cox regression
+(<code>fast_coxph_regression</code>) never takes one (the partial
+likelihood has no intercept), while most GLM-style fitters
+(<code>fast_ols</code>, <code>fast_logistic_regression</code>,
+<code>fast_poisson_regression</code>, …) expect the caller to add one if
+wanted; the function’s own parameter doc states which.</li>
+<li><strong>Column-major storage.</strong> Eigen’s default matrix
+storage is column-major, which matches R’s native matrix storage exactly
+— this is why so many <code>_cpp</code> exports take
+<code>Eigen::Map&lt;const Eigen::MatrixXd&gt;</code> directly on an R
+<code>REALSXP</code>’s data pointer: it is a genuine zero-copy view, not
+a conversion. NumPy’s default array order is row-major (C order);
+passing a row-major NumPy array across the pybind11/Eigen boundary to a
+parameter typed <code>Eigen::Ref&lt;const Eigen::MatrixXd&gt;</code> can
+therefore incur a silent copy (pybind11/Eigen handles the conversion
+transparently, but not for free) — pass a Fortran-ordered
+(<code>order=&quot;F&quot;</code>) array if avoiding that copy matters for a hot
+path.</li>
+<li><strong>1-based vs. 0-based indexing.</strong> Every index-valued
+argument that identifies a <em>column of a coefficient/design
+matrix</em> (<code>j_treat</code>, <code>j_T</code>,
+<code>fixed_idx</code>) is <strong>1-based on the R/Rcpp side</strong>
+(matching R’s own 1-based vector/matrix indexing) and <strong>0-based on
+the Python-binding side</strong> (matching Python/NumPy convention) —
+this is a deliberate per-language adaptation, not an inconsistency, and
+is stated explicitly on every such parameter. Ordinal-response category
+coding (<code>y</code> values <span class="math inline">\(1,\dots,K\)</span>) is always 1-based in
+<em>both</em> languages, since it labels categories rather than array
+positions.</li>
+<li><strong>Vector length agreement is generally assumed, not
+checked.</strong> Most backends do not verify that <code>y</code> has
+length <span class="math inline">\(n\)</span> matching <code>X</code>’s
+row count, that <code>weights</code>/<code>fixed_values</code> match
+their paired index vector’s length (the one exception being
+<code>fixed_idx</code>/<code>fixed_values</code>, checked as above), or
+that a <code>group_id</code>/<code>strata</code> vector’s length matches
+<code>X</code>. Passing mismatched lengths typically reads out-of-bounds
+or silently truncates rather than erroring cleanly.</li>
+</ul>
+</div>
+<div id="numeric-domains-overflow-and-underflow-safeguards" class="section level2">
+<h2>Numeric domains, overflow, and underflow safeguards</h2>
+<p>Domain assumptions are almost never checked at the backend level (see
+“Validation boundary” above) but the numeric <em>kernels themselves</em>
+do guard against the specific overflow/underflow failure modes their own
+formulas are prone to:</p>
+<ul>
+<li><strong><code>fast_log1pexp(x)</code></strong> (softplus): for <span class="math inline">\(|x| \le 37\)</span>, uses a numerically stable
+atanh-series identity rather than the naive <code>log(1+exp(x))</code>,
+which would overflow <code>exp(x)</code> for large positive <span class="math inline">\(x\)</span> long before the true (finite)
+log-sum-exp value does; outside that range it returns the exact
+asymptotic value (<code>x</code> itself, or <code>exp(x)</code>)
+directly.</li>
+<li><strong><code>pnorm_fast(x)</code>/<code>fast_log_pnorm(x)</code></strong>:
+clamped to <span class="math inline">\([6\times10^{-16},
+1-6\times10^{-16}]\)</span> (respectively <span class="math inline">\([-35.05, -6.6\times10^{-16}]\)</span> on the log
+scale) for <span class="math inline">\(|x| \ge 8\)</span>, so an extreme
+linear predictor cannot produce an exact <span class="math inline">\(0\)</span> or <span class="math inline">\(1\)</span> probability that would later become a
+<code>-Inf</code>/<code>NaN</code> when log-transformed or divided by
+downstream.</li>
+<li><strong><code>logit()</code>/<code>inv_logit()</code></strong>
+(<code>other_helpers.R</code>): both clamp their probability
+argument/result to <span class="math inline">\([\texttt{zero\_one\_logit\_clamp},
+1-\texttt{zero\_one\_logit\_clamp}]\)</span> (default
+<code>.Machine$double.eps</code>) before/after transforming, for the
+same reason.</li>
+<li><strong><code>EDI_SEPARATION_THRESHOLD</code>
+(<code>globals.R</code>, <span class="math inline">\(10^6\)</span>).</strong> A coefficient magnitude
+beyond this is treated package-wide as evidence of complete/
+quasi-complete separation (the MLE does not exist, or a bootstrap/
+likelihood-ratio replicate has diverged) rather than a genuine large
+estimate — <code>is_separated_coefficient_magnitude()</code> centralizes
+a check that used to be copy-pasted independently across several files.
+(One documented exception:
+<code>inference_mixin_kk_gee_shared.R</code>’s GEE family uses its own,
+deliberately tighter, threshold of <span class="math inline">\(10^4\)</span> for the same purpose.)</li>
+<li><strong><code>fast_erfc(x)</code></strong>: uses a Cephes piecewise
+rational approximation for <span class="math inline">\(|x| \le
+5.6\)</span> and falls back to the platform <code>libm</code>
+<code>erfc</code> beyond that, specifically to preserve accuracy in the
+extreme tail outside the range the rational approximation was fit
+against.</li>
+</ul>
+<p>None of these are “input validation” in the sense of rejecting bad
+input — they are numerical <em>safety nets</em> that keep a function
+returning a finite, sane value under the extreme arguments its own
+optimizer or a diverging model fit can legitimately produce, as distinct
+from the (mostly absent) checking of whether the input made statistical
+sense in the first place.</p>
+</div>
+<div id="convergence-flags-and-return-object-conventions" class="section level2">
+<h2>Convergence flags and return-object conventions</h2>
+<p>Nearly every iterative-fitting backend returns some variant of the
+same small set of fields — <code>edi::ResultMap</code>’s
+<code>to_rcpp_list()</code>/<code>to_py_dict()</code> converts whatever
+fields a given backend <code>.set()</code>s into an R
+<code>list()</code> or Python <code>dict</code>, so the
+<em>available</em> fields differ by function, but their
+<em>meaning</em>, where present, is package-wide:</p>
+<table>
+<colgroup>
+<col width="50%" />
+<col width="50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>converged</code></td>
+<td>Logical; whether the optimizer’s stopping criterion was met before
+<code>maxit</code> was reached. <code>FALSE</code> does not necessarily
+mean the returned coefficients are useless — it means the convergence
+tolerance was not certified met, so downstream code should decide
+whether to trust, retry (e.g. <code>robust_survreg</code>’s
+random-restart loop), or reject the fit.</td>
+</tr>
+<tr class="even">
+<td><code>iterations</code></td>
+<td>Integer count of optimizer iterations actually taken.</td>
+</tr>
+<tr class="odd">
+<td><code>gradient_norm</code></td>
+<td>The norm of the score/gradient at the returned parameter vector — a
+continuous convergence diagnostic independent of the boolean
+<code>converged</code> flag; useful for distinguishing “essentially
+converged, tolerance was just slightly too tight” from “genuinely still
+moving.”</td>
+</tr>
+<tr class="even">
+<td><code>neg_loglik</code> / <code>neg_ll</code> /
+<code>loglik</code></td>
+<td>The negative log-likelihood at the fit
+(<code>neg_loglik</code>/<code>neg_ll</code> are aliases for the same
+quantity — both are populated so callers used to either naming
+convention find it) and, where included,
+<code>loglik = -neg_loglik</code> computed only when finite
+(<code>NA</code>/omitted otherwise) as a convenience so callers don’t
+need to negate it themselves.</td>
+</tr>
+<tr class="odd">
+<td><code>vcov</code>, <code>std_err</code>, <code>z_vals</code></td>
+<td>The parameter covariance matrix, per-parameter standard errors
+(<code>sqrt(diag(vcov))</code>), and Wald z-statistics
+(<code>coef / std_err</code>) — present only on backends that were
+called in variance-computing mode (see <code>estimate_only</code>
+below).</td>
+</tr>
+<tr class="even">
+<td><code>fisher_information</code> / <code>observed_information</code>
+/ <code>information</code></td>
+<td>Three names for the <strong>same</strong> matrix on backends that
+expose it (e.g. <code>fast_ordinal_regression_with_var_cpp</code>,
+<code>fast_cpoisson_combined_with_var</code>,
+<code>fast_hurdle_negbin_with_var</code>) — populated once, aliased
+under all three names, since different call sites in the codebase
+historically settled on different names for the identical quantity.</td>
+</tr>
+<tr class="odd">
+<td><code>estimate_only</code> (an argument, not a return field)</td>
+<td>When <code>TRUE</code>, skips computing the
+Hessian/Fisher-information-derived quantities above entirely (not just
+omitting them from the return value) — a real performance path, used
+e.g. inside bootstrap/randomization inner loops that only need a point
+estimate per replicate, not a full covariance matrix.</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div id="shared-cores-and-wrapper-to-backend-equivalence" class="section level2">
+<h2>Shared cores and wrapper-to-backend equivalence</h2>
+<p>Two structural patterns guarantee that “the R version” and “the
+Python version” of a given kernel are not just similar but the <em>exact
+same compiled logic</em>:</p>
+<ul>
+<li><strong><code>EDI_CORE_ONLY</code> portable headers.</strong> Files
+like <code>fast_erfc.h</code>, <code>_helper_functions_core.h</code>,
+<code>ordinal_fixed_link_helpers.h</code>, and
+<code>fast_gamma_functions.h</code> are written to compile with
+<strong>or</strong> without Rcpp, guarded by
+<code>#ifdef EDI_CORE_ONLY</code> (a plain
+<code>constexpr double NA_REAL = ...</code> substitute for R’s
+<code>NA_REAL</code> when compiled standalone). The Python bindings
+(<code>python/cpp/</code>) compile directly against these same header
+files from <code>R/EDI/src</code> — nothing under <code>python/</code>
+is a copy of package logic; it is the identical source, recompiled into
+a different extension module.</li>
+<li><strong><code>*_internal()</code> shared-core functions.</strong>
+Where a scalar/vector algorithm needs both an R-facing
+<code>Rcpp::NumericVector</code>-typed export <em>and</em> a
+Python-facing plain-struct-returning version, the actual logic lives
+once in a <code>..._internal()</code> function operating on plain
+doubles/structs (e.g. <code>wilson_score_interval_internal()</code>,
+<code>newcombe_independent_ci_internal()</code>,
+<code>mn_ci_internal()</code>), and both the
+<code>[[Rcpp::export]]</code> wrapper and the pybind11 binding call that
+same internal function — so an R user and a Python user calling the
+“same” function with the same inputs are provably calling the same
+compiled code path, not two independently maintained reimplementations
+that merely intend to agree.</li>
+<li><strong>The portable RNG.</strong> <code>edi_rng::RRng</code> (see
+<code>vignette(&quot;reproducibility&quot;)</code>) is the same pattern applied to
+random-number generation specifically: a from-scratch, dependency-free
+reimplementation of R’s own Mersenne-Twister generator, so a seed
+produces bit-identical draws whether the call originates in R or in
+Python.</li>
+</ul>
+</div>
+<div id="nanan-handling" class="section level2">
+<h2><code>NA</code>/<code>NaN</code> handling</h2>
+<p>There is no single package-wide rule for what a backend does when it
+receives <code>NA</code>/<code>NaN</code> in a numeric argument it does
+not explicitly document handling for — behavior ranges from “propagates
+cleanly to a non-finite result field” to “undefined/reads garbage,” and
+is a direct consequence of the “domains are not checked” rule above.
+Where a function <em>does</em> have documented
+<code>NA</code>/<code>NaN</code> handling, it is because that function’s
+job requires it (e.g. <code>sample_mode_cpp()</code> treats
+<code>NA</code> — and, for doubles, <code>NaN</code> as a category
+distinct from <code>NA</code> — as a first-class value that can itself
+be “the mode,” because computing a mode over data that may contain
+missingness is exactly the use case that function exists for). Do not
+assume a <code>fast_*_cpp</code> fitting backend will produce a clean
+<code>NA</code> in its output merely because its input contained one;
+check the specific function’s own documentation.</p>
+</div>
+
+
+
+<!-- code folding -->
+
+
+<!-- dynamically load mathjax for compatibility with self-contained -->
+<script>
+  (function () {
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src  = "https://mathjax.rstudio.com/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML";
+    document.getElementsByTagName("head")[0].appendChild(script);
+  })();
+</script>
+
+</body>
+</html>

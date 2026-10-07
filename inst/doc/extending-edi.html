@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+
+<html>
+
+<head>
+
+<meta charset="utf-8" />
+<meta name="generator" content="pandoc" />
+<meta http-equiv="X-UA-Compatible" content="IE=EDGE" />
+
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+
+
+<title>Extending EDI with Your Own Inference and Design Classes</title>
+
+<script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
+// be compatible with the behavior of Pandoc < 2.8).
+document.addEventListener('DOMContentLoaded', function(e) {
+  var hs = document.querySelectorAll("div.section[class*='level'] > :first-child");
+  var i, h, a;
+  for (i = 0; i < hs.length; i++) {
+    h = hs[i];
+    if (!/^h[1-6]$/i.test(h.tagName)) continue;  // it should be a header h1-h6
+    a = h.attributes;
+    while (a.length > 0) h.removeAttribute(a[0].name);
+  }
+});
+</script>
+
+<style type="text/css">
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+span.underline{text-decoration: underline;}
+div.column{display: inline-block; vertical-align: top; width: 50%;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+</style>
+
+
+
+<style type="text/css">
+code {
+white-space: pre;
+}
+.sourceCode {
+overflow: visible;
+}
+</style>
+<style type="text/css" data-origin="pandoc">
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+{ counter-reset: source-line 0; }
+pre.numberSource code > span
+{ position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+{ content: counter(source-line);
+position: relative; left: -1em; text-align: right; vertical-align: baseline;
+border: none; display: inline-block;
+-webkit-touch-callout: none; -webkit-user-select: none;
+-khtml-user-select: none; -moz-user-select: none;
+-ms-user-select: none; user-select: none;
+padding: 0 4px; width: 4em;
+color: #aaaaaa;
+}
+pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa; padding-left: 4px; }
+div.sourceCode
+{ }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span.al { color: #ff0000; font-weight: bold; } 
+code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.at { color: #7d9029; } 
+code span.bn { color: #40a070; } 
+code span.bu { color: #008000; } 
+code span.cf { color: #007020; font-weight: bold; } 
+code span.ch { color: #4070a0; } 
+code span.cn { color: #880000; } 
+code span.co { color: #60a0b0; font-style: italic; } 
+code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.do { color: #ba2121; font-style: italic; } 
+code span.dt { color: #902000; } 
+code span.dv { color: #40a070; } 
+code span.er { color: #ff0000; font-weight: bold; } 
+code span.ex { } 
+code span.fl { color: #40a070; } 
+code span.fu { color: #06287e; } 
+code span.im { color: #008000; font-weight: bold; } 
+code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } 
+code span.kw { color: #007020; font-weight: bold; } 
+code span.op { color: #666666; } 
+code span.ot { color: #007020; } 
+code span.pp { color: #bc7a00; } 
+code span.sc { color: #4070a0; } 
+code span.ss { color: #bb6688; } 
+code span.st { color: #4070a0; } 
+code span.va { color: #19177c; } 
+code span.vs { color: #4070a0; } 
+code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } 
+</style>
+<script>
+// apply pandoc div.sourceCode style to pre.sourceCode instead
+(function() {
+  var sheets = document.styleSheets;
+  for (var i = 0; i < sheets.length; i++) {
+    if (sheets[i].ownerNode.dataset["origin"] !== "pandoc") continue;
+    try { var rules = sheets[i].cssRules; } catch (e) { continue; }
+    var j = 0;
+    while (j < rules.length) {
+      var rule = rules[j];
+      // check if there is a div.sourceCode rule
+      if (rule.type !== rule.STYLE_RULE || rule.selectorText !== "div.sourceCode") {
+        j++;
+        continue;
+      }
+      var style = rule.style.cssText;
+      // check if color or background-color is set
+      if (rule.style.color === '' && rule.style.backgroundColor === '') {
+        j++;
+        continue;
+      }
+      // replace div.sourceCode by a pre.sourceCode rule
+      sheets[i].deleteRule(j);
+      sheets[i].insertRule('pre.sourceCode{' + style + '}', j);
+    }
+  }
+})();
+</script>
+
+
+
+
+<style type="text/css">body {
+background-color: #fff;
+margin: 1em auto;
+max-width: 700px;
+overflow: visible;
+padding-left: 2em;
+padding-right: 2em;
+font-family: "Open Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+font-size: 14px;
+line-height: 1.35;
+}
+#TOC {
+clear: both;
+margin: 0 0 10px 10px;
+padding: 4px;
+width: 400px;
+border: 1px solid #CCCCCC;
+border-radius: 5px;
+background-color: #f6f6f6;
+font-size: 13px;
+line-height: 1.3;
+}
+#TOC .toctitle {
+font-weight: bold;
+font-size: 15px;
+margin-left: 5px;
+}
+#TOC ul {
+padding-left: 40px;
+margin-left: -1.5em;
+margin-top: 5px;
+margin-bottom: 5px;
+}
+#TOC ul ul {
+margin-left: -2em;
+}
+#TOC li {
+line-height: 16px;
+}
+table {
+margin: 1em auto;
+border-width: 1px;
+border-color: #DDDDDD;
+border-style: outset;
+border-collapse: collapse;
+}
+table th {
+border-width: 2px;
+padding: 5px;
+border-style: inset;
+}
+table td {
+border-width: 1px;
+border-style: inset;
+line-height: 18px;
+padding: 5px 5px;
+}
+table, table th, table td {
+border-left-style: none;
+border-right-style: none;
+}
+table thead, table tr.even {
+background-color: #f7f7f7;
+}
+p {
+margin: 0.5em 0;
+}
+blockquote {
+background-color: #f6f6f6;
+padding: 0.25em 0.75em;
+}
+hr {
+border-style: solid;
+border: none;
+border-top: 1px solid #777;
+margin: 28px 0;
+}
+dl {
+margin-left: 0;
+}
+dl dd {
+margin-bottom: 13px;
+margin-left: 13px;
+}
+dl dt {
+font-weight: bold;
+}
+ul {
+margin-top: 0;
+}
+ul li {
+list-style: circle outside;
+}
+ul ul {
+margin-bottom: 0;
+}
+pre, code {
+background-color: #f7f7f7;
+border-radius: 3px;
+color: #333;
+white-space: pre-wrap; 
+}
+pre {
+border-radius: 3px;
+margin: 5px 0px 10px 0px;
+padding: 10px;
+}
+pre:not([class]) {
+background-color: #f7f7f7;
+}
+code {
+font-family: Consolas, Monaco, 'Courier New', monospace;
+font-size: 85%;
+}
+p > code, li > code {
+padding: 2px 0px;
+}
+div.figure {
+text-align: center;
+}
+img {
+background-color: #FFFFFF;
+padding: 2px;
+border: 1px solid #DDDDDD;
+border-radius: 3px;
+border: 1px solid #CCCCCC;
+margin: 0 5px;
+}
+h1 {
+margin-top: 0;
+font-size: 35px;
+line-height: 40px;
+}
+h2 {
+border-bottom: 4px solid #f7f7f7;
+padding-top: 10px;
+padding-bottom: 2px;
+font-size: 145%;
+}
+h3 {
+border-bottom: 2px solid #f7f7f7;
+padding-top: 10px;
+font-size: 120%;
+}
+h4 {
+border-bottom: 1px solid #f7f7f7;
+margin-left: 8px;
+font-size: 105%;
+}
+h5, h6 {
+border-bottom: 1px solid #ccc;
+font-size: 105%;
+}
+a {
+color: #0033dd;
+text-decoration: none;
+}
+a:hover {
+color: #6666ff; }
+a:visited {
+color: #800080; }
+a:visited:hover {
+color: #BB00BB; }
+a[href^="http:"] {
+text-decoration: underline; }
+a[href^="https:"] {
+text-decoration: underline; }
+
+code > span.kw { color: #555; font-weight: bold; } 
+code > span.dt { color: #902000; } 
+code > span.dv { color: #40a070; } 
+code > span.bn { color: #d14; } 
+code > span.fl { color: #d14; } 
+code > span.ch { color: #d14; } 
+code > span.st { color: #d14; } 
+code > span.co { color: #888888; font-style: italic; } 
+code > span.ot { color: #007020; } 
+code > span.al { color: #ff0000; font-weight: bold; } 
+code > span.fu { color: #900; font-weight: bold; } 
+code > span.er { color: #a61717; background-color: #e3d2d2; } 
+</style>
+
+
+
+
+</head>
+
+<body>
+
+
+
+
+<h1 class="title toc-ignore">Extending EDI with Your Own Inference and
+Design Classes</h1>
+
+
+
+<p>EDI is implemented with R6 classes. Advanced users can define their
+own R6 classes outside the package and reuse EDI’s design storage,
+response handling, randomization, bootstrap, and summary methods. This
+page is the supported extension contract: which base classes to build
+on, the one method each asks you to implement, and the rules that keep
+your class working with the rest of the package. It is written for
+authors working <em>outside</em> EDI; contributing a class to EDI itself
+is a different, heavier process (see the last section).</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">library</span>(EDI)</span>
+<span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="fu">library</span>(R6)</span></code></pre></div>
+<div id="how-edi-classes-are-built" class="section level2">
+<h2>How EDI classes are built</h2>
+<p>Both the <code>Inference*</code> and <code>Design*</code> hierarchies
+are shallow and component-based. Inheritance answers only one question —
+“is every child substitutable for this parent as the same kind of
+estimator / design?” — and every optional behavior is a registered
+<strong>component</strong> composed by a factory, with every optional
+public method backed by a <strong>capability</strong>:</p>
+<ul>
+<li>Every inference class in the package is built by an internal
+factory, <code>define_inference_class()</code>, from registered
+components (<code>Wald</code>, <code>LikelihoodTests</code>,
+<code>NonparametricBootstrap</code>, <code>RandomizationTest</code>,
+<code>BayesianBootstrap</code>, <code>Jackknife</code>,
+<code>ParametricLikelihoodBootstrap</code>, the KK pass-through/GEE/GLMM
+engines, per-model likelihood components, …). The factory validates
+component contracts, name collisions, and capability tables at
+definition time. The legacy algorithmic inheritance ladder
+(<code>InferenceRand</code>, <code>InferenceNonParamBootstrap</code>,
+<code>InferenceAsymp</code>, <code>InferenceAsympLik</code>,
+<code>InferenceParamBootstrap</code>, …) survives only as internal
+component sources with no concrete descendants — <strong>do not inherit
+from those classes</strong>; they are not a supported surface and may be
+removed.</li>
+<li>Every design class is built by <code>define_design_class()</code>
+over the design component registry (blocking, matching, cluster,
+sequential-strata bootstrap, batch pre-generation), with
+<code>DesignFixed</code> and <code>DesignSeqOneByOne</code> as the two
+timing-family bases directly under <code>Design</code>.</li>
+<li>Capabilities are metadata, queried with
+<code>obj$capabilities()</code> and
+<code>obj$supports(&quot;&lt;capability&gt;&quot;)</code> on both
+<code>Inference</code> and <code>Design</code> objects. Public optional
+method presence equals capability presence: there are no
+<code>supports_*()</code> flag pairs or throwing stubs on concrete
+classes.</li>
+<li>Discovery — <code>InferenceSuite</code>,
+<code>Design$applicable_inference_class_names()</code>,
+<code>Design$unavailable_inference_classes_due_to_missing_packages()</code>
+— reads the package’s class registries, which are populated by scanning
+the <strong>EDI namespace</strong> when the package loads.</li>
+</ul>
+<p>The consequence for you is simple: build on the <strong>custom
+shells</strong> below (they are themselves factory-built, so the
+components and capabilities are already wired), implement the one
+documented hook, and call your class directly — registry-driven
+discovery will never list an external class.</p>
+<p>The shells are intentionally internal while the extension contract is
+experimental. Retrieve them with <code>getFromNamespace()</code>:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a>InferenceCustomAsymp <span class="ot">&lt;-</span> <span class="fu">getFromNamespace</span>(<span class="st">&quot;InferenceCustomAsymp&quot;</span>, <span class="st">&quot;EDI&quot;</span>)</span>
+<span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a>InferenceCustomRand <span class="ot">&lt;-</span> <span class="fu">getFromNamespace</span>(<span class="st">&quot;InferenceCustomRand&quot;</span>, <span class="st">&quot;EDI&quot;</span>)</span>
+<span id="cb2-3"><a href="#cb2-3" tabindex="-1"></a>InferenceCustomBoot <span class="ot">&lt;-</span> <span class="fu">getFromNamespace</span>(<span class="st">&quot;InferenceCustomBoot&quot;</span>, <span class="st">&quot;EDI&quot;</span>)</span>
+<span id="cb2-4"><a href="#cb2-4" tabindex="-1"></a>DesignFixedCustom <span class="ot">&lt;-</span> <span class="fu">getFromNamespace</span>(<span class="st">&quot;DesignFixedCustom&quot;</span>, <span class="st">&quot;EDI&quot;</span>)</span>
+<span id="cb2-5"><a href="#cb2-5" tabindex="-1"></a>DesignCustomSequential <span class="ot">&lt;-</span> <span class="fu">getFromNamespace</span>(<span class="st">&quot;DesignCustomSequential&quot;</span>, <span class="st">&quot;EDI&quot;</span>)</span></code></pre></div>
+</div>
+<div id="the-inference-extension-contract" class="section level2">
+<h2>The inference extension contract</h2>
+<p>A custom asymptotic inference class inherits from
+<code>InferenceCustomAsymp</code> (built on <code>Inference</code> with
+the <code>Wald</code> and <code>NonparametricBootstrap</code>
+components) and implements a public
+<code>fit(estimate_only = FALSE)</code> method that returns a named list
+with:</p>
+<ul>
+<li><code>estimate</code>: required numeric scalar treatment-effect
+estimate.</li>
+<li><code>se</code>: optional numeric scalar standard error.</li>
+<li><code>df</code>: optional degrees of freedom. Use
+<code>NA_real_</code> for z inference.</li>
+<li><code>model</code>: optional fitted model object retained by
+<code>get_mod()</code>.</li>
+<li><code>nonestimable_reason</code>: optional character scalar used
+when the estimate or standard error is unavailable; it flows through
+<code>is_nonestimable()</code> / <code>get_nonestimable_reason()</code>
+and the public methods return <code>NA</code>.</li>
+</ul>
+<p>When <code>estimate_only = TRUE</code> (resampling loops) only
+<code>estimate</code> is needed; skip the variance work.</p>
+<p>Read data through the public accessors, never private fields:
+<code>get_response()</code>, <code>get_treatment()</code>,
+<code>get_covariates()</code>, <code>get_analysis_data()</code>,
+<code>get_design_object()</code>, <code>get_response_type()</code>.</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a>InferenceMedianDiff <span class="ot">&lt;-</span> <span class="fu">R6Class</span>(</span>
+<span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a>  <span class="st">&quot;InferenceMedianDiff&quot;</span>,</span>
+<span id="cb3-3"><a href="#cb3-3" tabindex="-1"></a>  <span class="at">inherit =</span> InferenceCustomAsymp,</span>
+<span id="cb3-4"><a href="#cb3-4" tabindex="-1"></a>  <span class="co"># Required when subclassing EDI&#39;s factory-built classes: lazily loaded</span></span>
+<span id="cb3-5"><a href="#cb3-5" tabindex="-1"></a>  <span class="co"># components install their real methods onto the object after construction,</span></span>
+<span id="cb3-6"><a href="#cb3-6" tabindex="-1"></a>  <span class="co"># which needs an unlocked environment.</span></span>
+<span id="cb3-7"><a href="#cb3-7" tabindex="-1"></a>  <span class="at">lock_objects =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb3-8"><a href="#cb3-8" tabindex="-1"></a>  <span class="at">public =</span> <span class="fu">list</span>(</span>
+<span id="cb3-9"><a href="#cb3-9" tabindex="-1"></a>    <span class="at">fit =</span> <span class="cf">function</span>(<span class="at">estimate_only =</span> <span class="cn">FALSE</span>) {</span>
+<span id="cb3-10"><a href="#cb3-10" tabindex="-1"></a>      dat <span class="ot">&lt;-</span> self<span class="sc">$</span><span class="fu">get_analysis_data</span>()</span>
+<span id="cb3-11"><a href="#cb3-11" tabindex="-1"></a>      y_t <span class="ot">&lt;-</span> dat<span class="sc">$</span>y[dat<span class="sc">$</span>w <span class="sc">==</span> <span class="dv">1</span>]</span>
+<span id="cb3-12"><a href="#cb3-12" tabindex="-1"></a>      y_c <span class="ot">&lt;-</span> dat<span class="sc">$</span>y[dat<span class="sc">$</span>w <span class="sc">==</span> <span class="dv">0</span>]</span>
+<span id="cb3-13"><a href="#cb3-13" tabindex="-1"></a></span>
+<span id="cb3-14"><a href="#cb3-14" tabindex="-1"></a>      est <span class="ot">&lt;-</span> stats<span class="sc">::</span><span class="fu">median</span>(y_t) <span class="sc">-</span> stats<span class="sc">::</span><span class="fu">median</span>(y_c)</span>
+<span id="cb3-15"><a href="#cb3-15" tabindex="-1"></a>      <span class="cf">if</span> (estimate_only) {</span>
+<span id="cb3-16"><a href="#cb3-16" tabindex="-1"></a>        <span class="fu">return</span>(<span class="fu">list</span>(<span class="at">estimate =</span> est))</span>
+<span id="cb3-17"><a href="#cb3-17" tabindex="-1"></a>      }</span>
+<span id="cb3-18"><a href="#cb3-18" tabindex="-1"></a></span>
+<span id="cb3-19"><a href="#cb3-19" tabindex="-1"></a>      <span class="fu">list</span>(</span>
+<span id="cb3-20"><a href="#cb3-20" tabindex="-1"></a>        <span class="at">estimate =</span> est,</span>
+<span id="cb3-21"><a href="#cb3-21" tabindex="-1"></a>        <span class="at">se =</span> <span class="fu">sqrt</span>(stats<span class="sc">::</span><span class="fu">var</span>(y_t) <span class="sc">/</span> <span class="fu">length</span>(y_t) <span class="sc">+</span> stats<span class="sc">::</span><span class="fu">var</span>(y_c) <span class="sc">/</span> <span class="fu">length</span>(y_c)),</span>
+<span id="cb3-22"><a href="#cb3-22" tabindex="-1"></a>        <span class="at">df =</span> <span class="fu">length</span>(y_t) <span class="sc">+</span> <span class="fu">length</span>(y_c) <span class="sc">-</span> <span class="dv">2</span>,</span>
+<span id="cb3-23"><a href="#cb3-23" tabindex="-1"></a>        <span class="at">model =</span> <span class="cn">NULL</span></span>
+<span id="cb3-24"><a href="#cb3-24" tabindex="-1"></a>      )</span>
+<span id="cb3-25"><a href="#cb3-25" tabindex="-1"></a>    }</span>
+<span id="cb3-26"><a href="#cb3-26" tabindex="-1"></a>  )</span>
+<span id="cb3-27"><a href="#cb3-27" tabindex="-1"></a>)</span>
+<span id="cb3-28"><a href="#cb3-28" tabindex="-1"></a></span>
+<span id="cb3-29"><a href="#cb3-29" tabindex="-1"></a>des <span class="ot">&lt;-</span> DesignFixedBernoulli<span class="sc">$</span><span class="fu">new</span>(<span class="at">n =</span> <span class="dv">20</span>, <span class="at">response_type =</span> <span class="st">&quot;continuous&quot;</span>, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb3-30"><a href="#cb3-30" tabindex="-1"></a>des<span class="sc">$</span><span class="fu">add_all_subjects_to_experiment</span>(<span class="fu">data.frame</span>(<span class="at">x =</span> <span class="fu">seq_len</span>(<span class="dv">20</span>)))</span>
+<span id="cb3-31"><a href="#cb3-31" tabindex="-1"></a>des<span class="sc">$</span><span class="fu">overwrite_all_subject_assignments</span>(<span class="fu">rep</span>(<span class="fu">c</span>(<span class="dv">0</span>, <span class="dv">1</span>), <span class="at">each =</span> <span class="dv">10</span>))</span>
+<span id="cb3-32"><a href="#cb3-32" tabindex="-1"></a>des<span class="sc">$</span><span class="fu">add_all_subject_responses</span>(<span class="fu">rnorm</span>(<span class="dv">20</span>))</span>
+<span id="cb3-33"><a href="#cb3-33" tabindex="-1"></a></span>
+<span id="cb3-34"><a href="#cb3-34" tabindex="-1"></a>inf <span class="ot">&lt;-</span> InferenceMedianDiff<span class="sc">$</span><span class="fu">new</span>(des)</span>
+<span id="cb3-35"><a href="#cb3-35" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_estimate</span>()</span>
+<span id="cb3-36"><a href="#cb3-36" tabindex="-1"></a><span class="co">#&gt; [1] 0.1369039</span></span>
+<span id="cb3-37"><a href="#cb3-37" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_asymp_two_sided_pval</span>()</span>
+<span id="cb3-38"><a href="#cb3-38" tabindex="-1"></a><span class="co">#&gt; [1] 0.8177541</span></span>
+<span id="cb3-39"><a href="#cb3-39" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_asymp_confidence_interval</span>()</span>
+<span id="cb3-40"><a href="#cb3-40" tabindex="-1"></a><span class="co">#&gt;      2.5%     97.5% </span></span>
+<span id="cb3-41"><a href="#cb3-41" tabindex="-1"></a><span class="co">#&gt; -1.093143  1.366950</span></span>
+<span id="cb3-42"><a href="#cb3-42" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_bootstrap_two_sided_pval</span>(<span class="at">B =</span> <span class="dv">101</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb3-43"><a href="#cb3-43" tabindex="-1"></a><span class="co">#&gt; [1] 0.7920792</span></span>
+<span id="cb3-44"><a href="#cb3-44" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">capabilities</span>()</span>
+<span id="cb3-45"><a href="#cb3-45" tabindex="-1"></a><span class="co">#&gt; [1] &quot;jackknife&quot;               &quot;wald&quot;                   </span></span>
+<span id="cb3-46"><a href="#cb3-46" tabindex="-1"></a><span class="co">#&gt; [3] &quot;randomization_test&quot;      &quot;randomization_ci&quot;       </span></span>
+<span id="cb3-47"><a href="#cb3-47" tabindex="-1"></a><span class="co">#&gt; [5] &quot;nonparametric_bootstrap&quot;</span></span>
+<span id="cb3-48"><a href="#cb3-48" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">supports</span>(<span class="st">&quot;wald&quot;</span>)</span>
+<span id="cb3-49"><a href="#cb3-49" tabindex="-1"></a><span class="co">#&gt; wald </span></span>
+<span id="cb3-50"><a href="#cb3-50" tabindex="-1"></a><span class="co">#&gt; TRUE</span></span></code></pre></div>
+</div>
+<div id="randomization-and-bootstrap-shells" class="section level2">
+<h2>Randomization and bootstrap shells</h2>
+<ul>
+<li><code>InferenceCustomRand</code> is built on <code>Inference</code>
+with the <code>RandomizationTest</code> component
+(<code>likelihood_tier = &quot;none&quot;</code>). Implement the same
+<code>fit(estimate_only = FALSE)</code> and return at least
+<code>estimate</code>; you get <code>compute_estimate()</code> plus
+EDI’s randomization-test machinery
+(<code>compute_rand_two_sided_pval()</code>), and nothing requires a
+standard error.</li>
+<li><code>InferenceCustomBoot</code> is built on <code>Inference</code>
+with the <code>NonparametricBootstrap</code> component (which
+transitively brings the randomization-test/CI machinery it depends on).
+Implement <code>fit()</code> returning <code>estimate</code> (optionally
+<code>model</code> and <code>nonestimable_reason</code>) and you get the
+bootstrap p-value and confidence-interval methods.</li>
+</ul>
+<div class="sourceCode" id="cb4"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" tabindex="-1"></a>InferenceMedianDiffRand <span class="ot">&lt;-</span> <span class="fu">R6Class</span>(</span>
+<span id="cb4-2"><a href="#cb4-2" tabindex="-1"></a>  <span class="st">&quot;InferenceMedianDiffRand&quot;</span>,</span>
+<span id="cb4-3"><a href="#cb4-3" tabindex="-1"></a>  <span class="at">inherit =</span> InferenceCustomRand,</span>
+<span id="cb4-4"><a href="#cb4-4" tabindex="-1"></a>  <span class="at">lock_objects =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb4-5"><a href="#cb4-5" tabindex="-1"></a>  <span class="at">public =</span> <span class="fu">list</span>(</span>
+<span id="cb4-6"><a href="#cb4-6" tabindex="-1"></a>    <span class="at">fit =</span> <span class="cf">function</span>(<span class="at">estimate_only =</span> <span class="cn">FALSE</span>) {</span>
+<span id="cb4-7"><a href="#cb4-7" tabindex="-1"></a>      dat <span class="ot">&lt;-</span> self<span class="sc">$</span><span class="fu">get_analysis_data</span>()</span>
+<span id="cb4-8"><a href="#cb4-8" tabindex="-1"></a>      <span class="fu">list</span>(<span class="at">estimate =</span> stats<span class="sc">::</span><span class="fu">median</span>(dat<span class="sc">$</span>y[dat<span class="sc">$</span>w <span class="sc">==</span> <span class="dv">1</span>]) <span class="sc">-</span> stats<span class="sc">::</span><span class="fu">median</span>(dat<span class="sc">$</span>y[dat<span class="sc">$</span>w <span class="sc">==</span> <span class="dv">0</span>]))</span>
+<span id="cb4-9"><a href="#cb4-9" tabindex="-1"></a>    }</span>
+<span id="cb4-10"><a href="#cb4-10" tabindex="-1"></a>  )</span>
+<span id="cb4-11"><a href="#cb4-11" tabindex="-1"></a>)</span>
+<span id="cb4-12"><a href="#cb4-12" tabindex="-1"></a>inf_rand <span class="ot">&lt;-</span> InferenceMedianDiffRand<span class="sc">$</span><span class="fu">new</span>(des)</span>
+<span id="cb4-13"><a href="#cb4-13" tabindex="-1"></a>inf_rand<span class="sc">$</span><span class="fu">compute_estimate</span>()</span>
+<span id="cb4-14"><a href="#cb4-14" tabindex="-1"></a><span class="co">#&gt; [1] 0.1369039</span></span>
+<span id="cb4-15"><a href="#cb4-15" tabindex="-1"></a>inf_rand<span class="sc">$</span><span class="fu">compute_rand_two_sided_pval</span>(<span class="at">r =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb4-16"><a href="#cb4-16" tabindex="-1"></a><span class="co">#&gt; [1] 0.74</span></span>
+<span id="cb4-17"><a href="#cb4-17" tabindex="-1"></a>inf_rand<span class="sc">$</span><span class="fu">capabilities</span>()</span>
+<span id="cb4-18"><a href="#cb4-18" tabindex="-1"></a><span class="co">#&gt; [1] &quot;randomization_test&quot; &quot;randomization_ci&quot;</span></span>
+<span id="cb4-19"><a href="#cb4-19" tabindex="-1"></a></span>
+<span id="cb4-20"><a href="#cb4-20" tabindex="-1"></a>InferenceMedianDiffBoot <span class="ot">&lt;-</span> <span class="fu">R6Class</span>(</span>
+<span id="cb4-21"><a href="#cb4-21" tabindex="-1"></a>  <span class="st">&quot;InferenceMedianDiffBoot&quot;</span>,</span>
+<span id="cb4-22"><a href="#cb4-22" tabindex="-1"></a>  <span class="at">inherit =</span> InferenceCustomBoot,</span>
+<span id="cb4-23"><a href="#cb4-23" tabindex="-1"></a>  <span class="at">lock_objects =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb4-24"><a href="#cb4-24" tabindex="-1"></a>  <span class="at">public =</span> <span class="fu">list</span>(</span>
+<span id="cb4-25"><a href="#cb4-25" tabindex="-1"></a>    <span class="at">fit =</span> <span class="cf">function</span>(<span class="at">estimate_only =</span> <span class="cn">FALSE</span>) {</span>
+<span id="cb4-26"><a href="#cb4-26" tabindex="-1"></a>      dat <span class="ot">&lt;-</span> self<span class="sc">$</span><span class="fu">get_analysis_data</span>()</span>
+<span id="cb4-27"><a href="#cb4-27" tabindex="-1"></a>      <span class="fu">list</span>(<span class="at">estimate =</span> stats<span class="sc">::</span><span class="fu">median</span>(dat<span class="sc">$</span>y[dat<span class="sc">$</span>w <span class="sc">==</span> <span class="dv">1</span>]) <span class="sc">-</span> stats<span class="sc">::</span><span class="fu">median</span>(dat<span class="sc">$</span>y[dat<span class="sc">$</span>w <span class="sc">==</span> <span class="dv">0</span>]))</span>
+<span id="cb4-28"><a href="#cb4-28" tabindex="-1"></a>    }</span>
+<span id="cb4-29"><a href="#cb4-29" tabindex="-1"></a>  )</span>
+<span id="cb4-30"><a href="#cb4-30" tabindex="-1"></a>)</span>
+<span id="cb4-31"><a href="#cb4-31" tabindex="-1"></a>inf_boot <span class="ot">&lt;-</span> InferenceMedianDiffBoot<span class="sc">$</span><span class="fu">new</span>(des)</span>
+<span id="cb4-32"><a href="#cb4-32" tabindex="-1"></a>inf_boot<span class="sc">$</span><span class="fu">compute_bootstrap_confidence_interval</span>(<span class="at">B =</span> <span class="dv">101</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb4-33"><a href="#cb4-33" tabindex="-1"></a><span class="co">#&gt;      2.5%     97.5% </span></span>
+<span id="cb4-34"><a href="#cb4-34" tabindex="-1"></a><span class="co">#&gt; -1.702487  1.242510</span></span></code></pre></div>
+</div>
+<div id="subclassing-rules-and-capability-detection" class="section level2">
+<h2>Subclassing rules and capability detection</h2>
+<ul>
+<li><strong>Always pass <code>lock_objects = FALSE</code></strong> when
+subclassing an EDI inference or design class. Inference classes use
+lazily loaded components that install methods onto <code>private</code>
+after construction, and some classes create private config fields inside
+<code>initialize()</code>; a locked subclass constructs but fails at
+first use with a locked-binding error.</li>
+<li><strong>Inherit only from the custom shells</strong> (or, with care,
+from a concrete exported class whose behavior you are specializing).
+Never inherit from the internal legacy ladder generators or from
+abstract <code>*Abstract*</code> bases, and never copy a component’s
+method lists into your own class — the factory’s validation is the only
+supported way to compose components, and EDI bans that pattern for its
+own code.</li>
+<li><strong>External subclasses are not registered.</strong> Only the
+EDI namespace is scanned at load time, so your class has no record in
+the class registry. Capability queries resolve through the
+<strong>nearest registered ancestor</strong>:
+<code>capabilities()</code> walks <code>class(self)</code> and returns
+the first registered class’s capabilities, so an
+<code>InferenceCustomAsymp</code> subclass reports the Wald/bootstrap
+family it inherited and <code>supports()</code> works. Public methods
+you <em>add</em> on top are ordinary R6 methods — callable directly, but
+not capabilities, so capability-driven filtering
+(<code>InferenceSuite</code>, <code>SimulationFramework</code>) does not
+see them.</li>
+<li><strong>External classes are never discovered.</strong>
+<code>InferenceSuite</code> and
+<code>Design$applicable_inference_class_names()</code> enumerate
+registered package classes only; construct and call extension classes
+explicitly.</li>
+<li><strong>Root-owned state belongs to <code>Inference</code>.</strong>
+Do not redeclare private fields such as <code>m</code>, <code>X</code>,
+<code>w</code>, <code>y</code>, <code>optimization_alg</code>, or the
+caches in a subclass; read data through the public accessors above.</li>
+</ul>
+<div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a><span class="co"># Not registered ...</span></span>
+<span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a><span class="st">&quot;InferenceMedianDiff&quot;</span> <span class="sc">%in%</span> des<span class="sc">$</span><span class="fu">applicable_inference_class_names</span>()</span>
+<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a><span class="co">#&gt; [1] FALSE</span></span>
+<span id="cb5-4"><a href="#cb5-4" tabindex="-1"></a><span class="co"># ... but capabilities resolve through the registered shell it inherits from.</span></span>
+<span id="cb5-5"><a href="#cb5-5" tabindex="-1"></a><span class="fu">identical</span>(inf<span class="sc">$</span><span class="fu">capabilities</span>(), InferenceCustomAsymp<span class="sc">$</span><span class="fu">new</span>(des)<span class="sc">$</span><span class="fu">capabilities</span>())</span>
+<span id="cb5-6"><a href="#cb5-6" tabindex="-1"></a><span class="co">#&gt; [1] TRUE</span></span></code></pre></div>
+</div>
+<div id="custom-designs" class="section level2">
+<h2>Custom designs</h2>
+<p>The design shells are factory-built bases
+(<code>DesignFixedCustom</code> inherits <code>DesignFixed</code>;
+<code>DesignCustomSequential</code> inherits
+<code>DesignSeqOneByOne</code>) that route all randomization through one
+user hook:</p>
+<ul>
+<li><code>DesignFixedCustom</code>: implement public
+<code>draw_assignments(r)</code> and return an <code>n x r</code> 0/1
+assignment matrix. EDI validates the shape and values (when argument
+checking is enabled) and uses it for every draw, including the
+randomization-inference draws.</li>
+<li><code>DesignCustomSequential</code>: implement public
+<code>assignment_rule()</code> and return a scalar 0/1 assignment for
+the current subject.</li>
+</ul>
+<p>EDI handles subject storage, response recording, and validation. Pass
+<code>lock_objects = FALSE</code> here too. When your inference code
+needs to know what a design can do, use <code>des$capabilities()</code>
+/ <code>des$supports()</code> — the vocabulary is
+<code>&quot;blocking&quot;</code>, <code>&quot;matching&quot;</code>,
+<code>&quot;cluster&quot;</code>, <code>&quot;batch_w_pregeneration&quot;</code>,
+<code>&quot;resampling&quot;</code>, <code>&quot;randomization_draw&quot;</code>,
+<code>&quot;resampling_replay&quot;</code> — rather than class-identity checks.
+The same unregistered-subclass fallbacks apply on this side: instance
+capability queries work for any subclass, unregistered names are treated
+as concrete (freely instantiable), and the package’s inference classes
+are discoverable on a custom design exactly as on a built-in one because
+discovery keys on design metadata, not design class.</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" tabindex="-1"></a>DesignFixedAlternating <span class="ot">&lt;-</span> <span class="fu">R6Class</span>(</span>
+<span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a>  <span class="st">&quot;DesignFixedAlternating&quot;</span>,</span>
+<span id="cb6-3"><a href="#cb6-3" tabindex="-1"></a>  <span class="at">inherit =</span> DesignFixedCustom,</span>
+<span id="cb6-4"><a href="#cb6-4" tabindex="-1"></a>  <span class="at">lock_objects =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb6-5"><a href="#cb6-5" tabindex="-1"></a>  <span class="at">public =</span> <span class="fu">list</span>(</span>
+<span id="cb6-6"><a href="#cb6-6" tabindex="-1"></a>    <span class="at">draw_assignments =</span> <span class="cf">function</span>(<span class="at">r =</span> <span class="dv">1</span>) {</span>
+<span id="cb6-7"><a href="#cb6-7" tabindex="-1"></a>      n <span class="ot">&lt;-</span> self<span class="sc">$</span><span class="fu">get_n</span>()</span>
+<span id="cb6-8"><a href="#cb6-8" tabindex="-1"></a>      <span class="fu">matrix</span>(<span class="fu">rep_len</span>(<span class="fu">c</span>(<span class="dv">0</span>, <span class="dv">1</span>), n), <span class="at">nrow =</span> n, <span class="at">ncol =</span> r)</span>
+<span id="cb6-9"><a href="#cb6-9" tabindex="-1"></a>    }</span>
+<span id="cb6-10"><a href="#cb6-10" tabindex="-1"></a>  )</span>
+<span id="cb6-11"><a href="#cb6-11" tabindex="-1"></a>)</span>
+<span id="cb6-12"><a href="#cb6-12" tabindex="-1"></a>des_alt <span class="ot">&lt;-</span> DesignFixedAlternating<span class="sc">$</span><span class="fu">new</span>(<span class="at">n =</span> <span class="dv">10</span>, <span class="at">response_type =</span> <span class="st">&quot;continuous&quot;</span>, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb6-13"><a href="#cb6-13" tabindex="-1"></a>des_alt<span class="sc">$</span><span class="fu">add_all_subjects_to_experiment</span>(<span class="fu">data.frame</span>(<span class="at">x =</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">10</span>))</span>
+<span id="cb6-14"><a href="#cb6-14" tabindex="-1"></a>des_alt<span class="sc">$</span><span class="fu">assign_w_to_all_subjects</span>()</span>
+<span id="cb6-15"><a href="#cb6-15" tabindex="-1"></a>des_alt<span class="sc">$</span><span class="fu">get_w</span>()</span>
+<span id="cb6-16"><a href="#cb6-16" tabindex="-1"></a><span class="co">#&gt;  [1] 0 1 0 1 0 1 0 1 0 1</span></span>
+<span id="cb6-17"><a href="#cb6-17" tabindex="-1"></a>des_alt<span class="sc">$</span><span class="fu">capabilities</span>()</span>
+<span id="cb6-18"><a href="#cb6-18" tabindex="-1"></a><span class="co">#&gt; [1] &quot;resampling&quot;         &quot;randomization_draw&quot; &quot;resampling_replay&quot;</span></span>
+<span id="cb6-19"><a href="#cb6-19" tabindex="-1"></a>des_alt<span class="sc">$</span><span class="fu">add_all_subject_responses</span>(<span class="fu">rnorm</span>(<span class="dv">10</span>))</span>
+<span id="cb6-20"><a href="#cb6-20" tabindex="-1"></a><span class="fu">head</span>(des_alt<span class="sc">$</span><span class="fu">applicable_inference_class_names</span>())</span>
+<span id="cb6-21"><a href="#cb6-21" tabindex="-1"></a><span class="co">#&gt; [1] &quot;InferenceAllSimpleAverageDiff&quot;       &quot;InferenceAllSimpleMeanDiffPooledVar&quot;</span></span>
+<span id="cb6-22"><a href="#cb6-22" tabindex="-1"></a><span class="co">#&gt; [3] &quot;InferenceAllSimpleWilcox&quot;            &quot;InferenceContinLin&quot;                 </span></span>
+<span id="cb6-23"><a href="#cb6-23" tabindex="-1"></a><span class="co">#&gt; [5] &quot;InferenceContinOLS&quot;                  &quot;InferenceContinQuantileRegr&quot;</span></span>
+<span id="cb6-24"><a href="#cb6-24" tabindex="-1"></a></span>
+<span id="cb6-25"><a href="#cb6-25" tabindex="-1"></a>DesignSeqEveryOther <span class="ot">&lt;-</span> <span class="fu">R6Class</span>(</span>
+<span id="cb6-26"><a href="#cb6-26" tabindex="-1"></a>  <span class="st">&quot;DesignSeqEveryOther&quot;</span>,</span>
+<span id="cb6-27"><a href="#cb6-27" tabindex="-1"></a>  <span class="at">inherit =</span> DesignCustomSequential,</span>
+<span id="cb6-28"><a href="#cb6-28" tabindex="-1"></a>  <span class="at">lock_objects =</span> <span class="cn">FALSE</span>,</span>
+<span id="cb6-29"><a href="#cb6-29" tabindex="-1"></a>  <span class="at">public =</span> <span class="fu">list</span>(</span>
+<span id="cb6-30"><a href="#cb6-30" tabindex="-1"></a>    <span class="at">assignment_rule =</span> <span class="cf">function</span>() <span class="fu">as.numeric</span>(self<span class="sc">$</span><span class="fu">get_t</span>() <span class="sc">%%</span> <span class="dv">2</span> <span class="sc">==</span> <span class="dv">0</span>)</span>
+<span id="cb6-31"><a href="#cb6-31" tabindex="-1"></a>  )</span>
+<span id="cb6-32"><a href="#cb6-32" tabindex="-1"></a>)</span>
+<span id="cb6-33"><a href="#cb6-33" tabindex="-1"></a>des_seq <span class="ot">&lt;-</span> DesignSeqEveryOther<span class="sc">$</span><span class="fu">new</span>(<span class="at">n =</span> <span class="dv">6</span>, <span class="at">response_type =</span> <span class="st">&quot;continuous&quot;</span>, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb6-34"><a href="#cb6-34" tabindex="-1"></a><span class="cf">for</span> (i <span class="cf">in</span> <span class="dv">1</span><span class="sc">:</span><span class="dv">6</span>) des_seq<span class="sc">$</span><span class="fu">add_one_subject_to_experiment_and_assign</span>(<span class="fu">data.frame</span>(<span class="at">x =</span> i))</span>
+<span id="cb6-35"><a href="#cb6-35" tabindex="-1"></a>des_seq<span class="sc">$</span><span class="fu">get_w</span>()</span>
+<span id="cb6-36"><a href="#cb6-36" tabindex="-1"></a><span class="co">#&gt; [1] 0 1 0 1 0 1</span></span></code></pre></div>
+</div>
+<div id="what-the-shells-deliberately-do-not-cover" class="section level2">
+<h2>What the shells deliberately do not cover</h2>
+<p>The current shell set — <code>DesignFixedCustom</code>,
+<code>DesignCustomSequential</code>, <code>InferenceCustomAsymp</code>,
+<code>InferenceCustomRand</code>, <code>InferenceCustomBoot</code> — is
+sufficient for the extension contract above. There is no exact-test or
+parametric-bootstrap shell: the <code>ExactTest</code> component
+dispatches through private exact-test implementations, and the
+<code>ParametricLikelihoodBootstrap</code> component requires
+likelihood-null simulation/refit hooks; neither is a simple
+<code>fit()</code> shell, so exposing them would need a separate API
+design. Likewise there are no response-family-specific shells — the
+generic analysis-data accessors are the intended surface.</p>
+</div>
+<div id="contributing-a-class-to-edi-itself" class="section level2">
+<h2>Contributing a class to EDI itself</h2>
+<p>Adding a class <em>inside</em> the package is a different contract:
+the class must go through <code>define_inference_class()</code> /
+<code>define_design_class()</code> with exact component, capability, and
+registry metadata, meet the package documentation standard, and be
+registered with the test harnesses, C++ kernels, Python bindings, and
+benchmarks. That process lives in the repository, in
+<code>R/package_metadata/contracts/new_model_creation.md</code>, which
+builds on the architecture summarized in this vignette rather than
+repeating it.</p>
+</div>
+
+
+
+<!-- code folding -->
+
+
+<!-- dynamically load mathjax for compatibility with self-contained -->
+<script>
+  (function () {
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src  = "https://mathjax.rstudio.com/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML";
+    document.getElementsByTagName("head")[0].appendChild(script);
+  })();
+</script>
+
+</body>
+</html>

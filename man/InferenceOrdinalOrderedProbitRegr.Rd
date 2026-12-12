@@ -51,6 +51,107 @@ Whether \code{compute_rand_two_sided_pval()} is actually
 
 Computes a randomization-based p-value.
 }
+\details{
+A response with fewer than two observed levels has no cutpoints to fit, so
+the estimate (and every test and interval built on it) is \code{NA}.
+Bootstrap and other resampling draws whose response has a single level are
+unusable and are dropped from the resampling distribution, as for
+\code{\link[EDI:InferenceOrdinalCauchitRegr]{InferenceOrdinalCauchitRegr}}
+and \code{\link[EDI:InferenceOrdinalCloglogRegr]{InferenceOrdinalCloglogRegr}}.
+(Before v1.0.6 this class returned an estimate of 0 in that case, and such
+draws entered the bootstrap distribution as exact zeros.)
+}
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab subjects \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{score} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{lik_ratio} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{gradient} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Terrell2002], [Lemonte2016] \cr
+\code{lik_ratio_bartlett_approx} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab subjects \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{lik_ratio_bartlett_exact} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab subjects \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{param_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab subjects \tab regular \tab assumed default \tab [Beran1988], [DiCiccioMartinStern2001], [Hall1992] \cr
+\code{param_boot_direct} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+
+The procedure list is by declared capability; an object can still report a procedure
+(for example a Bartlett correction) as unavailable through \code{get_supported_testing_types()}.
+
+Design-specific differences from the table:
+\itemize{
+\item On any design with unequal allocation (\code{prob_T} not 0.5), for \code{wald}, \code{jackknife}, \code{score}, \code{lik_ratio}, \code{gradient}, \code{lik_ratio_bartlett_approx}, \code{lik_ratio_bartlett_exact}, \code{param_boot}, \code{param_boot_direct}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the size of the smaller arm.
+\item On \code{DesignFixedBlockedCluster}, \code{DesignFixedCluster}, for \code{wald}, \code{jackknife}, \code{score}, \code{lik_ratio}, \code{gradient}, \code{lik_ratio_bartlett_approx}, \code{lik_ratio_bartlett_exact}, \code{param_boot}, \code{param_boot_direct}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the number of clusters.
+}
+}
+
+\section{Constructor}{
+
+\code{InferenceOrdinalOrderedProbitRegr$new(des_obj, model_formula = NULL, verbose = FALSE,
+smart_cold_start_default = NULL)}
+\describe{
+  \item{\code{des_obj}}{A completed \code{Design} object with an ordinal,
+    uncensored response.}
+  \item{\code{model_formula}}{Optional formula for covariate adjustment. If
+    \code{NULL} (default), the formula from the design object is used and its
+    pre-computed design matrix is reused. If a formula is provided, a new design
+    matrix is constructed from the design's imputed covariates.}
+  \item{\code{verbose}}{Whether to print progress messages. Default \code{FALSE}.}
+  \item{\code{smart_cold_start_default}}{Whether to use smart cold start values by
+    default for the likelihood fit. Explicit starts always override this
+    object-level policy. \code{NULL} (default) consults the global cold-start
+    dispatch policy.}
+}
+These are the only arguments. The inherited \code{Inference$new()} entry below
+also lists \code{harden} and \code{seed}, but this constructor does not take
+them (passing either is an "unused argument" error): the base class's default
+\code{harden = TRUE} always applies, and the seed for the resampling methods is
+set after construction with \code{$set_seed()}.
+}
+
+\section{Blocking designs}{
+
+On a blocking design
+(\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} and relatives)
+the regression-type inference classes do \emph{not} add block fixed effects
+(or block-by-treatment interactions) automatically: the model uses only the
+covariate matrix. Whether the blocks enter the regression therefore depends
+on how they were supplied: not at all with \code{m=}; as dummies when the
+blocking column is a factor/character (or few-level integer) covariate; as a
+single linear term when it is numeric. Randomization, bootstrap and
+jackknife inference are block-aware regardless; only the model-based
+(asymptotic, likelihood) path ignores the blocks.
+
+When the proportion treated is the same in every block, the pooled
+treatment estimate of a linear model is unbiased and its model-based SE is
+conservative (it is inflated by the block variation it fails to remove), at a
+cost in power. If the proportion treated differs across blocks (for example
+\code{equal_block_sizes = FALSE} with very small blocks and an extreme
+\code{prob_T}, where per-block rounding changes the allocation, or a
+user-supplied \code{m}), the pooled treated-vs-control comparison is
+confounded by block (Simpson's paradox) and can be biased; then include the
+blocking covariate(s) explicitly as factor covariates. For non-linear models
+(GLM, ordinal, survival) omitting blocks changes the estimand to a
+block-marginal effect. See \code{DesignFixedBlocking}.
+}
+
 \examples{
 \donttest{
 seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'ordinal')
@@ -65,8 +166,38 @@ inf$compute_estimate()
 \references{
 McCullagh, P. (1980). "Regression Models for Ordinal Data."
   \emph{Journal of the Royal Statistical Society, Series B}, 42(2),
-  109-142, \doi{10.1111/j.2517-6161.1980.tb01109.x}, for the cumulative-link
+  109-127, \doi{10.1111/j.2517-6161.1980.tb01109.x}, for the cumulative-link
   ordinal model family this class's probit link instantiates.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[BarndorffNielsenCox1994] Barndorff-Nielsen, O. E., and Cox, D. R. (1994). \emph{Inference and Asymptotics}. Chapman and Hall.
+
+[Terrell2002] Terrell, G. R. (2002). "The gradient statistic." \emph{Computing Science and Statistics}, 34, 206-215.
+
+[Lemonte2016] Lemonte, A. J. (2016). \emph{The Gradient Test: Another Likelihood-Based Test}. Academic Press.
+
+[Lawley1956] Lawley, D. N. (1956). "A General Method for Approximating to the Distribution of Likelihood Ratio Criteria." \emph{Biometrika}, 43(3-4), 295-303.
+
+[BarndorffNielsenHall1988] Barndorff-Nielsen, O. E., and Hall, P. (1988). "On the Level-Error after Bartlett Adjustment of the Likelihood Ratio Statistic." \emph{Biometrika}, 75(2), 374-378.
+
+[Beran1988] Beran, R. (1988). "Prepivoting Test Statistics: A Bootstrap View of Asymptotic Refinements." \emph{Journal of the American Statistical Association}, 83(403), 687-697.
+
+[DiCiccioMartinStern2001] DiCiccio, T. J., Martin, M. A., and Stern, S. E. (2001). "Simple and Accurate One-Sided Inference from Signed Roots of Likelihood Ratios." \emph{Canadian Journal of Statistics}, 29(1), 67-76.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 \code{\link[EDI:InferenceOrdinalCauchitRegr]{InferenceOrdinalCauchitRegr}},
@@ -92,6 +223,7 @@ McCullagh, P. (1980). "Regression Models for Ordinal Data."
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -101,15 +233,20 @@ McCullagh, P. (1980). "Regression Models for Ordinal Data."
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -180,7 +317,8 @@ values. Runs serially. Default \code{FALSE}.}
   na.rm = TRUE,
   show_progress = TRUE,
   permutations = NULL,
-  zero_one_logit_clamp = .Machine$double.eps
+  zero_one_logit_clamp = .Machine$double.eps,
+  alternative = "two.sided"
 )}
     \if{html}{\out{</div>}}
   }
@@ -200,6 +338,18 @@ values. Runs serially. Default \code{FALSE}.}
       \item{\code{permutations}}{Pre-computed permutations.}
       \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
       \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
+      \item{\code{alternative}}{\code{"two.sided"} (default), \code{"greater"} or \code{"less"}; use
+\code{"greater"} for a non-negative, one-tailed-by-construction statistic.
+The observed allocation counts as one of the \eqn{B} finite draws: two-sided is
+\eqn{\min(1, 2(1 + \min(b_{\ge}, b_{\le}))/(1 + B))}{min(1, 2 (1 + min(b_ge, b_le)) / (1 + B))}
+(doubled smaller tail, smallest value \eqn{2/(B + 1)}); \code{"greater"} is
+\eqn{(1 + b_{\ge})/(1 + B)}{(1 + b_ge) / (1 + B)} (smallest \eqn{1/(B + 1)}), where
+\eqn{b_{\ge}}{b_ge} and \eqn{b_{\le}}{b_le} count the draws at least as large / as
+small as the observed statistic. This exact Monte Carlo p-value (Phipson and Smyth
+2010) has size at most \eqn{\alpha} and is never 0; the realized allocation is never
+counted twice (a seeded design's replay of it is skipped, a full enumeration's copy
+removed); see
+\code{InferenceRand$compute_rand_two_sided_pval()}.}
     }
     \if{html}{\out{</div>}}
   }

@@ -12,8 +12,24 @@
 #' \code{clinfun::jonckheere.test()}'s normal approximation. This class also
 #' provides an \strong{exact}, permutation-distribution-based two-sided p-value
 #' via \code{$compute_exact_two_sided_pval_for_treatment_effect()}
-#' (\code{exact_jonckheere_terpstra_pval_cpp}), which does not rely on the
-#' normal approximation.
+#' (\code{exact_jonckheere_terpstra_pval_cpp}). The exact null distribution is
+#' the permutation distribution of the statistic given the observed category
+#' totals \eqn{n_1, \dots, n_K} and \eqn{n_T}. It is computed without listing the
+#' \eqn{\binom{n}{n_T}} individual allocations: the statistic depends only on how
+#' many treated subjects fall in each category, so the code enumerates the vectors
+#' \eqn{(t_1, \dots, t_K)} with \eqn{\sum_k t_k = n_T}, \eqn{0 \le t_k \le n_k},
+#' each with the hypergeometric probability
+#' \eqn{\prod_k \binom{n_k}{t_k} / \binom{n}{n_T}}. Their number depends on
+#' \eqn{K} and \eqn{n_T}, not on \eqn{\binom{n}{n_T}}: with a few ordinal
+#' categories it stays small even when \eqn{\binom{n}{n_T}} is astronomically
+#' large (e.g. \eqn{n = 90}, \eqn{n_T = 53}). The cap is one million such count
+#' vectors; above it (many categories with large \eqn{n_T}) the method warns and
+#' returns the asymptotic normal p-value instead. The two-sided p-value is
+#' \eqn{\min\{1, 2 \min(P_{\le}, P_{\ge})\}}, twice the smaller one-sided exact
+#' tail probability. This differs from tests that order the reference
+#' distribution by \eqn{|U - E(U)|} (such as \pkg{coin}'s exact Wilcoxon test),
+#' which can give a different value when ties make the null distribution of
+#' \eqn{U} asymmetric.
 #'
 #' @references Jonckheere, A. R. (1954). "A Distribution-Free k-Sample Test
 #'   Against Ordered Alternatives." \emph{Biometrika}, 41(1-2), 133-145,
@@ -21,6 +37,7 @@
 #'   Normality and Consistency of Kendall's Test Against Trend, When Ties Are
 #'   Present in One Ranking." \emph{Indagationes Mathematicae}, 14, 327-333.
 #'
+#' @eval rd_small_sample_section("InferenceOrdinalJonckheereTerpstraTest")
 #' @export
 #' @examples
 #' set.seed(1)
@@ -37,11 +54,20 @@
 #' infer <- InferenceOrdinalJonckheereTerpstraTest$
 #'   new(seq_des, verbose = FALSE)
 #' infer
+#' infer$compute_estimate()
+#' infer$compute_asymp_two_sided_pval()
+#' infer$compute_exact_two_sided_pval_for_treatment_effect()
 #'
 InferenceOrdinalJonckheereTerpstraTest = define_inference_class(
 	classname = "InferenceOrdinalJonckheereTerpstraTest",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -90,9 +116,11 @@ InferenceOrdinalJonckheereTerpstraTest = define_inference_class(
 			private$cached_values$beta_hat_T
 		},
 		#' @description Returns the \strong{exact}, permutation-distribution-based
-		#'   two-sided p-value (\code{exact_jonckheere_terpstra_pval_cpp}) — unlike
-		#'   \code{$compute_asymp_two_sided_pval()}, this does not rely on the
-		#'   normal approximation to the Mann-Whitney \eqn{U} null distribution.
+		#'   two-sided p-value (\code{exact_jonckheere_terpstra_pval_cpp}), twice the
+		#'   smaller exact one-sided tail probability, capped at 1. The enumeration is over
+		#'   the per-category treated counts, not the individual allocations (see the class
+		#'   description); when there are more than one million such count vectors, this
+		#'   method warns and returns the asymptotic normal p-value instead.
 		compute_exact_two_sided_pval_for_treatment_effect = function(){
 			private$compute_exact_jt_components()
 			private$cached_values$p_exact
@@ -104,7 +132,7 @@ InferenceOrdinalJonckheereTerpstraTest = define_inference_class(
 		#' @param alpha The significance level (default 0.05).
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$compute_asymptotic_jt_components()
 			if (!is.finite(private$cached_values$s_beta_hat_T)) return(c(NA_real_, NA_real_))
@@ -117,7 +145,7 @@ InferenceOrdinalJonckheereTerpstraTest = define_inference_class(
 		#' @param delta The null treatment effect (default 0).
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$compute_asymptotic_jt_components()
 			if (!is.finite(private$cached_values$s_beta_hat_T)) return(NA_real_)
@@ -190,9 +218,22 @@ InferenceOrdinalJonckheereTerpstraTest = define_inference_class(
 		},
 		compute_exact_jt_components = function(){
 			if (!is.null(private$cached_values$p_exact)) return(invisible(NULL))
-			res = exact_jonckheere_terpstra_pval_cpp(as.integer(private$y), as.integer(private$w))
+			res = tryCatch(
+				exact_jonckheere_terpstra_pval_cpp(as.integer(private$y), as.integer(private$w)),
+				error = function(e) e
+			)
 			if (is.null(private$cached_values$s_beta_hat_T)) {
 				private$compute_asymptotic_jt_components()
+			}
+			if (inherits(res, "error")) {
+				if (!grepl("exact enumeration exceeds", conditionMessage(res), fixed = TRUE)) stop(res)
+				warning("JT exact enumeration exceeds its safe allocation limit; using the asymptotic normal p-value.", call. = FALSE)
+				z = private$cached_values$beta_hat_T / private$cached_values$s_beta_hat_T
+				private$cached_values$p_exact = 2 * stats::pnorm(-abs(z))
+				private$cached_values$p_lower = NA_real_
+				private$cached_values$p_upper = NA_real_
+				private$cached_values$jt_stat2 = NA_real_
+				return(invisible(NULL))
 			}
 			private$cached_values$superiority = res$superiority
 			private$cached_values$beta_hat_T = res$superiority - 0.5

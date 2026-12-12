@@ -14,6 +14,16 @@
 # "full"` (real Gaussian likelihood with an exact, not merely
 # higher-order-accurate, Bartlett factor) -- first full (non-Cox-partial)
 # one-likelihood KK class migrated this stretch.
+# Null fit when beta_T is the only column of the stacked design (TODO-122):
+# every parameter is fixed, no optimization, b = delta. The C++ solver
+# (fast_ols_with_var_cpp) throws "at least one parameter must remain free".
+kk_ols_fully_fixed_null_fit = function(delta, y, X){
+	delta = as.numeric(delta)[1L]
+	if (!is.finite(delta)) return(NULL)
+	rss = sum((y - X %*% delta)^2)
+	list(b = delta, sigma2_hat = rss / length(y), converged = TRUE, fixed_all = TRUE)
+}
+
 #' KK combined-likelihood OLS inference component source.
 #'
 #' @noRd
@@ -69,9 +79,10 @@ ContinKKOLSOneLikLikelihoodSource = list(
 		#'   subject-or-block weights, used by \code{\link[EDI:InferenceBayesianBootstrap]{InferenceBayesianBootstrap}}
 		#'   and the reused nonparametric-bootstrap worker path. Weights are expanded from
 		#'   subject/block level to the matched-pair and reservoir row level via
-		#'   \code{kk_pair_and_reservoir_bootstrap_weights()}, then a weighted OLS
-		#'   (\code{\link[stats]{lm.wfit}}) is fit on the same stacked design as
-		#'   \code{compute_estimate()}. If the weights are effectively constant (no resampling
+		#'   \code{kk_pair_and_reservoir_bootstrap_weights()}, then fits weighted OLS on
+		#'   the same stacked design as \code{compute_estimate()}. Full-rank draws use
+		#'   the native OLS kernel; \code{stats::lm.wfit()} is the compatibility fallback.
+		#'   If the weights are effectively constant (no resampling
 		#'   variation), falls back to the unweighted \code{compute_estimate()} result rather than
 		#'   refitting. Non-finite or non-positive weighted rows are dropped before fitting; if no
 		#'   estimable rows remain, returns \code{NA_real_}.
@@ -116,7 +127,7 @@ ContinKKOLSOneLikLikelihoodSource = list(
 		#'   underlying fit is nonestimable.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			switch(
 				private$testing_type,
@@ -126,7 +137,12 @@ ContinKKOLSOneLikLikelihoodSource = list(
 				},
 				score = private$invert_test_pval_confidence_interval(alpha),
 				gradient = private$invert_gradient_ci_uniroot(alpha),
-				lik_ratio = private$invert_lik_ratio_ci_newton(alpha)
+				lik_ratio = private$invert_lik_ratio_ci_newton(alpha),
+				# v1.0.6-TODO-327: the Bartlett types are in get_supported_testing_types()
+				# but had no branch here, so the CI came back NULL.
+				lik_ratio_bartlett_approx = private$compute_lik_ratio_bartlett_approx_confidence_interval_impl(alpha),
+				lik_ratio_bartlett_exact = private$compute_lik_ratio_bartlett_exact_confidence_interval_impl(alpha),
+				stop("Unsupported testing_type: ", private$testing_type)
 			)
 		},
 		#' @description Two-sided p-value for \eqn{H_0: \beta_T = \code{delta}} vs.
@@ -144,7 +160,7 @@ ContinKKOLSOneLikLikelihoodSource = list(
 		#' @return Numeric scalar p-value in \eqn{[0, 1]}, or \code{NA_real_} if nonestimable.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			switch(
 				private$testing_type,
@@ -154,7 +170,11 @@ ContinKKOLSOneLikLikelihoodSource = list(
 				},
 				score = private$compute_score_two_sided_pval_impl(delta),
 				gradient = private$compute_gradient_two_sided_pval_impl(delta),
-				lik_ratio = private$compute_lik_ratio_two_sided_pval_impl(delta)
+				lik_ratio = private$compute_lik_ratio_two_sided_pval_impl(delta),
+				# v1.0.6-TODO-327: see compute_asymp_confidence_interval().
+				lik_ratio_bartlett_approx = private$compute_lik_ratio_bartlett_approx_two_sided_pval_impl(delta),
+				lik_ratio_bartlett_exact = private$compute_lik_ratio_bartlett_exact_two_sided_pval_impl(delta),
+				stop("Unsupported testing_type: ", private$testing_type)
 			)
 		},
 		#' @description Returns the Gaussian log-likelihood, score, and observed information at the
@@ -260,6 +280,7 @@ ContinKKOLSOneLikLikelihoodSource = list(
 			list(
 				full_fit = full_fit_boot,
 				fit_null = function(d, start = NULL){
+					if (ncol(X_fit) == 1L) return(kk_ols_fully_fixed_null_fit(d, y_sim, X_fit))
 					tryCatch(
 						fast_ols_with_var_cpp(
 							X = X_fit, y = y_sim, j = j,
@@ -302,6 +323,9 @@ ContinKKOLSOneLikLikelihoodSource = list(
 				j = j_treat,
 				full_fit = private$cached_mod,
 				fit_null = function(delta, start = NULL){
+					# TODO-122: beta_T is the only column (all-matched, no covariates):
+					# nothing is left to optimise, and the C++ solver throws.
+					if (ncol(X_fit) == 1L) return(kk_ols_fully_fixed_null_fit(delta, y, X_fit))
 					fast_ols_with_var_cpp(
 						X = X_fit,
 						y = y,
@@ -336,10 +360,12 @@ ContinKKOLSOneLikLikelihoodSource = list(
 		# Copied from InferenceAsympLikStdModCache to avoid multiple inheritance issues
 		# while still using the shared infrastructure.
 		compute_likelihood_test_two_sided_pval = function(delta, testing_type, bartlett_B = NULL){
+			edi_warn_cluster_independence_once(self, private, "likelihood")
 			spec = private$get_likelihood_test_spec()
 			if (is.null(spec)) {
+				edi_warn_lik_test_unavailable_once(self, private, testing_type, delta, reason = "get_likelihood_test_spec() returned NULL (the model fit exposes no likelihood specification)")
 				if (!isTRUE(self$is_nonestimable())) {
-					private$cache_nonestimable_estimate("likelihood_test_spec_unavailable")
+					edi_record_procedure_failure(self, private, "likelihood_test_spec_unavailable", stage = "estimate", procedure = edi_lik_test_procedure(testing_type)) # TODO-116 (2026-10-22): spec missing with a valid Wald fit is a lik-test failure
 				}
 				return(NA_real_)
 			}
@@ -350,8 +376,9 @@ ContinKKOLSOneLikLikelihoodSource = list(
 				warm_cache_key = paste0("likelihood_test:", testing_type),
 				bartlett_B = bartlett_B
 			)
+			if (!is.finite(p_value)) edi_warn_lik_test_unavailable_once(self, private, testing_type, delta)
 			if (!is.finite(p_value) && !isTRUE(self$is_nonestimable("estimate"))) {
-				private$cache_nonestimable_se(paste0(testing_type, "_test_unavailable"))
+				edi_record_procedure_failure(self, private, paste0(testing_type, "_test_unavailable"), stage = "se") # TODO-116 (2026-10-22): keeps the Wald state
 			}
 			p_value
 		},
@@ -399,7 +426,7 @@ ContinKKOLSOneLikLikelihoodSource = list(
 			nRC = KKstats$nRC
 			nR  = nRT + nRC
 			if (m > 0 && nRT > 0 && nRC > 0){
-				if (ncol(as.matrix(private$X)) > 0){
+				if (ncol(as.matrix(private$get_X())) > 0){
 					Xd_full = as.matrix(KKstats$X_matched_diffs_full)
 					p = ncol(Xd_full)
 				} else {
@@ -413,12 +440,12 @@ ContinKKOLSOneLikLikelihoodSource = list(
 				y_comb = c(KKstats$y_matched_diffs, KKstats$y_reservoir)
 				j_treat = 2L
 			} else if (m > 0){
-				Xd = if (ncol(as.matrix(private$X)) > 0) as.matrix(KKstats$X_matched_diffs) else matrix(nrow = m, ncol = 0L)
+				Xd = if (ncol(as.matrix(private$get_X())) > 0) as.matrix(KKstats$X_matched_diffs) else matrix(nrow = m, ncol = 0L)
 				X_comb = if (ncol(Xd) > 0L) cbind(1, Xd) else matrix(1, nrow = m, ncol = 1L)
 				y_comb = KKstats$y_matched_diffs
 				j_treat = 1L
 			} else if (nRT > 0 && nRC > 0){
-				X_r = if (ncol(as.matrix(private$X)) > 0) as.matrix(KKstats$X_reservoir) else matrix(nrow = nR, ncol = 0L)
+				X_r = if (ncol(as.matrix(private$get_X())) > 0) as.matrix(KKstats$X_reservoir) else matrix(nrow = nR, ncol = 0L)
 				X_comb = if (ncol(X_r) > 0L) cbind(rep(1, nR), KKstats$w_reservoir, X_r) else cbind(rep(1, nR), KKstats$w_reservoir)
 				y_comb = KKstats$y_reservoir
 				j_treat = 2L
@@ -469,7 +496,7 @@ ContinKKOLSOneLikLikelihoodSource = list(
 			nR  = nRT + nRC
 			kk_w = kk_pair_and_reservoir_bootstrap_weights(private, row_weights)
 			if (m > 0 && nRT > 0 && nRC > 0){
-				if (ncol(as.matrix(private$X)) > 0){
+				if (ncol(as.matrix(private$get_X())) > 0){
 					Xd_full = as.matrix(KKstats$X_matched_diffs_full)
 					p = ncol(Xd_full)
 				} else {
@@ -484,13 +511,13 @@ ContinKKOLSOneLikLikelihoodSource = list(
 				w_comb = c(kk_w$pair_weights, kk_w$reservoir_weights)
 				j_treat = 2L
 			} else if (m > 0){
-				Xd = if (ncol(as.matrix(private$X)) > 0) as.matrix(KKstats$X_matched_diffs) else matrix(nrow = m, ncol = 0L)
+				Xd = if (ncol(as.matrix(private$get_X())) > 0) as.matrix(KKstats$X_matched_diffs) else matrix(nrow = m, ncol = 0L)
 				X_comb = if (ncol(Xd) > 0L) cbind(1, Xd) else matrix(1, nrow = m, ncol = 1L)
 				y_comb = KKstats$y_matched_diffs
 				w_comb = kk_w$pair_weights
 				j_treat = 1L
 			} else if (nRT > 0 && nRC > 0){
-				X_r = if (ncol(as.matrix(private$X)) > 0) as.matrix(KKstats$X_reservoir) else matrix(nrow = nR, ncol = 0L)
+				X_r = if (ncol(as.matrix(private$get_X())) > 0) as.matrix(KKstats$X_reservoir) else matrix(nrow = nR, ncol = 0L)
 				X_comb = if (ncol(X_r) > 0L) cbind(rep(1, nR), KKstats$w_reservoir, X_r) else cbind(rep(1, nR), KKstats$w_reservoir)
 				y_comb = KKstats$y_reservoir
 				w_comb = kk_w$reservoir_weights
@@ -506,7 +533,23 @@ ContinKKOLSOneLikLikelihoodSource = list(
 			reduced = private$reduce_design_matrix_once(X_comb, j_treat, cache_key = "kk_ols_combined_reduced_design_weighted")
 			X_comb = reduced$X
 			j_treat = reduced$j_treat
-			fit = tryCatch(stats::lm.wfit(x = X_comb, y = y_comb, w = w_comb), error = function(e) NULL)
+			sqrt_w = sqrt(w_comb)
+			X_weighted = X_comb * sqrt_w
+			y_weighted = as.numeric(y_comb * sqrt_w)
+			beta_native = tryCatch({
+				if (ncol(X_weighted) > 0L && qr(X_weighted)$rank == ncol(X_weighted)) {
+					fit_native = fast_ols_cpp(X_weighted, y_weighted)
+					beta = as.numeric(fit_native$b)
+					if (length(beta) == ncol(X_comb) && all(is.finite(beta))) beta else NULL
+				} else {
+					NULL
+				}
+			}, error = function(e) NULL)
+			fit = if (!is.null(beta_native)) {
+				list(coefficients = beta_native)
+			} else {
+				tryCatch(stats::lm.wfit(x = X_comb, y = y_comb, w = w_comb), error = function(e) NULL)
+			}
 			coef_vec = if (is.null(fit)) NULL else as.numeric(fit$coefficients)
 			if (is.null(coef_vec) || length(coef_vec) < j_treat || !is.finite(coef_vec[j_treat])) {
 				return(if (estimate_only) NA_real_ else list(beta = NA_real_, se = NA_real_))
@@ -596,6 +639,7 @@ ContinKKOLSOneLikLikelihoodSource = list(
 #' inf = InferenceContinKKOLSOneLik$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceContinKKOLSOneLik")
 #' @export
 # Migrated 2026-08-18 (fix_inference_hierarchy.md "Full-Likelihood
 # Estimators" / "KK And IVWC Estimators"): see
@@ -603,17 +647,19 @@ ContinKKOLSOneLikLikelihoodSource = list(
 InferenceContinKKOLSOneLik = define_inference_class(
 	classname = "InferenceContinKKOLSOneLik",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "ContinKKOLSOneLikLikelihood"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ContinKKOLSOneLikLikelihood"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other survival/count/continuous KK migration this stretch.
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),
-	# capabilities = "likelihood_ratio" is required explicitly -- same
-	# rationale as every class composing ParametricLikelihoodBootstrap
-	# directly (bypassing StandardModelCache): no component spec in this
-	# codebase declares provides_capabilities = "likelihood_ratio" anywhere.
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	metadata = list(likelihood_tier = "full", supports_additive_delta_shift = TRUE),
 	overrides = list(
 		public = c(
 			"compute_rand_two_sided_pval",

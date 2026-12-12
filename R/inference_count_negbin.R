@@ -42,12 +42,21 @@
 #' inf = InferenceCountNegBin$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferenceCountNegBin")
 #' @export
 InferenceCountNegBin = define_inference_class(
 	classname = "InferenceCountNegBin",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "CountLikelihoodPlumbing"),
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio", response_types = "count"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"CountLikelihoodPlumbing"
+	),
+	metadata = list(likelihood_tier = "full", response_types = "count"),
 	overrides = list(
 		public = c(
 			"compute_estimate", "compute_estimate_with_bootstrap_weights", "compute_rand_two_sided_pval",
@@ -205,7 +214,7 @@ InferenceCountNegBin = define_inference_class(
 		#'   jackknife inference; report explicit non-estimability.
 		#' @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_estimate = function(unit = "auto"){
-			private$cache_nonestimable_se("negbin_jackknife_not_supported")
+			private$signal_unsupported_procedure("negbin_jackknife_not_supported")
 			NA_real_
 		},
 		#' @description Report that the jackknife bias estimate is unavailable for
@@ -214,7 +223,7 @@ InferenceCountNegBin = define_inference_class(
 		#'   jackknife contract.
 		#' @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_bias_estimate = function(unit = "auto"){
-			private$cache_nonestimable_se("negbin_jackknife_not_supported")
+			private$signal_unsupported_procedure("negbin_jackknife_not_supported")
 			NA_real_
 		},
 		#' @description Report that the jackknife standard error is unavailable for
@@ -223,7 +232,7 @@ InferenceCountNegBin = define_inference_class(
 		#'   jackknife contract.
 		#' @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_std_error = function(unit = "auto"){
-			private$cache_nonestimable_se("negbin_jackknife_not_supported")
+			private$signal_unsupported_procedure("negbin_jackknife_not_supported")
 			NA_real_
 		},
 		#' @description Reports that jackknife-Wald p-values are unavailable here; see
@@ -231,7 +240,7 @@ InferenceCountNegBin = define_inference_class(
 		#' @param delta Null treatment-effect value. Default 0.
 		#' @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_wald_two_sided_pval = function(delta = 0, unit = "auto"){
-			private$cache_nonestimable_se("negbin_jackknife_not_supported")
+			private$signal_unsupported_procedure("negbin_jackknife_not_supported")
 			NA_real_
 		},
 		#' @description Reports that jackknife-Wald intervals are unavailable here; see
@@ -239,7 +248,7 @@ InferenceCountNegBin = define_inference_class(
 		#' @param alpha Significance level. Default 0.05.
 		#' @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_wald_confidence_interval = function(alpha = 0.05, unit = "auto"){
-			private$cache_nonestimable_se("negbin_jackknife_not_supported")
+			private$signal_unsupported_procedure("negbin_jackknife_not_supported")
 			ci = c(NA_real_, NA_real_)
 			names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
 			ci
@@ -251,6 +260,7 @@ InferenceCountNegBin = define_inference_class(
 		best_X_colnames = NULL,
 		negbin_X_full_cache = NULL,
 		negbin_w_cache = NULL,
+		negbin_X_cov_cache = NULL,
 		get_complexity_tier = function() "heavy",
 		compute_treatment_estimate_during_randomization_inference = function(estimate_only = TRUE){
 			if (is.null(private$best_X_colnames)){
@@ -270,12 +280,12 @@ InferenceCountNegBin = define_inference_class(
 			ws_args = private$get_backend_warm_start_args(ncol(X) + 1L)
 			has_vc = isTRUE(is.finite(private$cached_vc_params))
 			res = tryCatch(
-				fast_neg_bin_cpp(
+				negbin_fit_cpp(
 					X = X, y = as.integer(private$y),
 					warm_start_params = ws_args$start_params,
 					warm_start_fisher_info = ws_args$warm_start_fisher_info,
 					smart_cold_start = private$smart_cold_start_default,
-					optimization_alg = private$optimization_alg,
+					optimization_alg = private$optimization_alg, eps_g = NEGBIN_FIT_EPS_G,
 					fixed_idx    = if (has_vc) as.integer(ncol(X) + 1L) else NULL,
 					fixed_values = if (has_vc) as.numeric(private$cached_vc_params) else NULL
 				),
@@ -308,10 +318,10 @@ InferenceCountNegBin = define_inference_class(
 			X_fit    = spec$X
 			j        = spec$j
 			full_res = tryCatch(
-				fast_neg_bin_cpp(
+				negbin_fit_cpp(
 					X = X_fit, y = y_sim,
 					smart_cold_start = private$smart_cold_start_default,
-					optimization_alg = private$optimization_alg
+					optimization_alg = private$optimization_alg, eps_g = NEGBIN_FIT_EPS_G
 				),
 				error = function(e) NULL
 			)
@@ -325,12 +335,12 @@ InferenceCountNegBin = define_inference_class(
 				full_fit = full_fit_boot,
 				fit_null = function(d, start = NULL){
 					res = tryCatch(
-						fast_neg_bin_cpp(
+						negbin_fit_cpp(
 							X = X_fit, y = y_sim,
 							warm_start_params = start %||% c(as.numeric(full_res$b), log(as.numeric(full_res$theta_hat))),
 							fixed_idx = j, fixed_values = d,
 							smart_cold_start = TRUE,
-							optimization_alg = private$optimization_alg
+							optimization_alg = private$optimization_alg, eps_g = NEGBIN_FIT_EPS_G
 						),
 						error = function(e) NULL
 					)
@@ -371,17 +381,26 @@ InferenceCountNegBin = define_inference_class(
 				y = y,
 				j = j_treat,
 				full_fit = private$cached_mod,
-				fit_null = function(delta, start = NULL){
-					ws_args = private$get_backend_warm_start_args(ncol(X_fit) + 1L)
-					fast_neg_bin_cpp(
+				# v1.0.6-TODO-345: every null fit starts from the same fixed point, the
+				# full-data MLE, never from the mutable backend warm start or a start
+				# chained from another delta (no `start` formal, so the memoized
+				# wrapper does not chain). The score-CI search moved that warm start,
+				# so the score p-value changed after a CI (0.8837140 fresh vs 0.8837136).
+				fit_null = function(delta){
+					full_fit = private$cached_mod
+					full_start = c(as.numeric(full_fit$b), log(as.numeric(full_fit$theta_hat)))
+					full_fisher = full_fit$fisher_information
+					if (!edi_warm_start_usable(full_start) || length(full_start) != ncol(X_fit) + 1L) full_start = NULL
+					if (is.null(full_start) || !is.matrix(full_fisher) || nrow(full_fisher) != ncol(X_fit) + 1L || !all(is.finite(full_fisher))) full_fisher = NULL
+					negbin_fit_cpp(
 						X = X_fit,
 						y = as.integer(y),
-						warm_start_params = start %||% ws_args$start_params,
-						warm_start_fisher_info = ws_args$warm_start_fisher_info,
+						warm_start_params = full_start,
+						warm_start_fisher_info = full_fisher,
 						fixed_idx = j_treat,
 						fixed_values = delta,
 						smart_cold_start = private$smart_cold_start_default,
-						optimization_alg = private$optimization_alg
+						optimization_alg = private$optimization_alg, eps_g = NEGBIN_FIT_EPS_G
 					)
 				},
 				extract_start = function(fit){
@@ -409,14 +428,17 @@ InferenceCountNegBin = define_inference_class(
 			)
 		},
 		generate_mod = function(estimate_only = FALSE){
-			if (is.null(private$negbin_X_full_cache) || !identical(private$w, private$negbin_w_cache)) {
-				X_data = private$get_X()
+			X_data = private$get_X()
+			if (is.null(private$negbin_X_full_cache) ||
+					!identical(private$w, private$negbin_w_cache) ||
+					!identical(X_data, private$negbin_X_cov_cache)) {
 				private$negbin_X_full_cache = if (is.null(X_data) || ncol(X_data) == 0) {
 					cbind(`(Intercept)` = 1, treatment = private$w)
 				} else {
 					cbind(`(Intercept)` = 1, treatment = private$w, X_data)
 				}
 				private$negbin_w_cache = private$w
+				private$negbin_X_cov_cache = X_data
 			}
 			X_full = private$negbin_X_full_cache
 			
@@ -424,12 +446,12 @@ InferenceCountNegBin = define_inference_class(
 				ws_args = private$get_backend_warm_start_args(ncol(X_full) + 1L)
 				if (estimate_only) {
 					res = tryCatch(
-						fast_neg_bin_cpp(
+						negbin_fit_cpp(
 							X = X_full, y = as.integer(private$y),
 							warm_start_params = ws_args$start_params,
 							warm_start_fisher_info = ws_args$warm_start_fisher_info,
 							smart_cold_start = private$smart_cold_start_default,
-							optimization_alg = private$optimization_alg
+							optimization_alg = private$optimization_alg, eps_g = NEGBIN_FIT_EPS_G
 						),
 						error = function(e) NULL
 					)
@@ -442,12 +464,12 @@ InferenceCountNegBin = define_inference_class(
 					res$j_treat = 2L
 				} else {
 					res = tryCatch(
-						fast_neg_bin_with_var_cpp(
+						negbin_fit_with_var_cpp(
 							X = X_full, y = as.integer(private$y),
 							warm_start_params = ws_args$start_params,
 							warm_start_fisher_info = ws_args$warm_start_fisher_info,
 							smart_cold_start = private$smart_cold_start_default,
-							optimization_alg = private$optimization_alg
+							optimization_alg = private$optimization_alg, eps_g = NEGBIN_FIT_EPS_G
 						),
 						error = function(e) NULL
 					)
@@ -465,6 +487,9 @@ InferenceCountNegBin = define_inference_class(
 				log_th = log(as.numeric(res$theta_hat))
 				if (isTRUE(is.finite(log_th))) private$cached_vc_params = log_th
 				private$clear_nonestimable_state()
+				if (!estimate_only && identical(res$information_invertible, FALSE)) {
+					private$cache_nonestimable_se("model_standard_error_unavailable")
+				}
 				private$cached_values$likelihood_test_context = list(X = X_full, j_treat = 2L)
 				return(res)
 			}
@@ -477,12 +502,12 @@ InferenceCountNegBin = define_inference_class(
 					ws_args = private$get_backend_warm_start_args(ncol(X_fit) + 1L)
 					if (estimate_only) {
 						res = tryCatch(
-							fast_neg_bin_cpp(
+							negbin_fit_cpp(
 								X = X_fit, y = as.integer(private$y),
 								warm_start_params = ws_args$start_params,
 								warm_start_fisher_info = ws_args$warm_start_fisher_info,
 								smart_cold_start = private$smart_cold_start_default,
-								optimization_alg = private$optimization_alg
+								optimization_alg = private$optimization_alg, eps_g = NEGBIN_FIT_EPS_G
 							),
 							error = function(e) NULL
 						)
@@ -493,12 +518,12 @@ InferenceCountNegBin = define_inference_class(
 						     dispersion_at_poisson_boundary = res$dispersion_at_poisson_boundary)
 					} else {
 						res = tryCatch(
-							fast_neg_bin_with_var_cpp(
+							negbin_fit_with_var_cpp(
 								X = X_fit, y = as.integer(private$y),
 								warm_start_params = ws_args$start_params,
 								warm_start_fisher_info = ws_args$warm_start_fisher_info,
 								smart_cold_start = private$smart_cold_start_default,
-								optimization_alg = private$optimization_alg
+								optimization_alg = private$optimization_alg, eps_g = NEGBIN_FIT_EPS_G
 							),
 							error = function(e) NULL
 						)
@@ -509,6 +534,7 @@ InferenceCountNegBin = define_inference_class(
 						list(b = as.numeric(res$b), ssq_b_j = ssq_b_j, j_treat = j_treat,
 						     theta_hat = res$theta_hat, neg_loglik = -as.numeric(res$logLik),
 						     fisher_information = res$hess_fisher_info_matrix,
+						     information_invertible = res$information_invertible %||% NA,
 						     dispersion_at_poisson_boundary = res$dispersion_at_poisson_boundary)
 					}
 				},
@@ -538,3 +564,30 @@ InferenceCountNegBin = define_inference_class(
 		}
 	)
 )
+
+# Gradient-norm tolerance for the unweighted negative-binomial fits. The C++
+# default (1e-6) stops ~1e-3 short of the MLE on the treatment coefficient
+# (TODO-116); 1e-10 matches MASS::glm.nb to ~1e-6 when the optimizer can get
+# there. Often it cannot: it then runs to the 1000-iteration cap and ends with
+# a NaN gradient, reporting the fit unconverged. Measured over 40 seeded
+# Poisson-like datasets per size, 1e-10 converged 7/40 (n = 20), 14/40
+# (n = 50), 15/40 (n = 100) and 22/40 (n = 300), where 1e-6 converged 40/40 at
+# every size. So the tight tolerance is a target, not a requirement: the fits
+# below go through negbin_fit_cpp()/negbin_fit_with_var_cpp(), which refit at
+# the fallback rather than hand back an unconverged fit (which generate_mod()
+# turns into a NULL model and hence an NA estimate). Drop the fallback only
+# once the kernel can reach 1e-10 reliably, and re-measure those rates.
+NEGBIN_FIT_EPS_G = 1e-10
+NEGBIN_FIT_EPS_G_FALLBACK = 1e-6
+
+# A failed tight fit costs ~0.3 ms, against ~0.1 ms for a fallback fit, so the
+# second attempt is not worth caching per object.
+negbin_fit_with_eps_fallback = function(fit_fun, ..., eps_g = NEGBIN_FIT_EPS_G){
+	res = fit_fun(..., eps_g = eps_g)
+	if (isTRUE(res$converged) || eps_g >= NEGBIN_FIT_EPS_G_FALLBACK) return(res)
+	fallback = fit_fun(..., eps_g = NEGBIN_FIT_EPS_G_FALLBACK)
+	# Still unconverged: hand back the tight fit so callers see the original failure.
+	if (isTRUE(fallback$converged)) fallback else res
+}
+negbin_fit_cpp = function(...) negbin_fit_with_eps_fallback(fast_neg_bin_cpp, ...)
+negbin_fit_with_var_cpp = function(...) negbin_fit_with_eps_fallback(fast_neg_bin_with_var_cpp, ...)

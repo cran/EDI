@@ -29,7 +29,7 @@ must yield an integer number of treated subjects when multiplied by \code{prob_T
 every \code{bs}); a block size that would require a fractional number of treated
 subjects is rejected.
 
-\strong{Per-stratum queues.} \code{private$strata_states} is a hashed environment
+\strong{Per-stratum queues.} \code{private$strata_states} is a named list
 mapping each stratum key (or the literal key \code{"overall"} when
 \code{strata_cols} is \code{NULL}) to the vector of not-yet-used assignments
 remaining in that stratum's current block; \code{assign_wt()} pops the next
@@ -39,6 +39,26 @@ size, randomly ordered) whenever it is empty.
 \strong{Bootstrap.} \code{draw_bootstrap_indices()} resamples within strata (via
 \code{stratified_bootstrap_indices_cpp()}) when \code{strata_cols} is supplied, or
 performs a plain i.i.d. nonparametric bootstrap over subjects otherwise.
+
+\strong{Jackknife.} \code{assign_wt()} records the permuted block each subject was
+assigned from (and each block's stratum and drawn size), and the jackknife's automatic
+deletion unit is that block (\code{unit = "permuted_block"}), the randomization unit of
+this design. A stratum's trailing block that was not filled is merged into that
+stratum's previous block, as on
+\code{\link[EDI:DesignSeqOneByOneSPBR]{DesignSeqOneByOneSPBR}}; the variance pools the
+replicates' spread within strata (the stratified jackknife of Wolter 2007, Sec. 4.5;
+formulas in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}). Without
+\code{strata_cols} all blocks form one stratum. The jackknife-Wald test and interval use
+the t distribution with \eqn{\sum_h (n_h - 1)} degrees of freedom, \eqn{n_h} the number
+of blocks in stratum \eqn{h}. Before EDI 1.0.6 a replicate deleted a
+whole stratum (2-4 replicates on typical data, so the jackknife was \code{NA}), and a
+design object saved before 1.0.6, which has no block record, still does
+(v1.0.6-TODO-231).
+When any stratum holds fewer than 10 permuted-block units, the automatic unit is one subject
+within its stratum instead (\code{unit = "observation_within_block"}, the same stratified
+jackknife with subjects as units): with few blocks in a stratum the permuted-block
+jackknife-Wald test was too liberal (v1.0.6-TODO-270). An explicit
+\code{unit = "permuted_block"} still deletes permuted blocks.
 }
 \examples{
 seq_des = DesignSeqOneByOneRandomBlockSize$new(n = 6, response_type = 'continuous')
@@ -67,6 +87,7 @@ Efron, B. (1971). "Forcing a sequential experiment to be balanced."
 <ul>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject'><code>DesignSeqOneByOne$add_one_subject()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject_to_experiment_and_assign'><code>DesignSeqOneByOne$add_one_subject_to_experiment_and_assign()</code></a></li>
+  <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-draw_ws_according_to_design'><code>DesignSeqOneByOne$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-print_current_subject_assignment'><code>DesignSeqOneByOne$print_current_subject_assignment()</code></a></li>
 </ul>
 </details>
@@ -82,7 +103,6 @@ Efron, B. (1971). "Forcing a sequential experiment to be balanced."
   <li><a href='../../EDI/html/Design.html#method-Design-assert_fixed_sample'><code>Design$assert_fixed_sample()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-capabilities'><code>Design$capabilities()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-check_experiment_completed'><code>Design$check_experiment_completed()</code></a></li>
-  <li><a href='../../EDI/html/Design.html#method-Design-draw_ws_according_to_design'><code>Design$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-duplicate'><code>Design$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X'><code>Design$get_X()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X_imp'><code>Design$get_X_imp()</code></a></li>

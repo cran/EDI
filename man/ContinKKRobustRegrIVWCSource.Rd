@@ -55,7 +55,8 @@ matched-pair and reservoir components separately.
 
 \strong{Model.} Two robust M/MM-estimator regressions are fit independently:
 one on the within-pair outcome differences for matched pairs (with covariate
-differences as predictors, no intercept), and one on the reservoir subjects
+differences as predictors and an intercept that estimates the treatment
+effect), and one on the reservoir subjects
 (raw covariates plus a treatment indicator). Each yields a treatment-effect
 estimate \eqn{\hat\beta_{T,k}} and estimated variance. The two are combined
 by inverse-variance weighting into a single \eqn{\hat\beta_T}, the same
@@ -76,6 +77,8 @@ independent reservoir subjects; no censoring; a KK matching-on-the-fly
 design. Robust regression down-weights outlying residuals, trading some
 efficiency under exactly-Gaussian errors for resistance to heavy tails and
 contamination.
+
+\strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 }
 \references{
 Kapelner, A. and Krieger, A. M. (2014). Matching on-the-fly: Sequential
@@ -87,7 +90,5 @@ Analogous Python API for robust linear models:
   \href{https://www.statsmodels.org/stable/rlm.html}{statsmodels RLM}.
   \href{https://en.wikipedia.org/wiki/Robust_regression}{Robust regression}
   (orientation).
-
-\strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 }
 \keyword{internal}

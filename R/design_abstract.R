@@ -70,17 +70,43 @@
 #' it to the currently loaded version the first time it is read, rather than
 #' erroring on the missing field.
 #'
-#' \strong{RNG/reproducibility caveat.} \code{private$seed} is consumed only
-#' once, inside \code{maybe_set_seed()} at construction time, and is
-#' \emph{not} re-applied on \code{readRDS()}. Continuing to enroll subjects
-#' after a reload therefore draws from whatever the global
-#' \code{.Random.seed} happens to be in the new session, not a deterministic
-#' continuation of the original stream. This is almost certainly the right
-#' behavior for a real trial (bit-for-bit-reproducible continuation across a
-#' process restart is not a property a production trial should have), but it
-#' means a same-seed reload-and-continue is \emph{not} expected to reproduce
-#' the same draws as an uninterrupted run with that seed -- do not rely on
-#' that for testing.
+#' \strong{What \code{seed} guarantees.} A fixed design applies the seed with
+#' \code{set.seed()} on the global RNG at the start of every draw
+#' (\code{assign_w_to_all_subjects()}, \code{draw_ws_according_to_design()}),
+#' so the same seed always gives the same allocation and a repeated call
+#' repeats the first draw (the caller's stream is not restored). A sequential
+#' design seeds each assignment from (\code{seed}, the subject's index
+#' \code{t}) and runs it with the session's \code{.Random.seed} saved and
+#' restored; its \code{draw_ws_according_to_design()} likewise runs under a seed
+#' derived from (\code{seed}, \code{"redraw"}). Its allocation therefore depends
+#' only on the seed and the subjects' data (and, for KK21, the responses recorded
+#' so far): random numbers used between assignments do not change it, and the
+#' caller's stream is untouched. With \code{seed = NULL} a sequential design
+#' draws every assignment from the session's stream. This per-subject seeding
+#' ships in the first release after 1.0.4 and is listed under "EDI (development
+#' version)" in NEWS; the EDI 1.0.4 release and earlier applied a sequential
+#' design's seed once, in the constructor. A development build installed before
+#' that release still reports version 1.0.4 (in \code{packageVersion("EDI")} and
+#' in a saved design's \code{get_edi_version_created()}) but already seeds per
+#' subject, so a design stamped "1.0.4" does not by itself say which rule drew
+#' its allocation.
+#'
+#' \strong{Randomization inference and the seed.} Randomization p-values/CIs
+#' draw their permutations from a \code{duplicate()} (which has no seed) under
+#' the inference object's \code{set_seed()}, falling back to this design's
+#' \code{seed}, inside a \code{.Random.seed} save/restore, for fixed and
+#' sequential designs alike; see \code{Inference$set_seed()} and
+#' \code{clear_randomization_cache()}. Under the design's own seed a fixed design's
+#' first redraw would be its realized allocation again, so that draw is skipped and the
+#' reference draws start with the next one (v1.2.0-TODO-263).
+#'
+#' \strong{Save and reload.} A seeded sequential design saved with
+#' \code{saveRDS()} keeps its seed, so after \code{readRDS()} the next
+#' assignments are exactly those of an uninterrupted run, with no user code.
+#' A sequential design with \code{seed = NULL} draws from whatever the global
+#' \code{.Random.seed} is in the new session; to continue such a trial exactly,
+#' save \code{.Random.seed} with the design and assign it back to the global
+#' environment before the next assignment; see \code{vignette("reproducibility")}.
 #'
 #' \strong{Known non-serializable case.} A \code{DesignFixedOptimal}
 #' constructed with \code{objective = "custom"} from a raw
@@ -147,9 +173,39 @@ Design = R6::R6Class("Design",
 		#'   \describe{
 		#'     \item{\code{"impute"} (default)}{Missing values are filled in using random-forest
 		#'       imputation (\code{missRanger}, falling back to \code{missForest} on failure).
-		#'       The response vector is included as an auxiliary predictor when available.
+		#'       Only the covariates are used to impute; the response and the assignment are
+		#'       not, so an imputed covariate stays independent of treatment and adjusting for
+		#'       it does not bias the treatment estimate. The imputation is seeded (this
+		#'       design's \code{seed}, else a fixed seed) without changing the caller's random
+		#'       number stream, so the same covariates always give the same imputed values.
 		#'       This preserves all covariates and all subjects but introduces imputed values
-		#'       that influence inference.}
+		#'       that influence inference.
+		#'
+		#'       Why the extra imputation variance does not enter: Rubin's between-imputation
+		#'       variance matters when the target parameter is defined through the variable
+		#'       being imputed (such as the coefficient on that covariate), or when the
+		#'       imputations use the outcome. Here the target is the treatment effect, and an
+		#'       imputed covariate is only an adjustment covariate. It is a function of
+		#'       baseline data alone (the observed covariates, the missingness pattern and the
+		#'       seed), so it is independent of the randomized assignment. In a randomized
+		#'       experiment, adjusting for any such covariate, even a poorly chosen one, gives
+		#'       a consistent estimate of the effect with a large-sample valid (at worst
+		#'       conservative) standard error (Freedman 2008; Lin 2013). A different
+		#'       imputation draw amounts to a different choice of adjustment covariate: the
+		#'       estimate moves, but each choice's interval covers at the nominal rate, so
+		#'       coverage holds overall. A noisier imputation costs precision (a wider
+		#'       interval), not coverage. In simulation (\code{InferenceContinOLS},
+		#'       n = 200, a covariate missing at random depending on another covariate,
+		#'       600 trials each with a fresh imputation seed), 95\% intervals covered
+		#'       95.8\% (linear outcome) and 94.5\% (nonlinear outcome), and on one dataset
+		#'       the estimate's spread across imputation seeds was 0.5\% of its standard
+		#'       error. This argument needs the imputation to ignore the outcome and the
+		#'       assignment, as it does here. See Freedman, D. A. (2008), "On regression
+		#'       adjustments to experimental data", \emph{Advances in Applied Mathematics},
+		#'       40(2), 180-193, \doi{10.1016/j.aam.2006.12.003}; and Lin, W. (2013),
+		#'       "Agnostic notes on regression adjustments to experimental data:
+		#'       Reexamining Freedman's critique", \emph{The Annals of Applied Statistics},
+		#'       7(1), 295-318, \doi{10.1214/12-AOAS583}.}
 		#'     \item{\code{"drop_column"}}{Any covariate column that contains at least one
 		#'       missing value is dropped entirely from the model matrix before inference.
 		#'       No values are invented; the remaining complete columns are used as-is.
@@ -183,12 +239,17 @@ Design = R6::R6Class("Design",
 					call. = FALSE
 				)
 			}
+			# Always enforced: an NA prob_T gives NA assignments rather than an
+			# error when asserts are off (v1.0.6-TODO-100).
+			if (length(prob_T) > 0L && anyNA(prob_T)){
+				stop("prob_T may not be NA.", call. = FALSE)
+			}
 			if (should_run_asserts()) {
 				assertChoice(response_type, c("continuous", "incidence", "proportion", "count", "survival", "ordinal"))
-				assertNumeric(prob_T, lower = .Machine$double.eps, upper = 1 - .Machine$double.eps)
+				assertNumeric(prob_T, len = 1, lower = .Machine$double.eps, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 				assertFlag(include_is_missing_as_a_new_feature)
 				assertFlag(verbose)
-				assertCount(n, null.ok = TRUE)
+				assertCount(n, positive = TRUE, null.ok = TRUE)
 				assertCount(seed, null.ok = TRUE)
 				assertChoice(missingness_method, c("impute", "drop_column", "error"))
 				assertFormula(design_formula)
@@ -204,6 +265,13 @@ Design = R6::R6Class("Design",
 				private$fixed_sample = TRUE
 			}
 			private$prob_T = prob_T
+			# Single source of truth for unequal-allocation support (release_v1_0_5.md
+			# TODO-183): the registry's supports_unequal_allocation, read via the nearest
+			# registered class. Always on, even with asserts disabled, because a refused
+			# class would otherwise silently assign ~1:1 while get_prob_T() reports prob_T.
+			if (!design_supports_unequal_allocation(self)) {
+				self$assert_even_allocation(always = TRUE)
+			}
 			private$response_type = response_type
 			private$response_type_original = response_type
 			private$ordinal_levels = ordinal_levels
@@ -230,7 +298,7 @@ Design = R6::R6Class("Design",
 				 ".\n"))
 			}
 			private$seed = seed
-			private$edi_version_created = as.character(utils::packageVersion("EDI"))
+			private$edi_version_created = edi_package_version()
 		},
 		#' @description For CARA designs, add a single subject response.
 		#'
@@ -251,8 +319,16 @@ Design = R6::R6Class("Design",
 		#'   event-time interval. Right-censored: \code{Inf}. Left-/
 		#'   interval-censored: the confirmed-by time / interval upper bound.
 		add_one_subject_response = function(t, y = NULL, y_L = NULL, y_R = NULL) {
+			# Always enforced, and before the checkmate asserts so the message is
+			# the same with asserts on or off (v1.0.6-TODO-94): an NA y used to be
+			# stored silently, and the error only came much later from inference
+			# ("This experiment is incomplete..."), far from the cause. Same
+			# message as add_all_subject_responses() (v1.0.6-TODO-93).
+			if (length(y) == 1L && is.na(y)){
+				stop(missing_response_error_message(private$response_type, t), call. = FALSE)
+			}
 			if (should_run_asserts()) {
-				assertNumeric(t, len = 1)
+				assertNumeric(t, len = 1, any.missing = FALSE, finite = TRUE)
 				assertCount(t, positive = TRUE)
 				if (t > private$t){
 					stop(paste("You cannot add response for subject", t, "when the most recent subjects' record added is", private$t))
@@ -260,10 +336,13 @@ Design = R6::R6Class("Design",
 				if (private$response_type == "ordinal" && is.factor(y)) {
 					assertFactor(y, len = 1, ordered = TRUE, any.missing = FALSE)
 				} else {
-					assertNumeric(y, len = 1, null.ok = TRUE)
+					# checkmate-loose: finiteness of an exact y is checked by assert_y() for every response type.
+					assertNumeric(y, len = 1, null.ok = TRUE, any.missing = FALSE)
 				}
-				assertNumeric(y_L, len = 1, null.ok = TRUE)
-				assertNumeric(y_R, len = 1, null.ok = TRUE)
+				# checkmate-loose: y_L finiteness is checked below, always on (not only when asserts run).
+				assertNumeric(y_L, len = 1, null.ok = TRUE, any.missing = FALSE)
+				# checkmate-loose: y_R = Inf is a right-censored response (y_L finiteness is checked below, always on).
+				assertNumeric(y_R, len = 1, null.ok = TRUE, any.missing = FALSE)
 			}
 			has_y = !is.null(y)
 			has_bounds = !is.null(y_L) && !is.null(y_R)
@@ -317,25 +396,25 @@ Design = R6::R6Class("Design",
 				if (!is.finite(y_L) || y_L < 0){
 					stop("y_L must be finite and >= 0.")
 				}
+				if (is.na(y_R)){
+					stop("y_R may not be NA (use Inf for a right-censored response).")
+				}
 				if (!(y_R > y_L)){
 					stop("y_R must be strictly greater than y_L.")
 				}
 			}
-			if (private$fixed_sample | t <= length(private$y)){
-				private$y[t] = if (has_y) y else NA_real_
-				private$y_original[t] = if (has_y) y else NA_real_
-				private$y_L[t] = if (has_y) NA_real_ else y_L
-				private$y_R[t] = if (has_y) NA_real_ else y_R
-			} else if (t == length(private$y) + 1){
-				private$y = c(private$y, if (has_y) y else NA_real_)
-				private$y_original = c(private$y_original, if (has_y) y else NA_real_)
-				private$y_L = c(private$y_L, if (has_y) NA_real_ else y_L)
-				private$y_R = c(private$y_R, if (has_y) NA_real_ else y_R)
-			} else {
-				if (should_run_asserts()) {
-					stop("You cannot add a response for a subject that has not yet arrived when the sample size is not fixed in advance.")
-				}
+			# Any arrived subject may get its response in any order, with or without a fixed n
+			# (v1.0.6-TODO-78): indexed assignment pads y, y_original, y_L and y_R with NA up to t
+			# (they start as NULL when n = NULL). Only a subject that has not arrived yet is
+			# refused; always on, since storing it would leave y longer than w.
+			if (!isTRUE(private$fixed_sample) && t > private$t){
+				stop("You cannot add a response for subject ", t, " as only ", private$t,
+					" subject(s) have arrived so far.", call. = FALSE)
 			}
+			private$y[t] = if (has_y) y else NA_real_
+			private$y_original[t] = if (has_y) y else NA_real_
+			private$y_L[t] = if (has_y) NA_real_ else y_L
+			private$y_R[t] = if (has_y) NA_real_ else y_R
 			private$y_i_t_i[[t]] = private$t
 		},
 		#' @description For non-CARA designs, add all subject responses.
@@ -365,9 +444,15 @@ Design = R6::R6Class("Design",
 				if (private$response_type == "ordinal" && is.factor(ys)){
 					assertFactor(ys, len = private$t, ordered = TRUE, any.missing = FALSE)
 				} else {
+					# NA allowed: an NA in ys marks a censored subject entered through y_Ls/y_Rs;
+					# non-survival NAs are rejected below, always on (v1.0.6-TODO-93).
+					# checkmate-loose: NA in ys marks a censored row whose response is in y_Ls/y_Rs.
 					assertNumeric(ys, len = private$t)
 				}
+				# NA allowed in y_Ls/y_Rs: NA marks a subject with an exact response in ys.
+				# checkmate-loose: NA marks a row with an exact response in ys.
 				assertNumeric(y_Ls, len = private$t)
+				# checkmate-loose: NA marks an exact row; y_Rs = Inf is right-censored.
 				assertNumeric(y_Rs, len = private$t)
 			}
 			has_y = if (is.factor(ys)) !is.na(as.integer(ys)) else !is.na(ys)
@@ -385,7 +470,7 @@ Design = R6::R6Class("Design",
 				stop("Supply either ys or (y_Ls, y_Rs) for each subject, not both.")
 			}
 			if (any(!has_y & !has_bounds)){
-				stop("Each subject needs either ys or both y_Ls and y_Rs.")
+				stop(missing_response_error_message(private$response_type, which(!has_y & !has_bounds)[1L], vectorized = TRUE), call. = FALSE)
 			}
 			if (any(has_bounds) && private$response_type != "survival"){
 				stop("censored observations are only available for survival response types")
@@ -419,9 +504,23 @@ Design = R6::R6Class("Design",
 		#'
 		#' @param w A \{0,1\} vector of subject assignments (1 = treated, 0 = control).
 		overwrite_all_subject_assignments = function(w) {
+			# One body for both families (v1.0.6-TODO-154): DesignFixed no longer overrides it.
+			# The w being overwritten is the whole trial's, so all subjects must be in: for
+			# a fixed design add_all_subjects_to_experiment() sets t = n, and for a sequential
+			# design with n given every subject must have arrived. A mid-trial overwrite would
+			# feed the design's later assignments (Efron's bias, KK's matched partners) a w
+			# the design never drew. An open-ended sequential design (no n) is complete at t.
+			if (private$t == 0L){
+				stop("overwrite_all_subject_assignments: no subjects have been added to the experiment yet.", call. = FALSE)
+			}
+			if (private$fixed_sample && private$t < private$n){
+				stop("overwrite_all_subject_assignments: only ", private$t, " of the n = ", private$n,
+					" subjects have arrived; w can be overwritten only once all subjects are in.", call. = FALSE)
+			}
 			if (should_run_asserts()) {
 				assertIntegerish(w, lower = 0, upper = 1, any.missing = FALSE, len = private$t)
 			}
+			assert_overwritten_w_always(w, private$t)
 			private$w = as.numeric(w)
 		},
 		#' @description Check if this design was initialized with a fixed sample size n
@@ -433,7 +532,9 @@ Design = R6::R6Class("Design",
 		#' @description Asserts if all subjects arrived.
 		assert_all_subjects_arrived = function(){
 			if (should_run_asserts()) {
-				if (private$fixed_sample & private$t < private$n){
+				# && with the fixed_sample test first: with n = NULL, private$n is NULL and `&` gave
+				# logical(0), so if() errored "argument is of length zero" (v1.0.6-TODO-77).
+				if (isTRUE(private$fixed_sample) && private$t < private$n){
 					stop("This experiment is incomplete as all n subjects haven't arrived yet.")
 				}
 			}
@@ -451,7 +552,8 @@ Design = R6::R6Class("Design",
 		#'
 		#' @return  \code{TRUE} if experiment is complete, \code{FALSE} otherwise.
 		check_experiment_completed = function(){
-			if (private$fixed_sample & private$t < private$n){
+			# An open-ended design (n = NULL) is complete once every enrolled subject has a response (v1.0.6-TODO-77).
+			if (isTRUE(private$fixed_sample) && private$t < private$n){
 				FALSE
 			} else if (sum(!(is.na(private$y) & is.na(private$y_L) & is.na(private$y_R))) != length(private$w)){
 				FALSE
@@ -460,10 +562,15 @@ Design = R6::R6Class("Design",
 			}
 		},
 		#' @description Checks if the experiment has a 50-50 allocation.
-		assert_even_allocation = function(){
-			if (should_run_asserts()) {
+		#'   \code{Design$initialize()} calls this for every class whose registry
+		#'   capability \code{supports_unequal_allocation} is \code{FALSE} (Efron,
+		#'   Atkinson, Pocock-Simon, KK, urn, matching, factorial and observational designs).
+		#' @param always If \code{TRUE}, check even when asserts are disabled via
+		#'   \code{options(edi.run_asserts = FALSE)}.
+		assert_even_allocation = function(always = FALSE){
+			if (always || should_run_asserts()) {
 				if (private$prob_T != 0.5){
-					stop("This type of design currently only works with even treatment allocation, i.e. you must set prob_T = 0.5 upon initialization")
+					stop(class(self)[1L], " currently only works with even treatment allocation, i.e. you must set prob_T = 0.5 upon initialization", call. = FALSE)
 				}
 			}
 		},
@@ -475,11 +582,23 @@ Design = R6::R6Class("Design",
 				}
 			}
 		},
-		#' @description Checks if the experiment has any censored responses
+		#' @description Checks if the experiment has any censored responses.
+		#'   A subject is censored only when a censored response was actually
+		#'   recorded for it (\code{y} is \code{NA} while \code{y_L} is not);
+		#'   a subject whose response has not been recorded yet (all of
+		#'   \code{y}, \code{y_L}, \code{y_R} are \code{NA}) is not censored.
 		#'
 		#' @return  \code{TRUE} if any censored.
 		any_censoring = function(){
-			any(is.na(private$y))
+			# y_L is only ever non-NA for survival rows recorded with bounds
+			# (add_one_subject_response / add_all_subject_responses), so this is
+			# FALSE for every non-survival response type and for not-yet-recorded
+			# subjects (TODO-117).
+			n_yL = length(private$y_L)
+			if (n_yL == 0L) return(FALSE)
+			y = private$y
+			if (length(y) != n_yL) y = y[seq_len(n_yL)]
+			any(is.na(y) & !is.na(private$y_L))
 		},
 		#' @description Checks if the experiment has any left- or
 		#'   interval-censored survival responses -- i.e. any subject whose
@@ -504,18 +623,20 @@ Design = R6::R6Class("Design",
 		#'
 		#' @return 			A data frame of subject data.
 		get_X_raw = function(){
-			private$Xraw
+			if (is.data.table(private$Xraw)) private$Xraw[seq_len(private$t)] else private$Xraw[seq_len(private$t), , drop = FALSE]
 		},
 		#' @description Get imputed X information
 		#'
 		#' @return 		Same as \code{Xraw} except with imputations.
 		get_X_imp = function(){
+			private$ensure_model_matrix_current()
 			private$Ximp
 		},
 		#' @description Get X matrix
 		#'
 		#' @return 			A numeric matrix of subject data.
 		get_X = function(){
+			private$ensure_model_matrix_current()
 			private$X
 		},
 		#' @description Get y
@@ -855,7 +976,7 @@ Design = R6::R6Class("Design",
 		#' @return 			A character string, e.g. \code{"1.0.0"}.
 		get_edi_version_created = function(){
 			if (is.null(private$edi_version_created)) {
-				private$edi_version_created = as.character(utils::packageVersion("EDI"))
+				private$edi_version_created = edi_package_version()
 			}
 			private$edi_version_created
 		},
@@ -877,8 +998,13 @@ Design = R6::R6Class("Design",
 			}
 			y_temp = transform_fun(y_original = private$y_original)
 			if (should_run_asserts()) {
+				# NA allowed: y_original is NA for censored survival rows (entered via
+				# y_L/y_R) and for subjects with no response yet; assert_y() checks the rows
+				# whose y_original is not NA (it used to get them all and so rejected every
+				# design with a censored or not-yet-responded subject).
+				# checkmate-loose: NA for censored or not-yet-responded rows; observed rows are checked by assert_y().
 				assertNumeric(y_temp, len = length(private$y_original))
-				private$assert_y(y_temp, transformed_response_type)
+				private$assert_y(y_temp[!is.na(private$y_original)], transformed_response_type)
 			}
 			private$y = as.numeric(y_temp)
 			private$response_type = transformed_response_type
@@ -911,7 +1037,22 @@ Design = R6::R6Class("Design",
 		num_cores = function() get_num_cores()
 	),
 	private = list(
+		# v1.0.6-TODO-350: R6's clone(deep = TRUE) copies a data.table field by reference, and a
+		# preallocated Xraw (DesignSeqOneByOnePocockSimon) is filled in place with
+		# data.table::set(), so a copy's new subjects overwrote the original's rows (and the
+		# reverse). Copy data.tables; deep-clone R6 fields as R6's default deep_clone() does.
+		deep_clone = function(name, value){
+			if (data.table::is.data.table(value)) return(data.table::copy(value))
+			if (is.environment(value) && !is.null(value$`.__enclos_env__`)) return(value$clone(deep = TRUE))
+			value
+		},
 		edi_version_created = NULL,
+		model_matrix_stale = FALSE,
+		assignment_rule_reads_model_matrix = TRUE,
+		preallocate_Xraw = FALSE,
+		Xraw_preallocated = FALSE,
+		Xraw_schema_classes = NULL,
+		Xraw_schema_factor_levels = NULL,
 		version_mismatch_checked = FALSE,
 		# See TODO "Decide version-mismatch behavior" in save_load_api.md:
 		# warn once, on the first post-reload call to a "resume the trial"
@@ -930,13 +1071,22 @@ Design = R6::R6Class("Design",
 		check_version_compat = function(){
 			if (private$version_mismatch_checked) return(invisible(NULL))
 			private$version_mismatch_checked = TRUE
-			stamped_major = as.integer(unlist(strsplit(self$get_edi_version_created(), "\\."))[1])
-			current_major = as.integer(unlist(strsplit(as.character(utils::packageVersion("EDI")), "\\."))[1])
+			# Leading digit run only, never as.integer() on the raw token: a
+			# non-numeric version string (e.g. .onLoad()'s "unknown" fallback)
+			# must yield NA silently, not an "NAs introduced by coercion"
+			# warning on every design object's first add/assign call.
+			major_of = function(version) {
+				digits = regmatches(version, regexpr("^[0-9]+", version))
+				if (length(digits) == 1L) as.integer(digits) else NA_integer_
+			}
+			stamped_major = major_of(self$get_edi_version_created())
+			current_version = edi_package_version()
+			current_major = major_of(current_version)
 			if (!is.na(stamped_major) && !is.na(current_major) && stamped_major != current_major) {
 				warning(
 					"This ", class(self)[1L], " object was created under EDI version ",
 					self$get_edi_version_created(), " but EDI version ",
-					as.character(utils::packageVersion("EDI")), " is currently loaded. ",
+					current_version, " is currently loaded. ",
 					"Major-version differences may include breaking schema changes; ",
 					"verify this object still behaves as expected before continuing.",
 					call. = FALSE
@@ -976,7 +1126,10 @@ Design = R6::R6Class("Design",
 		permutations_cache   = list(),
 		lin_centered_covariates = NULL,
 		draw_bootstrap_indices = function(bootstrap_type = NULL){
-			list(i_b = sample_int_replace_cpp(private$n, private$n), m_vec_b = NULL)
+			# get_n(), not private$n: with n = NULL private$n is NULL and the C++ call errored
+			# "Expecting a single value" (v1.0.6-TODO-77). get_n() is private$n when n is fixed.
+			n = self$get_n()
+			list(i_b = sample_int_replace_cpp(n, n), m_vec_b = NULL)
 		},
 		prob_T = NULL,
 		response_type = NULL,
@@ -1002,20 +1155,25 @@ Design = R6::R6Class("Design",
 		},
 		assert_y = function(y, response_type) {
 			if (should_run_asserts()) {
-				if (response_type == "incidence") {
+				if (response_type == "continuous") {
+					assertNumeric(y, finite = TRUE, any.missing = FALSE)
+				} else if (response_type == "incidence") {
 					assertIntegerish(y, lower = 0, upper = 1, any.missing = FALSE)
 				} else if (response_type == "proportion") {
 					assertNumeric(y, lower = 0, upper = 1, any.missing = FALSE)
 				} else if (response_type == "count") {
 					assertIntegerish(y, lower = 0, any.missing = FALSE)
 				} else if (response_type == "survival") {
-					assertNumeric(y, lower = 0, any.missing = FALSE)
+					# An exact event time must be finite; a right-censored row is entered as
+					# y_L with y_R = Inf, not as y = Inf.
+					assertNumeric(y, lower = 0, finite = TRUE, any.missing = FALSE)
 				} else if (response_type == "ordinal") {
 					assertIntegerish(y, lower = 1, any.missing = FALSE)
 				}
 			}
 		},
 		covariate_impute_if_necessary_and_then_create_model_matrix = function(){
+			Xraw_current = if (is.data.table(private$Xraw)) private$Xraw[seq_len(private$t)] else private$Xraw[seq_len(private$t), , drop = FALSE]
 			#make a copy... sometimes the raw will be the same as the imputed if there are no imputations
 			#(as.data.table rather than copy: the reusable-bootstrap-worker machinery
 			#deliberately stores the worker design's Xraw as a plain data.frame --
@@ -1023,8 +1181,11 @@ Design = R6::R6Class("Design",
 			#and this function's data.table `..` syntax below requires a data.table;
 			#as.data.table copies either way, so behavior is unchanged for the
 			#ordinary data.table path)
-			private$Ximp = as.data.table(private$Xraw)
-			column_has_missingness = columns_have_missingness_cpp(private$Xraw)
+			column_has_missingness = columns_have_missingness_cpp(Xraw_current)
+			# Keep Ximp independent of Xraw. get_X_imp() exposes this data.table,
+			# so aliasing the no-missingness path would let a caller's := mutation
+			# silently rewrite the raw covariates as well.
+			private$Ximp = copy(as.data.table(Xraw_current))
 			if (any(column_has_missingness)){
 				if (private$missingness_method == "error"){
 					if (should_run_asserts()) {
@@ -1055,34 +1216,62 @@ Design = R6::R6Class("Design",
 					idx_cols_to_convert_to_factor = which(col_types == "character")
 					private$Ximp[, (idx_cols_to_convert_to_factor) := lapply(.SD, as.factor), .SDcols = idx_cols_to_convert_to_factor]
 					#now do the imputation here by using missRanger (fast but fragile) and if that fails, use missForest (slow but more robust)
-					y_eff_for_impute = self$get_effective_time()
+					# v1.0.6-TODO-44: impute from the baseline covariates only. The response used to be
+					# an extra predictor; since treated subjects have shifted responses, the imputed
+					# covariate then carried part of the treatment effect, and adjusting for it biased
+					# the estimate toward 0 (n = 200, 30% missing: mean 0.90 for a true 1.00, 95% CI
+					# coverage 0.91). Any function of the baseline covariates is independent of the
+					# assignment in a randomized design, so adjustment for it stays unbiased.
+					# The imputation is seeded (the design's seed, else a fixed one) inside a
+					# .Random.seed save/restore: the same covariates always give the same imputed
+					# values, and imputing never moves the caller's RNG stream.
+					impute_seed = if (!is.null(private$seed)) private$seed else 1L
+					had_seed = exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+					if (had_seed) old_seed = get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
 					private$Ximp = tryCatch({
-											if (any(!is.na(y_eff_for_impute))){
-												suppressWarnings(missRanger(cbind(private$Ximp, y_eff_for_impute[1 : nrow(private$Ximp)]), verbose = FALSE, num.threads = self$num_cores)[, 1 : ncol(private$Ximp)])
-											} else {
-												suppressWarnings(missRanger(private$Ximp, verbose = FALSE, num.threads = self$num_cores))
-											}
-										}, error = function(e){
-											if (any(!is.na(y_eff_for_impute))){
-												suppressWarnings(missForest(cbind(private$Ximp, y_eff_for_impute[1 : nrow(private$Ximp)]), num.threads = self$num_cores)$ximp[, 1 : ncol(private$Ximp)])
-											} else {
-												suppressWarnings(missForest(private$Ximp, num.threads = self$num_cores)$ximp)
-											}
+											set.seed(impute_seed)
+											tryCatch(
+												suppressWarnings(missRanger(private$Ximp, verbose = FALSE, num.threads = self$num_cores)),
+												error = function(e){
+													set.seed(impute_seed)
+													suppressWarnings(missForest(private$Ximp, num.threads = self$num_cores)$ximp)
+												}
+											)
+										}, finally = {
+											if (had_seed) assign(".Random.seed", old_seed, envir = .GlobalEnv) else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) rm(".Random.seed", envir = .GlobalEnv)
 										}
 									)
 				}
 			}
-			analysis_col_names = names(private$Ximp)[!startsWith(names(private$Ximp), ".assignment_only_")]
-			Ximp_for_model = if (length(analysis_col_names)) {
-				private$Ximp[, ..analysis_col_names]
-			} else {
-				private$Ximp[, .SD, .SDcols = integer(0)]
+			# Select analysis columns and discard constants in one data.table
+			# subset.  Counting all columns is cheap and avoids an intermediate
+			# data.table dispatch/copy solely for the count.
+			analysis_col = !startsWith(names(private$Ximp), ".assignment_only_")
+			# TODO-103: the cluster id column is an assignment-unit label, not a
+			# covariate; under the default `~ .` it would enter the model matrix as
+			# collinear school dummies and distort the treatment coefficient.
+			if (!is.null(private$cluster_col) && length(private$cluster_col) == 1L) {
+				analysis_col = analysis_col & names(private$Ximp) != private$cluster_col
 			}
-			#now let's drop any columns that don't have any variation
-			num_unique_values_per_column = count_unique_values_cpp(Ximp_for_model)
-			Ximp_for_model = Ximp_for_model[, .SD, .SDcols = which(num_unique_values_per_column > 1)]
+			num_unique_values_per_column = count_unique_values_cpp(private$Ximp)
+			cols_for_model = which(analysis_col & num_unique_values_per_column > 1)
+			Ximp_for_model = private$Ximp[, .SD, .SDcols = cols_for_model]
+			# v1.0.6-TODO-107: a column the formula names may still be constant among the
+			# subjects enrolled so far; dropping it made model.matrix() fail ("object 'g'
+			# not found"). Put such columns back as placeholders; their model-matrix
+			# columns are constant and are dropped after model.matrix().
+			const_formula_cols = constant_formula_named_columns(private$design_formula, private$Ximp, analysis_col & num_unique_values_per_column <= 1)
 			# now we need to update the numeric model matrix which may have expanded due to new factors, new missingness cols, etc
-			private$X = create_model_matrix_from_features(private$design_formula, Ximp_for_model)
+			private$X = if (length(const_formula_cols) == 0L) {
+				create_model_matrix_from_features(private$design_formula, Ximp_for_model)
+			} else {
+				create_model_matrix_with_constant_formula_columns(private$design_formula, Ximp_for_model, private$Ximp, const_formula_cols)
+			}
+			# TODO-111: a zero-column data.table reports nrow() == 0, so the helper returns
+			# a 0 x 0 matrix; downstream KK/frailty code needs n x 0.
+			if (ncol(private$X) == 0L && nrow(private$X) != private$t){
+				private$X = matrix(NA_real_, nrow = private$t, ncol = 0L)
+			}
 			# Ensure it is a numeric matrix (not character)
 			if (should_run_asserts()) {
 				if (ncol(private$X) > 0 && is.character(private$X)){
@@ -1091,13 +1280,21 @@ Design = R6::R6Class("Design",
 			}
 			if (ncol(private$X) > 0){
 				if (should_run_asserts()) {
-					if (nrow(private$X) != nrow(private$Xraw) | nrow(private$X) != nrow(private$Ximp) | nrow(private$Ximp) != nrow(private$Xraw)){
+					if (nrow(private$X) != nrow(Xraw_current) | nrow(private$X) != nrow(private$Ximp) | nrow(private$Ximp) != nrow(Xraw_current)){
 						stop("improper sizing for the internal X representation")
 					}
 				}
 			}
+			private$model_matrix_stale = FALSE
+		},
+		ensure_model_matrix_current = function(){
+			if (isTRUE(private$model_matrix_stale) || is.null(private$X) || is.null(private$Ximp)) {
+				private$covariate_impute_if_necessary_and_then_create_model_matrix()
+			}
+			invisible(NULL)
 		},
 		compute_all_subject_data = function(){
+			private$ensure_model_matrix_current()
 			i_present_y = which(!(is.na(private$y) & is.na(private$y_L) & is.na(private$y_R)))
 			i_all = 1 : private$t
 			i_all_y_present = intersect(i_all, i_present_y)
@@ -1153,3 +1350,47 @@ Design = R6::R6Class("Design",
 		maybe_set_seed = function() { if (!is.null(private$seed)) set.seed(private$seed) }
 	)
 )
+
+# Error message for a missing (NA) exact response. Shared by
+# add_one_subject_response() and both add_all_subject_responses() methods
+# (Design and FixedDesign) so the wording stays the same (v1.0.6-TODO-93,
+# v1.0.6-TODO-94). For a non-survival response there is no censored
+# alternative, so the message says NA is not allowed and points to the
+# missing-outcomes section of the missing-covariates article; for survival it
+# keeps the y_L/y_R wording, since a censored subject is entered that way.
+missing_response_error_message = function(response_type, subject, vectorized = FALSE){
+	if (identical(response_type, "survival")){
+		if (vectorized){
+			return(paste0(
+				"Subject ", subject, " has no response: each subject needs either ys or both y_Ls and y_Rs ",
+				"(a censored survival response is entered through y_Ls and y_Rs)."
+			))
+		}
+		return(paste0(
+			"The response for subject ", subject, " is NA. For a censored survival response supply ",
+			"y_L and y_R instead of y."
+		))
+	}
+	paste0(
+		"The response for subject ", subject, " is NA, but responses may not be NA for response_type = \"", response_type, "\". ",
+		"EDI has no method for missing outcomes; handle them before the data reach EDI (see \"What EDI does ",
+		"not handle: missing outcomes\" in https://kapelner.github.io/EDI/articles/missing-covariates.html)."
+	)
+}
+
+# Always-on check for overwrite_all_subject_assignments() (Design and FixedDesign), outside
+# should_run_asserts() by the v1.0.6-TODO-100 rule (v1.0.6-TODO-106): a w of the wrong length
+# or with a value other than 0/1 is stored as is and later gives wrong estimates (e.g. a
+# subject with w = 2 is in neither arm), not an error. O(n) and called once per user call.
+assert_overwritten_w_always = function(w, t){
+	if (!is.numeric(w) && !is.logical(w)){
+		stop("overwrite_all_subject_assignments: w must be a numeric 0/1 vector.", call. = FALSE)
+	}
+	if (length(w) != t){
+		stop("overwrite_all_subject_assignments: w has length ", length(w), " but the design has ", t, " subjects.", call. = FALSE)
+	}
+	if (anyNA(w) || any(!(w %in% c(0, 1)))){
+		stop("overwrite_all_subject_assignments: w must contain only 0 (control) or 1 (treated).", call. = FALSE)
+	}
+	invisible(NULL)
+}

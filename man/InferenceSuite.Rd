@@ -20,36 +20,35 @@ any changes, and without risking side effects (e.g. an optional-package
 load failure inside some class's constructor) from a doomed construction
 attempt.
 
-\strong{Compatibility rules} (see
-  \code{is_inference_class_compatible_with_design_metadata()}, also used by
+\strong{Compatibility rules} (the same rules
   \code{\link[EDI:Design]{Design}}'s own
-  \code{applicable_inference_class_names()}): a candidate class is
-  excluded if it is abstract or not exported; if it declares no compatible
-  response types, or none match \code{des_obj}'s response type; if its name
-  contains \code{"KK"} (a matched-design-only class) but \code{des_obj} does
-  not support KK matching; if the class's \code{requires_blocking_design()}
-  is \code{TRUE} (currently only \code{InferenceIncidExtendedRobins} --
+  \code{applicable_inference_class_names()} applies, so
+  \code{des_obj$applicable_inference_class_names()} returns the same list,
+  and \code{des_obj$incompatible_inference_classes_due_to_design_structure()}
+  says why a class is missing): a candidate class is
+  excluded if its name contains \code{"IVWC"} (the legacy KK estimators,
+  superseded by their \code{OneLik} variants); if it is abstract or not
+  exported; if it declares no compatible response types, or none match
+  \code{des_obj}'s response type; if its registered
+  \code{requires_kk_matching_design} metadata is \code{TRUE} (a
+  matched-design-only class) but \code{des_obj} does not support KK
+  matching; if the class requires a blocking design
+  (currently only \code{InferenceIncidExtendedRobins} --
   \code{InferenceIncidCMH} works on both blocking and non-blocking designs
   via different standard-error estimators, so it is \strong{not} excluded)
   but \code{des_obj} does not support blocking; or if \code{des_obj} has any
-  left-/interval-censored subjects (a finite \code{y_R}) but the class's
-  \code{supports_interval_or_left_censored_data()} is \code{FALSE} --
-  both of the latter two mirror \code{Inference$initialize()}'s own
-  construction-time gate exactly, via each class's registered
-  \code{requires_blocking_design}/\code{supports_general_censoring}
-  metadata (see \code{infer_inference_requires_blocking_design()}/
-  \code{infer_inference_supports_general_censoring()} in
-  \code{inference_class_registry.R}). Ordinary right-censoring alone never
-  excludes a class. The KK-name-pattern rule is still hardcoded in this
-  class rather than looked up from a central registry.
+  left-/interval-censored subjects (a finite \code{y_R}) but the class
+  handles only exact or right-censored times. The last two are the same
+  checks the class's own \code{$new()} makes, so a class excluded for
+  either reason would also fail to construct on \code{des_obj}. Ordinary
+  right-censoring alone never excludes a class.
 
   A class that is design-compatible but whose registered
   \code{required_packages} are not all installed is excluded from
   \code{applicable_design_classes} and reported separately, by class name,
   in \code{unavailable_due_to_missing_packages} -- so callers can tell "not
   applicable to this design" apart from "applicable, but an optional
-  dependency isn't installed" (see the \code{Discovery} section of
-  \code{fix_inference_hierarchy.md}). Package availability is never a
+  dependency isn't installed". Package availability is never a
   reason a class is treated as design-incompatible.
 
   Construction itself does not compute any estimates, p-values, or
@@ -150,8 +149,9 @@ seq_des$add_all_subject_responses(rnorm(20))
 suite = InferenceSuite$new(seq_des)
 suite$applicable_design_classes
 
-# Fit and compare every applicable class:
-results = suite$run_all_inference(screen = TRUE)
+# Fit and compare every applicable class (Wald and randomization only, with
+# 99 draws, to keep the example short; omit `methods` and `r` for every method):
+results = suite$run_all_inference(screen = TRUE, methods = c("wald", "rand"), r = 99)
 results$results_table
 }
 }
@@ -180,8 +180,8 @@ otherwise-design-compatible class whose registered \code{required_packages}
 are not all installed: names are class names, values are the character
 vector of missing package names. These classes are excluded from
 \code{applicable_design_classes} but are reported here separately from
-plain design/response-type incompatibility (see the class-level docs'
-"Discovery" rules), so callers can distinguish "not applicable to this
+plain design/response-type incompatibility (see the class-level
+"Compatibility rules"), so callers can distinguish "not applicable to this
 design" from "applicable, but an optional dependency isn't installed."
 Empty named list if every design-compatible class has all required
 packages available.}
@@ -247,15 +247,13 @@ Defaults to an empty list (no extra arguments for any class).}
 \subsection{\code{InferenceSuite$run_all_inference()}}{
   Construct and fit every class in \code{applicable_design_classes},
   and report one uniform comparison row per class -- estimate, SE, CI, p-value
-  (each via the highest-priority available method; see
-  \code{inference_suite_inspect.md}'s "Method Selection Policy"), likelihood
+  (each via that row's own method sentinel), likelihood
   tier, estimand (where declared), fit time, captured warnings, and status.
   Unlike the constructor, this method fits models and is not free; call it
   explicitly when you want the comparison, not automatically.
 
   A single class's construction or fit failure never aborts the report -- it
-  is caught and recorded as that class's \code{status}/\code{message} (see
-  "Per-Class Failure Isolation" in the design doc).
+  is caught and recorded as that class's \code{status}/\code{message}.
 
   \strong{Side effects (v1.0.0 slice):} \code{screen} prints each row as its
   class finishes fitting (computation order), not buffered to the end, with a
@@ -265,10 +263,10 @@ Defaults to an empty list (no extra arguments for any class).}
   \code{html = TRUE} writes a self-contained, timestamped HTML report (the
   same table plus the same footer) to \code{output_dir}
   and opens it via \code{\link[utils]{browseURL}}; it requires the
-  \pkg{knitr} package. The \code{plots} ggplot2 visualizations, and their
-  embedding into this HTML report, are not yet implemented
-  (\code{inference_suite_inspect.md} TODO-7); \code{pdf} output is not yet a
-  parameter of this method.
+  \pkg{utils} package. When the optional \pkg{ggplot2} package is installed,
+  the HTML report also embeds the \code{plots} visualizations as inline PNGs;
+  \code{pdf = TRUE} saves them to a PDF file (see \code{plots} and
+  \code{pdf} below).
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceSuite$run_all_inference(
@@ -287,6 +285,8 @@ Defaults to an empty list (no extra arguments for any class).}
   basic_bootstrap = FALSE,
   compute_conf_intervals = FALSE,
   output_dir = "~",
+  r = NULL,
+  B = NULL,
   combined_evidence_estimands = NULL,
   combined_evidence_weighting = c("estimand_grouped", "equal", "custom"),
   combined_evidence_weights = NULL
@@ -302,7 +302,13 @@ one of \code{screen}/\code{html} must be \code{TRUE}.}
 and auto-open a self-contained HTML report of the results.}
       \item{\code{alpha}}{Significance level: confidence intervals are computed at
 \code{1 - alpha} and \code{alpha} is the significance threshold used
-anywhere the report flags significance. Default \code{0.05}.}
+anywhere the report flags significance. Default \code{0.05}. With
+\code{compute_conf_intervals = TRUE} and the \code{"param_boot"}
+sentinel in the run, the parametric-bootstrap likelihood-ratio CI runs
+at \code{B} (default 199), whose smallest attainable p-value is
+\eqn{2/(B+1)}; when \eqn{B < 2/\alpha - 1} the run errors before any
+fitting, naming the minimum \code{B} (pass a larger \code{B}, leave
+\code{"param_boot"} out of \code{methods}, or turn CIs off).}
       \item{\code{save_results_as_JSON}}{If \code{TRUE}, serialize the return object
 (excluding plot objects) to a timestamped JSON file in \code{output_dir}.
 Requires the optional \pkg{jsonlite} package; if it is not
@@ -310,7 +316,7 @@ installed, a \code{warning()} is issued and this artifact is skipped rather
 than erroring. Default \code{FALSE}.}
       \item{\code{plots}}{If \code{TRUE}, build and display (on the current graphics
 device) one visualization per estimand: an annotated confidence-interval
-forest plot (p-value left of each interval, interval width right of it,
+forest plot (a combined p-value/width label centered above each interval,
 class/method label right-aligned on each row, color-keyed to
 significance at \code{alpha}) stacked over its own \dQuote{Estimates}
 box-and-whisker subplot -- a free x-axis (same label, same log10/linear
@@ -321,7 +327,7 @@ how many distinct estimates there are: none for a single estimate
 (redundant with the forest's own dot), dots alone for 2-5, and dots
 over a box-and-whisker for more than 5. Built with \pkg{ggplot2} and
 stacked into a single \pkg{gtable} grob (draw with
-\code{grid::grid.draw()}); requires the optional \pkg{ggplot2} package,
+\code{grid::grid.draw()}); requires the optional \pkg{ggplot2} package;
 if it is not installed, a \code{warning()} is issued and plotting is
 skipped rather than erroring. Defaults to the value of \code{screen}.}
       \item{\code{pdf}}{If \code{TRUE}, save the visualization to one timestamped
@@ -348,7 +354,7 @@ this reliably cuts off slow R-level work but is not guaranteed to
 interrupt one very slow single native (C/C++/BLAS) call with no
 intervening R-level check. \code{NULL} (default) means no limit.}
       \item{\code{num_cores}}{If greater than \code{1}, fit classes in parallel across
-this many forked workers (\code{\link[parallel]{makeForkCluster}}) --
+this many forked workers (one \code{parallel::mcparallel()} child per task) --
 Unix/Linux only; on other platforms this falls back to sequential
 (\code{num_cores = 1}) with a \code{warning()}. \strong{Screen output
 changes under parallel execution:} fitting is a single blocking call
@@ -356,9 +362,15 @@ that only returns once every worker has finished, so there is no
 meaningful per-class ETA to show while running -- \code{screen = TRUE}
 instead prints a "fitting N classes across K workers" message up front,
 then every result row together once complete, then a total-elapsed-time
-summary line (a deliberate design choice, not a degraded default -- see
-\code{inference_suite_inspect.md}'s TODO-13). Default \code{1L}
-(sequential, with the normal incremental streaming/progress bar).}
+summary line (a deliberate design choice, not a degraded default).
+Default \code{1L}
+(sequential, with the normal incremental streaming/progress bar).
+\strong{Reproducibility:} the run draws one integer from the global
+RNG stream and runs every task (class, method and type) from its own
+seed derived from it and the task's name, restoring the global stream
+after each task. A run after \code{set.seed()} therefore gives the
+same results every time, with any \code{num_cores}, and a task gives
+the same result whichever other tasks run with it.}
       \item{\code{formulas}}{\code{NULL} (default), a single formula (\code{~ .}), a
 single formula string (\code{"~ ."}), or a collection of either --
 including \code{c(~ 1, ~ .)}, which base R already returns as a plain
@@ -377,19 +389,15 @@ argument are fit once per formula in \code{formulas} (one
 once, ignoring \code{formulas}. Note this is a syntactic check
 (does the constructor accept one), not a semantic one (does the fit
 actually use it) -- some classes accept-and-ignore \code{model_formula}
-(e.g. \code{InferenceAllSimpleAverageDiff}'s unadjusted Welch's t-test);
-see \code{fix_inference_hierarchy.md}'s
-\code{adjusts_for_covariates} registry-metadata audit, which makes
-the \code{cov_model} column semantics-aware wherever that audit has
-landed.}
+(e.g. \code{InferenceAllSimpleAverageDiff}'s unadjusted Welch's t-test).}
       \item{\code{methods}}{\code{NULL} (default), a character vector of method
-sentinel strings, or (TODO-22) a named list, \code{sentinel} to a
+sentinel strings, or a named list mapping each \code{sentinel} to a
 character vector of requested \code{type} values, or \code{NULL},
 restricting which inference method(s) -- and, for the three
 resampling sentinels marked "typed" below, which resampling/CI-
 construction \code{type} flavor(s) -- get fit and reported per
-class. \code{NULL} considers every sentinel in
-\code{EDI_INFERENCE_SUITE_METHOD_SENTINELS}, and for each typed
+class. \code{NULL} considers every sentinel listed under
+\dQuote{Valid sentinels} below, and for each typed
 sentinel, every \code{type} value that class supports
 (queried at runtime via its own \code{get_supported_bootstrap_
 {pval,ci}_types()} / \code{get_supported_bayesian_bootstrap_
@@ -518,9 +526,6 @@ list is documented here for orientation only -- the actual set
 consulted at runtime always comes from that class's own accessor
 (see the top of this section), so a class need not support every
 value listed.
-(\code{"likelihood_ratio"}/\code{"estimating_equation_likelihood_ratio"}
-are deliberately not separate sentinels -- both capabilities gate
-the exact same method pair \code{"lik_ratio"} above already covers.)
 For each class, only sentinels the class has \emph{any} CI or
 p-value capability for (among the requested \code{methods}) get a
 row; for a typed sentinel, one row per \code{type} that class
@@ -574,6 +579,24 @@ timestamped report left in \code{getwd()} there is exactly the kind
 of untracked file that can end up bundled into a source tarball
 (\code{R CMD build}) or committed by accident. Pass an explicit path
 (e.g. the current directory, or a temp directory) to write elsewhere.}
+      \item{\code{r}}{\code{NULL} (default: each method's own default, 501 today) or a
+positive integer: the number of draws for every randomization
+procedure in the run -- the randomization test and CI
+(\code{"rand"}, passed as their \code{r}) and the
+randomization-bootstrap test and CI (\code{"rand_bootstrap"}, passed
+as their \code{B}).}
+      \item{\code{B}}{\code{NULL} (default: each method's own default -- 501 for the
+nonparametric and Bayesian bootstrap, 199 for the parametric
+bootstrap) or a positive integer: the number of replicates for every
+bootstrap procedure in the run -- nonparametric (\code{"bootstrap"}),
+Bayesian (\code{"bayes_boot"}), parametric-bootstrap estimate
+(\code{"param_boot_direct"}) and parametric-bootstrap
+likelihood-ratio (\code{"param_boot"}) tests and CIs. The
+Monte-Carlo Bartlett factor (\code{"lik_ratio_bartlett_approx"}) keeps
+its own default. See \code{alpha} for the minimum \code{B} of the
+\code{"param_boot"} CI. A \code{B} below 5 (the bootstrap methods'
+\code{min_number_usable_samples}) errors before any fitting when the
+run includes one of these methods.}
       \item{\code{combined_evidence_estimands}}{\code{NULL} (default: include every
 declared \code{estimand}), or a character vector of \code{estimand}
 values to restrict the Combined Evidence p-value/weights to.
@@ -583,8 +606,7 @@ candidates.}
       \item{\code{combined_evidence_weighting}}{One of \code{"estimand_grouped"}
 (default -- \code{w_i = 1 / (G * m_i)}), \code{"equal"} (flat
 \code{w_i = 1/k}), or \code{"custom"} (caller supplies
-\code{combined_evidence_weights}). See
-\code{inference_suite_inspect.md}'s TODO-15.}
+\code{combined_evidence_weights}).}
       \item{\code{combined_evidence_weights}}{Named numeric vector
 (\code{inference_class} name -> weight), required when and only
 when \code{combined_evidence_weighting = "custom"}. Names must be a
@@ -600,7 +622,21 @@ weight \code{0} (excluded). Need not pre-sum to 1.}
   sorted/grouped by \code{estimand} -- \code{NA_character_} last -- with a
   secondary sort by \code{inference_class}; includes the \code{weight}
   column driven by \code{combined_evidence_weighting}/
-  \code{combined_evidence_estimands}), \code{combined_evidence}
+  \code{combined_evidence_estimands}; followed by four procedure-validity
+  columns read from the package's procedure-regime / convergence-rate
+  registry: \code{regime} (\code{"asymptotic"} or \code{"finite_sample"}
+  -- valid only as the effective sample size grows, or valid at every
+  sample size by construction), \code{n_eff} (the effective-sample-size
+  rule for this class, design and procedure and its realised value on
+  this design's data, e.g. \code{"n_pairs = 25"}; \code{NA} for the value
+  when the rule does not apply to the data), \code{size_order} (the
+  expected order of the size / coverage error in \code{n_eff}, e.g.
+  \code{"O(n_eff^-1)"}; \code{"exact"} for finite-sample procedures,
+  \code{"O(1)"} when the error does not vanish, \code{"unknown"} when no
+  rate is known) and \code{rate_basis} (why that order is believed:
+  \code{"theory"}, \code{"literature"}, \code{"empirical"},
+  \code{"assumed_default"} or \code{"unknown"}); all four are \code{NA}
+  for a row with no registered procedure), \code{combined_evidence}
   (\code{list(pval, stat, method = "cauchy_combination", n_classes_used,
   n_estimand_groups, estimands_used, weighting, weights_used,
   classes_used)} -- the Cauchy-combination-test p-value/statistic
@@ -609,14 +645,15 @@ weight \code{0} (excluded). Need not pre-sum to 1.}
   row's \code{results} name, not \code{results_table$inference_class}
   directly, since that column can repeat under \code{formulas};
   \code{pval = stat = NA_real_} if fewer than 2 rows are usable),
-  \code{design}, \code{alpha}, \code{unavailable_due_to_missing_packages},
+  \code{design}, \code{alpha}, \code{resample_counts}
+  (\code{list(r, B)} as passed, \code{NULL} entries meaning method
+  defaults), \code{unavailable_due_to_missing_packages},
   \code{plots} (\code{list(ci_forest)}; \code{ci_forest} is a named list
   of one \pkg{gtable} grob per \code{estimand} -- the CI forest
   stacked over its \dQuote{Estimates} box-and-whisker subplot; draw
   with \code{grid::grid.draw()} or pass to \code{ggplot2::ggsave()} --
   possibly empty -- rather than a single plot, since the visualization
-  is split one-per-estimand, per user request, 2026-08-19; the former
-  separate \code{estimates} plot became that subplot, 2026-08-21),
+  is split one-per-estimand),
   \code{files} (\code{list(html, pdf, json)}, each a
   path or \code{NULL}; \code{pdf} is one multi-page PDF with one page
   per estimand), \code{timestamp}, \code{total_secs}, and

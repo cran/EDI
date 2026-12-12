@@ -15,6 +15,16 @@
 #' p=1, q=0), which is distinct from the log-rank test (\code{rho = 0}) used in
 #' \code{InferenceSurvivalKMDiff}.
 #'
+#' The Bayesian bootstrap
+#' (\code{$compute_bayesian_bootstrap_confidence_interval()},
+#' \code{$compute_bayesian_bootstrap_two_sided_pval()} and
+#' \code{$approximate_bayesian_bootstrap_distribution_beta_hat_T()}) stops
+#' with an error on left- or interval-censored data, because the weighted Peto-Prentice re-estimate assumes
+#' right-censoring (\code{coxph()}/\code{survfit()}) and the interval-censored
+#' fit takes no case weights; use the
+#' nonparametric bootstrap there instead. On right-censored data it is
+#' unaffected.
+#'
 #' @references Gehan, E. A. (1965). "A generalized Wilcoxon test for
 #'   comparing arbitrarily singly-censored samples." \emph{Biometrika},
 #'   52(1-2), 203-223, \doi{10.1093/biomet/52.1-2.203}, for the original
@@ -35,11 +45,18 @@
 #' }
 #' @concept Gehan-Wilcoxon test
 #' @concept Peto-Prentice test
+#' @eval rd_small_sample_section("InferenceSurvivalGehanWilcox")
 #' @export
 InferenceSurvivalGehanWilcox = define_inference_class(
 	classname = "InferenceSurvivalGehanWilcox",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -62,8 +79,8 @@ InferenceSurvivalGehanWilcox = define_inference_class(
 		},
 		#' @description Returns the mean difference in Peto-Prentice weighted martingale residuals
 		#' between the treatment and control groups. Positive values indicate that treatment
-		#' subjects experienced fewer early events than expected. For left- or
-		#' interval-censored data, dispatches instead to \code{interval::ictest(...,
+		#' subjects experienced more early events than expected (worse early survival).
+		#' For left- or interval-censored data, dispatches instead to \code{interval::ictest(...,
 		#' scores = "wmw")} (the Wilcoxon-Mann-Whitney interval-censored
 		#' generalization of the Peto-Prentice test) and returns its estimate.
 		#'
@@ -108,8 +125,10 @@ InferenceSurvivalGehanWilcox = define_inference_class(
 			private$cached_values$beta_hat_T
 		},
 		#' @description Computes a (1 - alpha)-level confidence interval based on the asymptotic normality
-		#' of the Peto-Prentice weighted martingale residual mean difference. Falls back to
-		#' bootstrap if the SE is unavailable.
+		#' of the Peto-Prentice weighted martingale residual mean difference. When the SE
+		#' is unavailable the interval is \code{NA}, with the reason recorded and an
+		#' \code{edi_wald_unavailable_warning}; no bootstrap interval is substituted
+		#' (v1.0.6-TODO-380; call \code{compute_bootstrap_confidence_interval()} for one).
 		#'
 		#' @param  alpha  Significance level. Default is 0.05.
 		#'
@@ -133,22 +152,29 @@ InferenceSurvivalGehanWilcox = define_inference_class(
 		#' seq_des_inf$compute_asymp_confidence_interval()
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$compute_shared()
 			if (is.na(private$cached_values$s_beta_hat_T) || private$cached_values$s_beta_hat_T <= 0){
-				return(self$compute_bootstrap_confidence_interval(alpha = alpha))
+				# v1.0.6-TODO-380: was a bootstrap fallback; a Wald request gets Wald or NA.
+				return(edi_wald_unavailable_na(self, private, alpha = alpha))
 			}
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
 		},
 		#' @description Computes the Peto-Prentice (Gehan-Wilcoxon) two-sided p-value via
 		#' \code{survival::survdiff(rho = 1)}, which puts greater weight on early events
 		#' relative to the standard log-rank test (\code{rho = 0}).
-		#' For delta != 0, not yet implemented.
+		#' For delta != 0, not yet implemented. On left- or interval-censored data
+		#' this is \code{interval::ictest()}'s p-value; when that is unavailable the
+		#' p-value is \code{NA}, with the reason recorded under
+		#' \code{procedure_failure_reason$rank_test} and an
+		#' \code{edi_rank_test_unavailable_warning}; no bootstrap p-value is
+		#' substituted (v1.0.6-TODO-417; call \code{compute_bootstrap_two_sided_pval()}
+		#' for one).
 		#'
 		#' @param  delta  Null treatment effect to test against. Default is 0.
 		#'
-		#' @return  A p-value in [0, 1].
+		#' @return  A p-value in [0, 1], or \code{NA} as above.
 		#'
 		#' @examples
 		#' seq_des = DesignSeqOneByOneBernoulli$new(n = 6, response_type = "survival")
@@ -168,7 +194,7 @@ InferenceSurvivalGehanWilcox = define_inference_class(
 		#' seq_des_inf$compute_asymp_two_sided_pval()
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 				if (delta != 0){
 					stop("Testing non-zero delta is not yet implemented for InferenceSurvivalGehanWilcox.")
 				}
@@ -176,7 +202,8 @@ InferenceSurvivalGehanWilcox = define_inference_class(
 			private$compute_shared()
 			if (isTRUE(private$has_general_censoring)) {
 				pv = private$cached_values$icen_pval
-				if (!is.finite(pv)) return(self$compute_bootstrap_two_sided_pval(delta = delta, na.rm = TRUE))
+				# v1.0.6-TODO-417 (DECISION-v1.0.6-TODO-380d): was a bootstrap fallback.
+				if (!is.finite(pv)) return(edi_rank_test_unavailable_na(self, private))
 				return(pv)
 			}
 			if (!is.finite(private$cached_values$gw_var) || private$cached_values$gw_var <= 0){
@@ -203,44 +230,9 @@ InferenceSurvivalGehanWilcox = define_inference_class(
 	private = list(
 		supports_interval_or_left_censored_data = function() TRUE,
 		weighted_peto_prentice_mean_difference = function(row_weights){
-			keep = is.finite(private$y) & is.finite(private$dead) & is.finite(row_weights) & row_weights > 0
-			if (!any(keep)) return(NA_real_)
-			y = private$y[keep]
-			dead = private$dead[keep]
-			w = private$w[keep]
-			row_weights = as.numeric(row_weights[keep])
-			surv_obj = survival::Surv(y, dead)
-			cox_null = tryCatch(
-				# method = "breslow" to match fast_gehan_wilcox_stats_cpp()'s cumulative
-				# hazard convention (d_all / risk_all per tied-time group, i.e. Nelson-Aalen);
-				# coxph()'s default "efron" tie-handling gives a genuinely different
-				# martingale residual under tied event times even for this null model.
-				survival::coxph(surv_obj ~ 1, weights = row_weights, method = "breslow"),
-				error = function(e) NULL
-			)
-			if (is.null(cox_null)) return(NA_real_)
-			M = tryCatch(
-				as.numeric(stats::residuals(cox_null, type = "martingale")),
-				error = function(e) NULL
-			)
-			if (is.null(M) || length(M) != length(y) || !all(is.finite(M))) return(NA_real_)
-			km_all = tryCatch(
-				survival::survfit(surv_obj ~ 1, weights = row_weights),
-				error = function(e) NULL
-			)
-			if (is.null(km_all)) return(NA_real_)
-			idx = findInterval(y, km_all$time, left.open = TRUE)
-			peto_weights = c(1.0, km_all$surv)[idx + 1L]
-			M_w = peto_weights * M
-			idx_t = w == 1
-			idx_c = w == 0
-			if (!any(idx_t) || !any(idx_c)) return(NA_real_)
-			wt_t = row_weights[idx_t]
-			wt_c = row_weights[idx_c]
-			if (sum(wt_t) <= 0 || sum(wt_c) <= 0) return(NA_real_)
-			mean_t = sum(wt_t * M_w[idx_t]) / sum(wt_t)
-			mean_c = sum(wt_c * M_w[idx_c]) / sum(wt_c)
-			as.numeric(mean_t - mean_c)
+			# Shared with InferenceSurvivalLogRank (v1.0.6-TODO-193); the Peto-Prentice
+			# KM weights are the only difference.
+			survival_null_martingale_mean_difference(private$y, private$dead, private$w, row_weights, peto_prentice = TRUE)
 		},
 		# interval::ictest() dispatch for left-/interval-censored data (TODO-7,
 		# interval_censored_survival_response.md). Wilcoxon-Mann-Whitney scores
@@ -249,33 +241,8 @@ InferenceSurvivalGehanWilcox = define_inference_class(
 		# (L, R)/y_L/y_R encoding as InferenceSurvivalLogRank's
 		# compute_shared_icen() -- see its comment for the empirical check.
 		compute_shared_icen = function(estimate_only = FALSE){
-			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
-			if (!is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			assert_interval_installed(class(self)[1L])
-			L = ifelse(is.na(private$y), private$y_L, private$y)
-			R = ifelse(is.na(private$y), private$y_R, private$y)
-			fit = tryCatch(
-				suppressWarnings(interval::ictest(L, R, private$w, scores = "wmw")),
-				error = function(e) NULL
-			)
-			if (is.null(fit)) {
-				private$cached_values$beta_hat_T = NA_real_
-				if (estimate_only) return(invisible(NULL))
-				private$cached_values$s_beta_hat_T = NA_real_
-				private$cached_values$gw_score = NA_real_
-				private$cached_values$gw_var = NA_real_
-				private$cached_values$icen_pval = NA_real_
-				return(invisible(NULL))
-			}
-			beta_hat = as.numeric(fit$estimate)
-			private$cached_values$beta_hat_T = beta_hat
-			if (estimate_only) return(invisible(NULL))
-			z_stat = as.numeric(fit$statistic)
-			private$cached_values$s_beta_hat_T = if (is.finite(z_stat) && z_stat != 0) abs(beta_hat / z_stat) else NA_real_
-			private$cached_values$gw_score = z_stat
-			private$cached_values$gw_var = 1
-			private$cached_values$icen_pval = as.numeric(fit$p.value)
+			survival_ictest_compute_shared(private, class(self)[1L], estimate_only,
+				scores = "wmw", score_key = "gw_score", var_key = "gw_var")
 		},
 		# Computes the Peto-Prentice weighted martingale residual estimate, its SE, and
 		# the survdiff(rho=1) score/variance, via a single fused C++ sweep equivalent to
@@ -285,29 +252,13 @@ InferenceSurvivalGehanWilcox = define_inference_class(
 			if (isTRUE(private$has_general_censoring)) {
 				return(private$compute_shared_icen(estimate_only = estimate_only))
 			}
-			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
-			if (!is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			gw_stats = tryCatch(
-				fast_gehan_wilcox_stats_cpp(
+			survival_fast_stats_compute_shared(private, estimate_only,
+				stats_fn = function() fast_gehan_wilcox_stats_cpp(
 					w = as.integer(private$w),
 					y_r = as.numeric(private$y),
 					dead = as.integer(private$dead)
 				),
-				error = function(e) NULL
-			)
-			if (is.null(gw_stats)){
-				private$cached_values$beta_hat_T = NA_real_
-			if (estimate_only) return(invisible(NULL))
-				private$cached_values$s_beta_hat_T = NA_real_
-				private$cached_values$gw_score = NA_real_
-				private$cached_values$gw_var = NA_real_
-				return(invisible(NULL))
-			}
-			private$cached_values$beta_hat_T   = as.numeric(gw_stats$beta_hat)
-			private$cached_values$s_beta_hat_T = as.numeric(gw_stats$se_beta_hat)
-			private$cached_values$gw_score = as.numeric(gw_stats$score)
-			private$cached_values$gw_var = as.numeric(gw_stats$var_score)
+				score_key = "gw_score", var_key = "gw_var")
 		}
 	),
 	overrides = list(

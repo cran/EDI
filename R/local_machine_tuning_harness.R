@@ -106,11 +106,51 @@ edi_tuning_live_families = function() {
 #' @param n Sample size for this benchmark cell.
 #' @param seed RNG seed; held fixed across the A/B pair of a single cell so
 #'   both settings see identical data.
+#' @param class Optional inference class name the experiment is built for.
+#'   For a zero-augmented count class (see
+#'   \code{\link{edi_tuning_class_needs_zero_counts}}) the count response
+#'   gets ~25\% structural zeros: the shared count recipe has none, and since
+#'   2026-11-04 a zero-inflated class's constructor stops on zero-free data
+#'   (aborting a whole \code{tune_EDI_for_this_machine(effort = "standard")}
+#'   run at cell 57 of 1065). \code{NULL} (default) and every other class
+#'   get the unchanged recipe.
 #' @return A completed \code{DesignSeqOneByOneBernoulli}.
 #' @keywords internal
 #' @noRd
-edi_tuning_synthetic_experiment = function(response_type, n, seed = 20260821L) {
-	inference_migration_complete_design(response_type = response_type, n = n, seed = seed)
+edi_tuning_synthetic_experiment = function(response_type, n, seed = 20260821L, class = NULL) {
+	zero_prob = if (identical(response_type, "count") && edi_tuning_class_needs_zero_counts(class)) 0.25 else 0
+	inference_migration_complete_design(response_type = response_type, n = n, seed = seed,
+	                                    structural_zero_prob = zero_prob)
+}
+
+#' Is \code{class} a zero-augmented count model (zero-inflated or hurdle)?
+#'
+#' Read off the class's own \code{za_description()} private method (walking
+#' the R6 inheritance chain), so new zero-augmented classes are picked up
+#' without a list to maintain; classes implemented without that shared source
+#' (e.g. \code{InferenceCountHurdleNegBin}) are caught by name
+#' (\code{InferenceCountZeroInflated*} / \code{InferenceCountHurdle*}). Zero-inflated mixtures need zeros to be
+#' identified (their constructor stops otherwise); a hurdle's binary part is
+#' degenerate without them -- benchmarking either on zero-free data measures
+#' an unrepresentative fit.
+#'
+#' @param class Inference class name, or \code{NULL}.
+#' @return \code{TRUE}/\code{FALSE}.
+#' @keywords internal
+#' @noRd
+edi_tuning_class_needs_zero_counts = function(class) {
+	if (is.null(class) || !is.character(class) || length(class) != 1L) return(FALSE)
+	if (grepl("^InferenceCount(ZeroInflated|Hurdle)", class)) return(TRUE)
+	gen = get0(class, envir = asNamespace("EDI"), inherits = FALSE)
+	while (inherits(gen, "R6ClassGenerator")) {
+		f = gen$private_methods$za_description
+		if (is.function(f)) {
+			desc = tryCatch(as.character(f()), error = function(e) "")
+			return(isTRUE(grepl("^(Zero-Inflated|Hurdle)", desc)))
+		}
+		gen = gen$get_inherit()
+	}
+	FALSE
 }
 
 #' Time two candidate settings interleaved (A/B/A/B/...), not blocked (A...A/B...B)
@@ -268,10 +308,10 @@ edi_tuning_blocked_ab = function(fn_a, fn_b, reps = 5L, a_first = TRUE, setup_a 
 #' @noRd
 edi_tuning_accept_candidate = function(baseline_times, candidate_times,
                                         min_rel_improvement = 0.05, iqr_multiplier = 2) {
-	checkmate::assertNumeric(baseline_times, min.len = 1L, any.missing = FALSE)
-	checkmate::assertNumeric(candidate_times, min.len = 1L, any.missing = FALSE)
-	checkmate::assertNumber(min_rel_improvement, lower = 0)
-	checkmate::assertNumber(iqr_multiplier, lower = 0)
+	checkmate::assertNumeric(baseline_times, min.len = 1L, any.missing = FALSE, finite = TRUE)
+	checkmate::assertNumeric(candidate_times, min.len = 1L, any.missing = FALSE, finite = TRUE)
+	checkmate::assertNumber(min_rel_improvement, lower = 0, finite = TRUE)
+	checkmate::assertNumber(iqr_multiplier, lower = 0, finite = TRUE)
 
 	median_baseline = stats::median(baseline_times)
 	median_candidate = stats::median(candidate_times)
@@ -294,12 +334,12 @@ edi_tuning_accept_candidate = function(baseline_times, candidate_times,
 
 #' Effort-tier presets for \code{tune_EDI_for_this_machine(effort = ...)}
 #'
-#' \code{"quick"} trades coverage for a fast (~2-5 min) run: a coarse n-grid,
+#' \code{"quick"} trades coverage for a faster (~1 hr) run: a coarse n-grid,
 #' the fewest replicates, and (via \code{families = "top_effect_size"}, left
 #' to the per-axis tuners in TODO-4 to interpret) only the axes/families with
 #' the largest shipped effect sizes. \code{"standard"} is the default
-#' (~15-30 min): full family coverage, a moderate n-grid, enough replicates
-#' for a stable median. \code{"thorough"} (~1-2 hr): the full family x
+#' (~3-4 hr): full family coverage, a moderate n-grid, enough replicates
+#' for a stable median. \code{"thorough"} (many hours, untimed): the full family x
 #' operation x n-grid factorial with more replicates for a tighter noise
 #' bound. Concrete family/axis selection under \code{"quick"} is a TODO-4
 #' concern (it needs each axis's own effect-size data); this preset only

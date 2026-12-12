@@ -342,6 +342,9 @@ End</h1>
 
 
 
+<p>This cookbook is part of EDI (Experimental Design and Inference), an
+R package for randomized experimental designs with inference matched to
+the design and response type.</p>
 <p>One complete, runnable script: design a two-arm experiment with a
 continuous outcome, assign treatment, record responses, and run every
 matched inference procedure. Every chunk executes when the vignette is
@@ -364,24 +367,21 @@ once.</li>
 </ol>
 <div id="setup-and-a-simulated-population" class="section level2">
 <h2>Setup and a simulated population</h2>
-<p>EDI is not on CRAN yet, so <code>install.packages(&quot;EDI&quot;)</code> fails
-— install the prebuilt binaries from R-universe instead (fallback:
-straight from GitHub; the R package is the <code>R/EDI</code>
-subdirectory). Not evaluated here: the vignette builds inside an
-already-installed package.</p>
-<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">install.packages</span>(<span class="st">&quot;EDI&quot;</span>, <span class="at">repos =</span> <span class="fu">c</span>(<span class="st">&quot;https://kapelner.r-universe.dev&quot;</span>, <span class="st">&quot;https://cloud.r-project.org&quot;</span>))</span>
-<span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="co"># or: remotes::install_github(&quot;kapelner/EDI&quot;, subdir = &quot;R/EDI&quot;)</span></span></code></pre></div>
+<p>EDI is on <a href="https://CRAN.R-project.org/package=EDI">CRAN</a>.
+Not evaluated here: the vignette builds inside an already-installed
+package.</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">install.packages</span>(<span class="st">&quot;EDI&quot;</span>)</span>
+<span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="co"># or the development version: remotes::install_github(&quot;kapelner/EDI&quot;, subdir = &quot;R/EDI&quot;)</span></span></code></pre></div>
 <div class="sourceCode" id="cb2"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a><span class="fu">library</span>(EDI)</span>
-<span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a><span class="co">#&gt; Welcome to EDI v1.0.2</span></span>
-<span id="cb2-3"><a href="#cb2-3" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">20260916</span>)</span>
-<span id="cb2-4"><a href="#cb2-4" tabindex="-1"></a></span>
-<span id="cb2-5"><a href="#cb2-5" tabindex="-1"></a>n <span class="ot">=</span> <span class="dv">60</span></span>
-<span id="cb2-6"><a href="#cb2-6" tabindex="-1"></a>X <span class="ot">=</span> <span class="fu">data.frame</span>(</span>
-<span id="cb2-7"><a href="#cb2-7" tabindex="-1"></a>  <span class="at">age  =</span> <span class="fu">round</span>(<span class="fu">rnorm</span>(n, <span class="dv">45</span>, <span class="dv">12</span>)),</span>
-<span id="cb2-8"><a href="#cb2-8" tabindex="-1"></a>  <span class="at">bmi  =</span> <span class="fu">round</span>(<span class="fu">rnorm</span>(n, <span class="dv">27</span>, <span class="dv">4</span>), <span class="dv">1</span>),</span>
-<span id="cb2-9"><a href="#cb2-9" tabindex="-1"></a>  <span class="at">male =</span> <span class="fu">rbinom</span>(n, <span class="dv">1</span>, <span class="fl">0.5</span>)</span>
-<span id="cb2-10"><a href="#cb2-10" tabindex="-1"></a>)</span>
-<span id="cb2-11"><a href="#cb2-11" tabindex="-1"></a>true_effect <span class="ot">=</span> <span class="fl">2.5</span></span></code></pre></div>
+<span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">20260916</span>)</span>
+<span id="cb2-3"><a href="#cb2-3" tabindex="-1"></a></span>
+<span id="cb2-4"><a href="#cb2-4" tabindex="-1"></a>n <span class="ot">=</span> <span class="dv">60</span></span>
+<span id="cb2-5"><a href="#cb2-5" tabindex="-1"></a>X <span class="ot">=</span> <span class="fu">data.frame</span>(</span>
+<span id="cb2-6"><a href="#cb2-6" tabindex="-1"></a>  <span class="at">age  =</span> <span class="fu">round</span>(<span class="fu">rnorm</span>(n, <span class="dv">45</span>, <span class="dv">12</span>)),</span>
+<span id="cb2-7"><a href="#cb2-7" tabindex="-1"></a>  <span class="at">bmi  =</span> <span class="fu">round</span>(<span class="fu">rnorm</span>(n, <span class="dv">27</span>, <span class="dv">4</span>), <span class="dv">1</span>),</span>
+<span id="cb2-8"><a href="#cb2-8" tabindex="-1"></a>  <span class="at">male =</span> <span class="fu">rbinom</span>(n, <span class="dv">1</span>, <span class="fl">0.5</span>)</span>
+<span id="cb2-9"><a href="#cb2-9" tabindex="-1"></a>)</span>
+<span id="cb2-10"><a href="#cb2-10" tabindex="-1"></a>true_effect <span class="ot">=</span> <span class="fl">2.5</span></span></code></pre></div>
 </div>
 <div id="a-fixed-design-everyone-is-known-up-front" class="section level2">
 <h2>A fixed design: everyone is known up front</h2>
@@ -422,13 +422,18 @@ observed statistic to that reference distribution.
 <code>vignette(&quot;reproducibility&quot;)</code>).</p>
 <div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">set_seed</span>(<span class="dv">1</span>)</span>
 <span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_rand_two_sided_pval</span>(<span class="at">r =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a><span class="co">#&gt; [1] 0.01</span></span></code></pre></div>
+<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a><span class="co">#&gt; [1] 0.0199005</span></span></code></pre></div>
 <p>Bootstrap intervals resample subjects (the design’s own resampling
-structure — rows here; matched pairs for matched designs):</p>
+structure — rows here; matched pairs for matched designs). The default
+interval type is BCa, which needs about B = 501 draws or more: with
+fewer, its adjusted tails fall on the edge of the bootstrap sample and
+the interval is <code>NA</code> with a warning. B = 501 takes well under
+a second here; if you need a small B, pass
+<code>type = &quot;percentile&quot;</code> instead.</p>
 <div class="sourceCode" id="cb6"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">set_seed</span>(<span class="dv">1</span>)</span>
-<span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_bootstrap_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>, <span class="at">B =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb6-3"><a href="#cb6-3" tabindex="-1"></a><span class="co">#&gt;  2.5% 97.5% </span></span>
-<span id="cb6-4"><a href="#cb6-4" tabindex="-1"></a><span class="co">#&gt;    NA    NA</span></span></code></pre></div>
+<span id="cb6-2"><a href="#cb6-2" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_bootstrap_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>, <span class="at">B =</span> <span class="dv">501</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb6-3"><a href="#cb6-3" tabindex="-1"></a><span class="co">#&gt;     2.5%    97.5% </span></span>
+<span id="cb6-4"><a href="#cb6-4" tabindex="-1"></a><span class="co">#&gt; 1.369872 4.739539</span></span></code></pre></div>
 </div>
 <div id="everything-at-once-inferencesuite" class="section level2">
 <h2>Everything at once: <code>InferenceSuite</code></h2>
@@ -456,26 +461,26 @@ to get the complete report.</p>
 <span id="cb7-5"><a href="#cb7-5" tabindex="-1"></a><span class="co">#&gt; class           mod                                                                        </span></span>
 <span id="cb7-6"><a href="#cb7-6" tabindex="-1"></a><span class="co">#&gt; ===========================================================================================</span></span>
 <span id="cb7-7"><a href="#cb7-7" tabindex="-1"></a><span class="co">#&gt; Classes 0/11  [                0%                 ] Status: Estimating...[KAvg Δ                    mean Δ      3.31      0.820     2.34e-04   wald            ok     </span></span>
-<span id="cb7-8"><a href="#cb7-8" tabindex="-1"></a><span class="co">#&gt; Classes 1/11  [===            9%                ] Estimated Time Left: 1s[KAvg Δ Pooled …           mean Δ      3.31      0.895     4.76e-04   wald            ok     </span></span>
+<span id="cb7-8"><a href="#cb7-8" tabindex="-1"></a><span class="co">#&gt; Classes 1/11  [===            9%                ] Estimated Time Left: 0s[KAvg Δ Pooled …           mean Δ      3.31      0.895     4.76e-04   wald            ok     </span></span>
 <span id="cb7-9"><a href="#cb7-9" tabindex="-1"></a><span class="co">#&gt; Classes 2/11  [======         18%               ] Estimated Time Left: 0s[KWilcox                   HL shift    3.24      0.930     9.17e-04   wald            ok     </span></span>
-<span id="cb7-10"><a href="#cb7-10" tabindex="-1"></a><span class="co">#&gt; Classes 3/11  [=========      27%               ] Estimated Time Left: 1s[KLin             ~.       mean Δ      3.35      0.846     2.32e-04   wald            ok     </span></span>
-<span id="cb7-11"><a href="#cb7-11" tabindex="-1"></a><span class="co">#&gt; Classes 4/11  [============   36%               ] Estimated Time Left: 1s[KLin             ~.       mean Δ      3.35      0.846     2.35e-04   score           ok     </span></span>
-<span id="cb7-12"><a href="#cb7-12" tabindex="-1"></a><span class="co">#&gt; Classes 5/11  [============== 45%               ] Estimated Time Left: 1s[KLin             ~.       mean Δ      3.35      0.846     2.35e-04   lik_ratio       ok     </span></span>
+<span id="cb7-10"><a href="#cb7-10" tabindex="-1"></a><span class="co">#&gt; Classes 3/11  [=========      27%               ] Estimated Time Left: 0s[KLin             ~.       mean Δ      3.35      0.846     2.32e-04   wald            ok     </span></span>
+<span id="cb7-11"><a href="#cb7-11" tabindex="-1"></a><span class="co">#&gt; Classes 4/11  [============   36%               ] Estimated Time Left: 0s[KLin             ~.       mean Δ      3.35      0.846     2.35e-04   score           ok     </span></span>
+<span id="cb7-12"><a href="#cb7-12" tabindex="-1"></a><span class="co">#&gt; Classes 5/11  [============== 45%               ] Estimated Time Left: 0s[KLin             ~.       mean Δ      3.35      0.846     2.35e-04   lik_ratio       ok     </span></span>
 <span id="cb7-13"><a href="#cb7-13" tabindex="-1"></a><span class="co">#&gt; Classes 6/11  [============== 54%               ] Estimated Time Left: 0s[KOLS             ~.       mean Δ      3.30      0.888     4.78e-04   wald            ok     </span></span>
 <span id="cb7-14"><a href="#cb7-14" tabindex="-1"></a><span class="co">#&gt; Classes 7/11  [============== 63% ==            ] Estimated Time Left: 0s[KOLS             ~.       mean Δ      3.30      0.888     2.04e-04   score           ok     </span></span>
 <span id="cb7-15"><a href="#cb7-15" tabindex="-1"></a><span class="co">#&gt; Classes 8/11  [============== 72% =====         ] Estimated Time Left: 0s[KOLS             ~.       mean Δ      3.30      0.888     2.04e-04   lik_ratio       ok     </span></span>
 <span id="cb7-16"><a href="#cb7-16" tabindex="-1"></a><span class="co">#&gt; Classes 9/11  [============== 81% ========      ] Estimated Time Left: 0s[KMedian Regr     ~.       median ef…  2.95      1.20      1.68e-02   wald            ok     </span></span>
-<span id="cb7-17"><a href="#cb7-17" tabindex="-1"></a><span class="co">#&gt; Classes 10/11 [============== 90% ===========   ] Estimated Time Left: 0s[KRobust Regr     ~.       mean Δ      3.29      0.919     7.19e-04   wald            ok     </span></span>
+<span id="cb7-17"><a href="#cb7-17" tabindex="-1"></a><span class="co">#&gt; Classes 10/11 [============== 90% ===========   ] Estimated Time Left: 0s[KRobust Regr     ~.       mean Δ      3.29      0.923     7.49e-04   wald            ok     </span></span>
 <span id="cb7-18"><a href="#cb7-18" tabindex="-1"></a><span class="co">#&gt; Classes 11/11 [============= 100% ==============] Estimated Time Left: 0s[K-------------------------------------------------------------------------------------------</span></span>
-<span id="cb7-19"><a href="#cb7-19" tabindex="-1"></a><span class="co">#&gt; Status: Completed in 1s.</span></span>
+<span id="cb7-19"><a href="#cb7-19" tabindex="-1"></a><span class="co">#&gt; Status: Completed in 0s.</span></span>
 <span id="cb7-20"><a href="#cb7-20" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb7-21"><a href="#cb7-21" tabindex="-1"></a><span class="co">#&gt;   Estimand: HL shift (1 inferences)     : p =       NA</span></span>
-<span id="cb7-22"><a href="#cb7-22" tabindex="-1"></a><span class="co">#&gt;   Estimand: mean Δ (9 inferences)       : p = 0.000277</span></span>
-<span id="cb7-23"><a href="#cb7-23" tabindex="-1"></a><span class="co">#&gt;   Estimand: median effect (1 inferences): p =       NA</span></span>
+<span id="cb7-21"><a href="#cb7-21" tabindex="-1"></a><span class="co">#&gt;   Estimand: HL shift (1 inferences)     : p = 0.000917</span></span>
+<span id="cb7-22"><a href="#cb7-22" tabindex="-1"></a><span class="co">#&gt;   Estimand: mean Δ (9 inferences)       : p = 0.000278</span></span>
+<span id="cb7-23"><a href="#cb7-23" tabindex="-1"></a><span class="co">#&gt;   Estimand: median effect (1 inferences): p = 0.016802</span></span>
 <span id="cb7-24"><a href="#cb7-24" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb7-25"><a href="#cb7-25" tabindex="-1"></a><span class="co">#&gt; Combined evidence against the sharp null across 3 estimands</span></span>
 <span id="cb7-26"><a href="#cb7-26" tabindex="-1"></a><span class="co">#&gt; (11 inferences, weighting = uniform within estimand):</span></span>
-<span id="cb7-27"><a href="#cb7-27" tabindex="-1"></a><span class="co">#&gt; p = 0.00063</span></span></code></pre></div>
+<span id="cb7-27"><a href="#cb7-27" tabindex="-1"></a><span class="co">#&gt; p = 0.000631</span></span></code></pre></div>
 </div>
 <div id="a-sequential-design-subjects-arrive-one-at-a-time" class="section level2">
 <h2>A sequential design: subjects arrive one at a time</h2>
@@ -493,22 +498,23 @@ record <strong>per subject</strong>.</p>
 <span id="cb8-5"><a href="#cb8-5" tabindex="-1"></a>  des_seq<span class="sc">$</span><span class="fu">add_one_subject_response</span>(i, y_i)</span>
 <span id="cb8-6"><a href="#cb8-6" tabindex="-1"></a>}</span></code></pre></div>
 <p>The matched inference class for this design,
-<code>InferenceContinKKOLSIVWC</code>, combines a within-pair estimate
-with the reservoir’s estimate (inverse- variance weighted). Note the
-nonparametric bootstrap is <strong>not</strong> offered on sequential
-designs whose assignment depends on earlier subjects (row resampling
-would not replicate the design); the randomization test, which replays
-the design’s actual mechanism, is the right tool here.</p>
-<div class="sourceCode" id="cb9"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb9-1"><a href="#cb9-1" tabindex="-1"></a>inf_seq <span class="ot">=</span> InferenceContinKKOLSIVWC<span class="sc">$</span><span class="fu">new</span>(des_seq, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
+<code>InferenceContinKKOLSOneLik</code>, fits one stacked OLS regression
+over the matched-pair differences and the reservoir subjects, so both
+contribute to a single likelihood. Note the nonparametric bootstrap is
+<strong>not</strong> offered on sequential designs whose assignment
+depends on earlier subjects (row resampling would not replicate the
+design); the randomization test, which replays the design’s actual
+mechanism, is the right tool here.</p>
+<div class="sourceCode" id="cb9"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb9-1"><a href="#cb9-1" tabindex="-1"></a>inf_seq <span class="ot">=</span> InferenceContinKKOLSOneLik<span class="sc">$</span><span class="fu">new</span>(des_seq, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
 <span id="cb9-2"><a href="#cb9-2" tabindex="-1"></a>inf_seq<span class="sc">$</span>num_cores <span class="ot">=</span> <span class="dv">1</span><span class="dt">L</span></span>
 <span id="cb9-3"><a href="#cb9-3" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">compute_estimate</span>()</span>
-<span id="cb9-4"><a href="#cb9-4" tabindex="-1"></a><span class="co">#&gt; [1] 2.607908</span></span>
+<span id="cb9-4"><a href="#cb9-4" tabindex="-1"></a><span class="co">#&gt; [1] 2.73647</span></span>
 <span id="cb9-5"><a href="#cb9-5" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">compute_asymp_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>)</span>
 <span id="cb9-6"><a href="#cb9-6" tabindex="-1"></a><span class="co">#&gt;     2.5%    97.5% </span></span>
-<span id="cb9-7"><a href="#cb9-7" tabindex="-1"></a><span class="co">#&gt; 1.349205 3.866610</span></span>
+<span id="cb9-7"><a href="#cb9-7" tabindex="-1"></a><span class="co">#&gt; 1.185892 4.287048</span></span>
 <span id="cb9-8"><a href="#cb9-8" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">set_seed</span>(<span class="dv">1</span>)</span>
 <span id="cb9-9"><a href="#cb9-9" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">compute_rand_two_sided_pval</span>(<span class="at">r =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb9-10"><a href="#cb9-10" tabindex="-1"></a><span class="co">#&gt; [1] NA</span></span></code></pre></div>
+<span id="cb9-10"><a href="#cb9-10" tabindex="-1"></a><span class="co">#&gt; [1] 0.009950249</span></span></code></pre></div>
 </div>
 <div id="where-to-go-next" class="section level2">
 <h2>Where to go next</h2>
@@ -519,9 +525,8 @@ index</a>.</li>
 <code>vignette(&quot;validation-evidence&quot;)</code>.</li>
 <li>Seeds, RNG streams, and parallel reproducibility:
 <code>vignette(&quot;reproducibility&quot;)</code>.</li>
-<li>Power and operating characteristics for a planned design:
-<code>SimulationFramework</code> (see its reference page’s
-<code>\donttest{}</code> example).</li>
+<li>Power and sample size for a planned design: <a href="https://kapelner.github.io/EDI/articles/planning-a-study.html">Planning
+a Study</a> and <code>SimulationFramework</code>.</li>
 </ul>
 </div>
 

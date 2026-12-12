@@ -1,8 +1,17 @@
+# Null fit when every parameter is fixed (beta_T is the only column, TODO-115):
+# no optimization, b = delta. Minimal fit object for the LR/score code.
+kk_clogit_fully_fixed_null_fit = function(delta){
+	delta = as.numeric(delta)[1L]
+	if (!is.finite(delta)) return(NULL)
+	list(b = delta, params = delta, converged = TRUE, hit_iteration_cap = FALSE,
+		gradient_norm = 0, fixed_all = TRUE)
+}
+
 conditional_logit_prepare_combined_design = function(private_env, KKstats) {
 	m = KKstats$m
 	nRT = KKstats$nRT
 	nRC = KKstats$nRC
-	p = ncol(as.matrix(private_env$X))
+	p = ncol(as.matrix(private_env$get_X()))
 	has_reservoir = nRT > 0 && nRC > 0
 	X_comb = NULL
 	y_comb = NULL
@@ -449,10 +458,12 @@ IncidKKCondLogitOneLikLikelihoodSource = list(
 		},
 		supports_likelihood_tests = function() TRUE,
 		compute_likelihood_test_two_sided_pval = function(delta, testing_type, bartlett_B = NULL){
+			edi_warn_cluster_independence_once(self, private, "likelihood")
 			spec = private$get_likelihood_test_spec()
 			if (is.null(spec)) {
+				edi_warn_lik_test_unavailable_once(self, private, testing_type, delta, reason = "get_likelihood_test_spec() returned NULL (the model fit exposes no likelihood specification)")
 				if (!isTRUE(self$is_nonestimable())) {
-					private$cache_nonestimable_estimate("kk_clogit_combined_likelihood_test_spec_unavailable")
+					edi_record_procedure_failure(self, private, "kk_clogit_combined_likelihood_test_spec_unavailable", stage = "estimate", procedure = edi_lik_test_procedure(testing_type)) # TODO-116 (2026-10-22): spec missing with a valid Wald fit is a lik-test failure
 				}
 				return(NA_real_)
 			}
@@ -463,8 +474,9 @@ IncidKKCondLogitOneLikLikelihoodSource = list(
 				warm_cache_key = paste0("likelihood_test:", testing_type),
 				bartlett_B = bartlett_B
 			)
+			if (!is.finite(p_value)) edi_warn_lik_test_unavailable_once(self, private, testing_type, delta)
 			if (!is.finite(p_value) && !isTRUE(self$is_nonestimable("estimate"))) {
-				private$cache_nonestimable_se(paste0(testing_type, "_test_unavailable"))
+				edi_record_procedure_failure(self, private, paste0(testing_type, "_test_unavailable"), stage = "se") # TODO-116 (2026-10-22): keeps the Wald state
 			}
 			p_value
 		},
@@ -481,6 +493,10 @@ IncidKKCondLogitOneLikLikelihoodSource = list(
 				j = j_treat,
 				full_fit = private$cached_mod,
 				fit_null = function(delta, start = NULL){
+					# TODO-115: beta_T is the only parameter -> nothing is free, so
+					# the null "fit" is the fixed point b = delta (the solver rejects
+					# an empty free set).
+					if (ncol(X_fit) == 1L) return(kk_clogit_fully_fixed_null_fit(delta))
 					fit = tryCatch(
 						fast_logistic_regression_with_var_cpp(
 							X = X_fit,
@@ -562,6 +578,7 @@ IncidKKCondLogitOneLikLikelihoodSource = list(
 			list(
 				full_fit = full_res,
 				fit_null = function(d, start = NULL){
+					if (ncol(X) == 1L) return(kk_clogit_fully_fixed_null_fit(d))
 					fit = tryCatch(
 						fast_logistic_regression_with_var_cpp(
 							X = X, y = y_sim, j = j,
@@ -602,9 +619,11 @@ IncidKKCondLogitOneLikLikelihoodSource = list(
 #' \code{\link[EDI:InferenceIncidKKCondLogitIVWC]{InferenceIncidKKCondLogitIVWC}},
 #' which instead fits the matched and reservoir pieces separately and
 #' pools them by inverse-variance weighting; here the treatment coefficient
-#' is a single joint MLE, and \code{likelihood_tier = "full"} exposes
-#' likelihood-ratio, score, and gradient inference plus a parametric
-#' likelihood bootstrap in addition to Wald.
+#' is a single joint MLE. \code{likelihood_tier = "partial"}: the matched-pair
+#' piece is a conditional likelihood (the pair intercepts are conditioned
+#' away, not modeled), so the joint objective is not a full model
+#' likelihood; it still exposes likelihood-ratio, score, and gradient
+#' inference plus a parametric likelihood bootstrap in addition to Wald.
 #'
 #' \strong{Estimand.} \eqn{\beta_T}, the treatment coefficient of a
 #' logistic mean model \eqn{\mathrm{logit}(P(Y=1 \mid w,x)) = \beta_0 +
@@ -630,6 +649,16 @@ IncidKKCondLogitOneLikLikelihoodSource = list(
 #' No response censoring is supported (checked at construction via
 #' \code{assertNoCensoring()}).
 #'
+#' \strong{Small samples.} With covariate adjustment at n = 50, the gradient
+#' test rejected a true null 14.5\% of the time at a nominal 5\% level on a
+#' binary-match design (likelihood-ratio 9.3\%, score 7.4\%), since its
+#' chi-squared reference is only an asymptotic approximation. The excess is
+#' expected to shrink as n grows. With samples this small, use a larger sample
+#' or a randomization or bootstrap test. Source: the first calibration campaign
+#' (2026-11-09-8c32d060; provisional, 1000 screening replicates per cell, Monte
+#' Carlo standard error about 0.007; measured at n = 50 only),
+#' \url{https://github.com/kapelner/EDI/tree/calibration-results}.
+#'
 #' @references
 #' Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
 #' allocation with higher power and efficiency." \emph{Biometrics}, 70(2),
@@ -640,6 +669,7 @@ IncidKKCondLogitOneLikLikelihoodSource = list(
 #'   discrete models} (\code{ConditionalLogit}).
 #'   \href{https://en.wikipedia.org/wiki/Logistic_regression}{Logistic
 #'   regression} (orientation).
+#' @eval rd_small_sample_section("InferenceIncidKKCondLogitOneLik")
 #' @export
 # Migrated 2026-08-19 (fix_inference_hierarchy.md "Full-Likelihood
 # Estimators" / "KK And IVWC Estimators"): see
@@ -647,7 +677,13 @@ IncidKKCondLogitOneLikLikelihoodSource = list(
 InferenceIncidKKCondLogitOneLik = define_inference_class(
 	classname = "InferenceIncidKKCondLogitOneLik",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "IncidKKCondLogitOneLikLikelihood"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"IncidKKCondLogitOneLikLikelihood"
+	),
 	public = list(
 		# Pinned from InferenceRandCI (incidence class -- Lesson 3): the
 		# non-KK sibling InferenceIncidRiskDiff and every other incidence KK
@@ -665,7 +701,9 @@ InferenceIncidKKCondLogitOneLik = define_inference_class(
 		#' @param delta The null treatment effect. Default 0.
 		#' @param transform_responses Optional response transform applied before
 		#'   the randomization statistic is computed. Default \code{"none"}.
-		#' @param na.rm Whether to remove non-finite permutation replicates.
+		#' @param na.rm Drop non-finite draws. They are always dropped (\code{na.rm = FALSE} does not keep
+		#'   them); at least \eqn{\max(10, \lfloor r/10 \rfloor)}{max(10, floor(r/10))} finite draws are
+		#'   required, otherwise \code{NA}. See \code{InferenceRand$compute_rand_two_sided_pval()}.
 		#' @param show_progress Whether to show a progress bar.
 		#' @param permutations Optional pre-generated permutation matrix/list to
 		#'   reuse instead of drawing new permutations.
@@ -674,10 +712,13 @@ InferenceIncidKKCondLogitOneLik = define_inference_class(
 		#' @param zero_one_logit_clamp Clamp applied to responses at the 0/1
 		#'   boundary before a logit-scale transform, to avoid infinite values.
 		#'   Default \code{.Machine$double.eps}.
+		#' @param alternative \code{"two.sided"} (default), \code{"greater"} or \code{"less"};
+		#'   see \code{InferenceRand$compute_rand_two_sided_pval()}.
 		compute_rand_two_sided_pval = function(
 				r = 501, delta = 0, transform_responses = "none", na.rm = TRUE,
 				show_progress = TRUE, permutations = NULL, type = NULL,
-				args_for_type = NULL, zero_one_logit_clamp = .Machine$double.eps){
+				args_for_type = NULL, zero_one_logit_clamp = .Machine$double.eps,
+				alternative = "two.sided"){
 			private$shared_combined_likelihood(estimate_only = TRUE)
 			observed = suppressWarnings(as.numeric(private$cached_values$beta_hat_T)[1L])
 			if (isTRUE(self$is_nonestimable("estimate")) || !is.finite(observed)) {
@@ -693,14 +734,12 @@ InferenceIncidKKCondLogitOneLik = define_inference_class(
 				na.rm = na.rm, show_progress = show_progress,
 				permutations = permutations, type = type,
 				args_for_type = args_for_type,
-				zero_one_logit_clamp = zero_one_logit_clamp
+				zero_one_logit_clamp = zero_one_logit_clamp,
+				alternative = alternative # v1.0.6-TODO-328
 			)
 		}
 	),
-	# capabilities = "likelihood_ratio" is required explicitly -- same
-	# rationale as every class composing ParametricLikelihoodBootstrap
-	# directly (bypassing StandardModelCache).
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	metadata = list(likelihood_tier = "partial"),
 	overrides = list(
 		public = c(
 			"compute_rand_two_sided_pval",
@@ -821,7 +860,7 @@ IncidKKCondLogitIVWCSource = list(
 			private$compute_basic_match_data()
 			KKstats = private$cached_values$KKstats
 			if (is.null(KKstats)) return(invisible(NULL))
-			X_covars = private$X
+			X_covars = private$get_X()
 			
 			# --- Matched pairs: Conditional Logistic ---
 			if (KKstats$m > 0){
@@ -843,7 +882,10 @@ IncidKKCondLogitIVWCSource = list(
 			if (m_ok && r_ok){
 				w_star = ssq_r / (ssq_r + ssq_m)
 				private$cached_values$beta_hat_T   = w_star * beta_m + (1 - w_star) * beta_r
-				if (estimate_only) return(invisible(NULL))
+				# v1.0.6-TODO-132: no early return for estimate_only here. The component
+				# variances are already computed, and shared() returns early on a cached
+				# beta_hat_T, so returning before the SE left a later full call with
+				# no standard error (NA CIs and p-values after an estimate_only call).
 				private$cached_values$s_beta_hat_T = sqrt(ssq_m * ssq_r / (ssq_m + ssq_r))
 			} else if (m_ok){
 				private$cached_values$beta_hat_T   = beta_m
@@ -856,6 +898,57 @@ IncidKKCondLogitIVWCSource = list(
 				private$cached_values$s_beta_hat_T = NA_real_
 			}
 			private$cached_values$df = Inf
+		},
+		# v1.0.6-TODO-217: the Bayesian-bootstrap replicate. It used to fall through to
+		# the KK compound's generic fallback, a weighted risk difference (0.30 for a
+		# log-odds-ratio estimate of 2.66). Now it is the same estimator as shared():
+		# the discordant-pair conditional logistic fit (weighted by pair) and the
+		# reservoir logistic fit (weighted by subject), each with the inverse of its
+		# weighted information as variance, pooled by inverse variance.
+		compute_weighted_estimate_ivwc = function(w_info, estimate_only = FALSE){
+			row_weights = kk_ivwc_row_weights(w_info, private$n)
+			if (weights_are_effectively_constant(row_weights)) {
+				return(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L])
+			}
+			if (is.null(private$cached_values$KKstats)) private$compute_basic_match_data()
+			KKstats = private$cached_values$KKstats
+			if (is.null(KKstats)) return(NA_real_)
+			weighted_logit = function(X, y, wts, j){
+				ok = is.finite(wts) & wts > 0
+				if (sum(ok) <= ncol(X)) return(NULL)
+				fit = tryCatch(
+					suppressWarnings(stats::glm.fit(X[ok, , drop = FALSE], y[ok], weights = wts[ok], family = stats::quasibinomial())),
+					error = function(e) NULL
+				)
+				if (is.null(fit) || !isTRUE(fit$converged) || anyNA(fit$coefficients) || fit$rank < ncol(X)) return(NULL)
+				V = tryCatch(chol2inv(fit$qr$qr[seq_len(fit$rank), seq_len(fit$rank), drop = FALSE]), error = function(e) NULL)
+				if (is.null(V)) return(NULL)
+				jj = match(j, fit$qr$pivot)
+				list(beta = as.numeric(fit$coefficients[j]), ssq = as.numeric(V[jj, jj]))
+			}
+			beta_m = NA_real_; ssq_m = NA_real_
+			if (KKstats$m > 0) {
+				# KKstats rows are the pairs in increasing pair id, as w_info$pair_ids.
+				y_m_all = KKstats$yTs_matched - KKstats$yCs_matched
+				i_disc = which(abs(y_m_all) == 1)
+				if (length(i_disc) > 0L && length(w_info$pair_weights) == length(y_m_all)) {
+					X_m = cbind(treatment = 1, KKstats$X_matched_diffs[i_disc, , drop = FALSE])
+					fit_m = weighted_logit(X_m, (y_m_all[i_disc] + 1) / 2, w_info$pair_weights[i_disc], 1L)
+					if (!is.null(fit_m)) { beta_m = fit_m$beta; ssq_m = fit_m$ssq }
+				}
+			}
+			beta_r = NA_real_; ssq_r = NA_real_
+			if (KKstats$nRT > 0 && KKstats$nRC > 0) {
+				w_r = KKstats$w_reservoir
+				X_covars = private$get_X()
+				X_r = if (is.null(X_covars) || ncol(X_covars) == 0) cbind(1, w_r) else cbind(1, w_r, KKstats$X_reservoir)
+				fit_r = weighted_logit(as.matrix(X_r), KKstats$y_reservoir, w_info$reservoir_weights, 2L)
+				if (!is.null(fit_r)) { beta_r = fit_r$beta; ssq_r = fit_r$ssq }
+			}
+			pooled = kk_ivwc_pool_halves(beta_m, ssq_m, beta_r, ssq_r)
+			private$cached_values$beta_hat_T = pooled$beta
+			private$cached_values$s_beta_hat_T = if (estimate_only) NA_real_ else sqrt(pooled$ssq)
+			pooled$beta
 		},
 		clogit_for_matched_pairs = function(KKstats, X_covars){
 			fit = conditional_logit_fit_matched_pairs(KKstats)
@@ -898,7 +991,8 @@ IncidKKCondLogitIVWCSource = list(
 #' w^\star = \frac{\hat\sigma^2_r}{\hat\sigma^2_r + \hat\sigma^2_m},}
 #' with combined variance \eqn{\hat\sigma^2_m \hat\sigma^2_r / (\hat\sigma^2_m
 #' + \hat\sigma^2_r)}. This is the classical fixed-effects inverse-variance
-#' meta-analysis pooling formula (see Cochrane Handbook / DerSimonian-Laird),
+#' meta-analysis pooling formula (see the Cochrane Handbook's fixed-effect
+#' inverse-variance method; not the DerSimonian-Laird random-effects method),
 #' applied here to combine the two conditionally-independent likelihood
 #' contributions of a KK design rather than to pool separate studies. When
 #' only one of the two components is estimable the combined estimate falls
@@ -918,11 +1012,28 @@ IncidKKCondLogitIVWCSource = list(
 #' Fleiss, J.L., Levin, B., Paik, M.C. (2003). \emph{Statistical Methods for
 #' Rates and Proportions}, 3rd ed. Wiley. (conditional logistic regression for
 #' matched pairs)
+#' @examples
+#' \donttest{
+#' seq_des = DesignSeqOneByOneKK14$new(n = 30, response_type = 'incidence')
+#' for (i in 1:30) {
+#'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1), x2 = rnorm(1)))
+#' }
+#' seq_des$add_all_subject_responses(rbinom(30, 1, 0.5))
+#' inf = InferenceIncidKKCondLogitIVWC$new(seq_des)
+#' inf$compute_estimate()
+#' }
 #' @export
 InferenceIncidKKCondLogitIVWC = define_inference_class(
 	classname = "InferenceIncidKKCondLogitIVWC",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "IncidKKCondLogitIVWC"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"IncidKKCondLogitIVWC"
+	),
 	public = list(
 		# Pinned from InferenceRandCI (NOT InferenceRand): incidence classes
 		# keep RandCI's Zhang-dispatch-aware version -- Lesson 3, same as the

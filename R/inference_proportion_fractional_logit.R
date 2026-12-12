@@ -28,6 +28,15 @@
 #' assumption is made about the conditional variance or shape of \eqn{Y_i}'s
 #' distribution.
 #'
+#' \strong{Known limitation: many covariates relative to \eqn{n}.} With a
+#' large adjustment set the model-based standard error is anti-conservative.
+#' In EDI's comprehensive simulations on a 33-covariate dataset with
+#' \eqn{n = 148} (\code{model_formula = ~ .}), the Wald and other
+#' model-based intervals covered about 0.79-0.85 at nominal 0.95, while the
+#' resampling-based intervals over-covered. No small-sample SE
+#' correction is applied; with many covariates relative to \eqn{n}, prefer a
+#' smaller adjustment set or a resampling interval.
+#'
 #' @references Papke, L. E., and Wooldridge, J. M. (1996). "Econometric
 #'   Methods for Fractional Response Variables with an Application to 401(K)
 #'   Plan Participation Rates." \emph{Journal of Applied Econometrics}, 11(6),
@@ -51,6 +60,8 @@
 #' inf = InferencePropFractionalLogit$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferencePropFractionalLogit")
 #' @export
 InferencePropFractionalLogit = define_inference_class(
 	classname = "InferencePropFractionalLogit",
@@ -68,10 +79,15 @@ InferencePropFractionalLogit = define_inference_class(
 	# together these transitively resolve to the full 10-component manifest
 	# target without listing every name directly (same shape as every other
 	# migrated class composing BayesianBootstrap + Wald).
-	components = c("BayesianBootstrap", "Wald", "StandardModelCache"),
-	# No explicit `capabilities` needed: this class does not compose
-	# ParametricLikelihoodBootstrap (the only consumer requiring
-	# "likelihood_ratio" pre-declared), and its own
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"StandardModelCache"
+	),
+	# This class does not compose ParametricLikelihoodBootstrap, and its own
 	# supports_likelihood_tests() override (below) is FALSE, matching
 	# pre-migration behavior exactly (verified: get_supported_testing_types()
 	# stays c("wald") for both legacy and migrated).

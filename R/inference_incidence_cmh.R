@@ -46,26 +46,38 @@
 #' seq_des$add_all_subject_responses(rbinom(20, 1, 0.5))
 #' inf = InferenceIncidCMH$new(seq_des)
 #' inf$compute_estimate()
+#' @eval rd_small_sample_section("InferenceIncidCMH")
 #' @export
 InferenceIncidCMH = define_inference_class(
 	classname = "InferenceIncidCMH",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "SimpleMeanDifference"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"SimpleMeanDifference"
+	),
 	public = list(
-		#' @description Uses the randomization-CI layer's two-sided p-value contract
-		#'   (\code{InferenceRandCI}'s version, not \code{InferenceRand}'s): for
-		#'   incidence responses this dispatches to the Zhang exact randomization
-		#'   test where applicable rather than refusing outright, matching this
-		#'   class's pre-migration old-ladder behavior (it inherited from
-		#'   \code{InferenceAllSimpleAverageDiff}, whose own pin was already
-		#'   corrected to \code{InferenceRandCI} -- see that file's identical
-		#'   rationale). This class independently composes the same components
-		#'   rather than truly inheriting \code{InferenceAllSimpleAverageDiff}, so it
-		#'   had its own stale copy of the old \code{InferenceRand} pin, which
-		#'   silently regressed Zhang dispatch for the non-blocking balanced-design
-		#'   path -- found via
-		#'   \code{test-incid-cmh-extended-robins-migration-golden.R}'s
-		#'   \code{randomization_pval} case going from `"ok"` to `"unsupported"`.
+		#' @description Two-sided randomization p-value for the treatment effect,
+		#'   using the shared contract of
+		#'   \code{\link[EDI:InferenceRandCI]{InferenceRandCI}}. By default the
+		#'   p-value comes from the randomization draws; the Zhang exact
+		#'   randomization test is used only when \code{type = "Zhang"} is passed
+		#'   explicitly (where applicable). See that page for the arguments and the
+		#'   returned scalar p-value.
+		# Implementation note: this pins InferenceRandCI's version, not
+		# InferenceRand's. That matches the pre-migration old-ladder behavior of
+		# not refusing incidence responses (inherited from
+		# InferenceAllSimpleAverageDiff, whose own pin was already corrected to
+		# InferenceRandCI -- see that file's identical rationale). This class
+		# composes the same components rather than inheriting
+		# InferenceAllSimpleAverageDiff, so it had its own stale copy of the old
+		# InferenceRand pin, which silently regressed Zhang dispatch for the
+		# non-blocking balanced-design path -- found via
+		# test-incid-cmh-extended-robins-migration-golden.R's randomization_pval
+		# case going from "ok" to "unsupported".
 		compute_rand_two_sided_pval = InferenceRandCI$public_methods$compute_rand_two_sided_pval,
 		#' @description Wald confidence interval for the balanced-design/CMH risk-difference
 		#'   estimate \eqn{\hat\tau}, using the randomization-based (blocking-design: exact CMH
@@ -91,21 +103,23 @@ InferenceIncidCMH = define_inference_class(
 			private$get_standard_error()
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
 		},
-		#' @description Initialize Cochran-Mantel-Haenszel incidence inference,
-		#'   validate the stratified binary-response design, and prepare the
-		#'   stratum-adjusted test used by
-		#'   \code{\link[EDI:InferenceIncidCMH]{InferenceIncidCMH}}.
+		#' @description Initialize Cochran-Mantel-Haenszel incidence inference and
+		#'   validate the blocked or balanced binary-response design. The class
+		#'   reports the simple mean-difference estimate with the randomization-based
+		#'   (CMH-variance) standard error and Wald-type inference described in the
+		#'   class details; no separate stratum-adjusted CMH test is run.
 		#' @param des_obj A completed design object.
-		#' @param model_formula Optional formula for covariate adjustment.
+		#' @param model_formula Optional formula, accepted for interface consistency
+		#'   with the covariate-adjusted classes. It is ignored: this class is
+		#'   unadjusted and its estimate, confidence interval and p-value use only the
+		#'   treatment assignments and responses.
 		#' @param se_est_num_vectors For non-block designs, the number of randomization vectors
-		#'   drawn from the design to estimate the standard error. Default \code{1000L}.
+		#'   drawn from the design to estimate the standard error. Default \code{5000L}.
 		#' @param verbose Logical. Whether to print progress messages.
 		#' @return A new \code{InferenceIncidCMH} object.
 		initialize = function(des_obj, model_formula = NULL, se_est_num_vectors = 5000L, verbose = FALSE){
 			stop_if_design_incompatible(private$design_compatibility_reason, des_obj, list(
-				cmh_requires_even_allocation_for_blocking_design = "InferenceIncidCMH requires even treatment allocation for blocking designs.",
-				cmh_requires_equal_block_sizes = "InferenceIncidCMH requires equal block sizes for blocking designs.",
-				cmh_requires_even_allocation = "InferenceIncidCMH requires even treatment allocation (prob_T = 0.5) for non-blocking designs."
+				cmh_requires_equal_block_sizes = "InferenceIncidCMH requires equal block sizes for blocking designs."
 			))
 			if (should_run_asserts()) {
 				assertResponseType(des_obj$get_response_type(), "incidence")
@@ -119,26 +133,23 @@ InferenceIncidCMH = define_inference_class(
 		}
 	),
 	private = list(
-		# Discovery-time counterpart of initialize()'s design-structure stop()s
-		# above (even allocation; equal block sizes when blocking) -- these are
-		# design-*structure* requirements infer_inference_response_types()/
-		# requires_blocking_design have no vocabulary for (a design can be
-		# blocking with unequal prob_T, or blocking with unequal block sizes,
-		# and still pass both of those). Self/private-free so it's safe to call
+		# Even allocation is declared through the registry (TODO-183): the
+		# Inference root refuses prob_T != 0.5 at construction and discovery
+		# filters on it, so it is not repeated here.
+		requires_even_allocation = function() TRUE,
+		# Discovery-time counterpart of initialize()'s design-structure stop()
+		# above (equal block sizes when blocking) -- a design-*structure*
+		# requirement infer_inference_response_types()/requires_blocking_design/
+		# requires_even_allocation have no vocabulary for. Self/private-free so it's safe to call
 		# unbound against a candidate des_obj before construction. See
 		# infer_inference_design_compatibility_reason_fn() in
 		# inference_class_registry.R.
 		design_compatibility_reason = function(des_obj){
 			if (isTRUE(des_obj$is_blocking_design())) {
-				if (!isTRUE(des_obj$get_prob_T() == 0.5)) {
-					return("cmh_requires_even_allocation_for_blocking_design")
-				}
 				block_sizes = as.integer(table(des_obj$get_block_ids()))
 				if (length(block_sizes) > 1L && any(block_sizes != block_sizes[1L])) {
 					return("cmh_requires_equal_block_sizes")
 				}
-			} else if (!isTRUE(des_obj$get_prob_T() == 0.5)) {
-				return("cmh_requires_even_allocation")
 			}
 			NA_character_
 		},

@@ -25,7 +25,7 @@
 #' every \code{bs}); a block size that would require a fractional number of treated
 #' subjects is rejected.
 #'
-#' \strong{Per-stratum queues.} \code{private$strata_states} is a hashed environment
+#' \strong{Per-stratum queues.} \code{private$strata_states} is a named list
 #' mapping each stratum key (or the literal key \code{"overall"} when
 #' \code{strata_cols} is \code{NULL}) to the vector of not-yet-used assignments
 #' remaining in that stratum's current block; \code{assign_wt()} pops the next
@@ -35,6 +35,26 @@
 #' \strong{Bootstrap.} \code{draw_bootstrap_indices()} resamples within strata (via
 #' \code{stratified_bootstrap_indices_cpp()}) when \code{strata_cols} is supplied, or
 #' performs a plain i.i.d. nonparametric bootstrap over subjects otherwise.
+#'
+#' \strong{Jackknife.} \code{assign_wt()} records the permuted block each subject was
+#' assigned from (and each block's stratum and drawn size), and the jackknife's automatic
+#' deletion unit is that block (\code{unit = "permuted_block"}), the randomization unit of
+#' this design. A stratum's trailing block that was not filled is merged into that
+#' stratum's previous block, as on
+#' \code{\link[EDI:DesignSeqOneByOneSPBR]{DesignSeqOneByOneSPBR}}; the variance pools the
+#' replicates' spread within strata (the stratified jackknife of Wolter 2007, Sec. 4.5;
+#' formulas in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}). Without
+#' \code{strata_cols} all blocks form one stratum. The jackknife-Wald test and interval use
+#' the t distribution with \eqn{\sum_h (n_h - 1)} degrees of freedom, \eqn{n_h} the number
+#' of blocks in stratum \eqn{h}. Before EDI 1.0.6 a replicate deleted a
+#' whole stratum (2-4 replicates on typical data, so the jackknife was \code{NA}), and a
+#' design object saved before 1.0.6, which has no block record, still does
+#' (v1.0.6-TODO-231).
+#' When any stratum holds fewer than 10 permuted-block units, the automatic unit is one subject
+#' within its stratum instead (\code{unit = "observation_within_block"}, the same stratified
+#' jackknife with subjects as units): with few blocks in a stratum the permuted-block
+#' jackknife-Wald test was too liberal (v1.0.6-TODO-270). An explicit
+#' \code{unit = "permuted_block"} still deletes permuted blocks.
 #'
 #' @references Efron, B. (1971). "Forcing a sequential experiment to be balanced."
 #'   \emph{Biometrika}, 58(3), 403-417, \doi{10.1093/biomet/58.3.403}, for sequential
@@ -102,7 +122,12 @@ DesignSeqOneByOneRandomBlockSize = define_design_class(
 			private$block_sizes = as.integer(block_sizes)
 			private$uses_covariates = !is.null(strata_cols)
 			private$sequential_bootstrap_whole_group = FALSE
-			private$strata_states = new.env(parent = emptyenv())
+			# v1.0.6-TODO-350: a plain list, not an environment. R6's clone(deep = TRUE) and the
+			# v1.0.6-TODO-316 rollback snapshot copy fields by reference, so an environment was
+			# shared with every copy and a copy's assignments advanced the original's queues.
+			# A list is copied on modify. Keys get a "s:" prefix because a list element named ""
+			# cannot be looked up.
+			private$strata_states = list()
 			
 			# Validation for block sizes and prob_T
 			for (bs in private$block_sizes) {
@@ -124,19 +149,31 @@ DesignSeqOneByOneRandomBlockSize = define_design_class(
 				x_new = private$Xraw[private$t, ]
 				key = private$get_strata_key(x_row = x_new)
 			}
+			key = paste0("s:", key)
 			if (is.null(private$strata_states[[key]]) || length(private$strata_states[[key]]) == 0) {
 				# Randomly choose next block size
-				current_block_size = sample(private$block_sizes, 1)
+				current_block_size = private$block_sizes[sample.int(length(private$block_sizes), 1L)]
 				# Refill block
 				n_T = round(current_block_size * private$prob_T)
 				n_C = current_block_size - n_T
 				new_block = sample(c(rep(1, n_T), rep(0, n_C)))
 				private$strata_states[[key]] = new_block
+				# v1.0.6-TODO-231: number the new block and remember its stratum and size, so the
+				# jackknife can delete one permuted block at a time (block sizes are random, so the
+				# blocks cannot be rebuilt afterwards from the enrolment order the way SPBR's are).
+				private$permuted_block_keys = c(private$permuted_block_keys, key)
+				private$permuted_block_sizes = c(private$permuted_block_sizes, as.integer(current_block_size))
+				private$current_permuted_block_by_key[[key]] = length(private$permuted_block_keys)
 			}
 			# Pop one
 			block = private$strata_states[[key]]
 			w_t = block[1]
 			private$strata_states[[key]] = block[-1]
+			t = private$t
+			if (length(t) == 1L && !is.na(t) && t >= 1L) {
+				if (length(private$permuted_block_ids) < t) length(private$permuted_block_ids) = t
+				private$permuted_block_ids[t] = as.integer(private$current_permuted_block_by_key[[key]] %||% NA_integer_)
+			}
 			w_t
 		}
 	),
@@ -144,6 +181,29 @@ DesignSeqOneByOneRandomBlockSize = define_design_class(
 		strata_cols = NULL,
 		block_sizes = NULL,
 		strata_states = NULL, # hash map of stratum -> vector of remaining assignments
+		# v1.0.6-TODO-231: the permuted blocks as assign_wt() drew them. permuted_block_ids[t] is the
+		# block of subject t; permuted_block_keys[b] / permuted_block_sizes[b] are block b's stratum key
+		# and drawn size; current_permuted_block_by_key[[key]] is the stratum's block being filled.
+		# A plain list/vectors (not an environment) so duplicate()'s shallow clone copies them.
+		permuted_block_ids = integer(0),
+		permuted_block_keys = character(0),
+		permuted_block_sizes = integer(0),
+		current_permuted_block_by_key = list(),
+		draw_ws_raw = function(r = 100){
+			strata_keys = if (private$uses_covariates) {
+				vapply(seq_len(private$t), function(i) {
+					private$get_strata_key(private$Xraw[i, ])
+				}, character(1))
+			} else {
+				rep("overall", private$t)
+			}
+			w_mat = replicate(r, random_block_size_redraw_w_cpp(
+				as.character(unname(strata_keys)),
+				as.integer(private$block_sizes),
+				as.numeric(private$prob_T)
+			))
+			matrix(as.numeric(w_mat), nrow = private$t, ncol = r)
+		},
 		sequential_bootstrap_whole_group = FALSE
 	)
 )

@@ -19,22 +19,68 @@ a pair, \eqn{W_{ij}} is the treatment indicator, and \eqn{b_i \sim
 within-pair correlation induced by matching. \eqn{\beta_T} is a log-rate
 (log relative risk) treatment effect: \eqn{\exp(\hat\beta_T)} is the
 estimated rate ratio. The random effect is integrated out of the marginal
-likelihood by adaptive Gauss-Hermite quadrature rather than a Laplace
-approximation.
+likelihood by (non-adaptive) Gauss-Hermite quadrature with 60 fixed nodes
+rather than a Laplace approximation.
 
 \strong{Likelihood tier.} \code{likelihood_tier = "full"}: both Wald
-(model-based standard error) and likelihood-ratio testing types are
-available. Because the GLMM likelihood alone does not encode the KK design's
-matched-pair randomization structure, the likelihood-ratio CI/p-value are
-conservatively widened/calibrated against the design-aware Wald result (see
-\code{compute_lik_ratio_confidence_interval()}/
-\code{compute_lik_ratio_two_sided_pval()}) so the model-based test is never
-anti-conservative relative to the design.
+(see \strong{Wald standard error} below) and likelihood-ratio testing types are
+available. The likelihood-ratio, score and gradient CIs/p-values are the
+GLMM's own model-based tests, as in the other KK GLMM classes; they are not
+widened against the Wald result (before 1.0.5 each reported the larger
+p-value / wider interval of the model test and the Wald test).
+
+\strong{Wald standard error.} The model standard error is from the inverse
+of the observed information (the negative Hessian of the quadrature
+marginal log-likelihood in \eqn{(\beta, \log\sigma_b)} at the MLE; with
+\code{use_rcpp = FALSE}, \pkg{glmmTMB}'s). Outside resampling it is then
+replaced by the delete-one jackknife standard error (automatic unit) when
+that is larger, so the Wald standard error is the larger of the two (on
+three simulated n = 60 KK14 fits 9\% to 26\% above the model value). The same
+standard error is used by every Wald interval and p-value
+(\code{compute_asymp_*()} and \code{compute_wald_*()}) and by
+\code{InferenceSuite}'s \code{se} column.
 
 \strong{Assumptions.} Count response modeled as conditionally Poisson given
 the random intercept (equidispersion conditional on \eqn{b_i}); pair-level
 random effects independent across pairs; a KK matching-on-the-fly design.
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab pairs + reservoir \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{jackknife} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{score} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{lik_ratio} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{gradient} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{lik_ratio_bartlett_approx} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{lik_ratio_bartlett_exact} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{param_boot} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{param_boot_direct} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{bootstrap} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{bayes_boot} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994] \cr
+\code{rand_bootstrap} \tab asymptotic \tab unknown \tab pairs + reservoir \tab variance component \tab unknown \tab [SelfLiang1987], [StramLee1994]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with order \emph{unknown}: no rate is known for this class and procedure, so none is
+claimed; the cited works describe the non-standard limit, not a rate. Expect a small-sample
+excess of unquantified size.
+
+Regularity \emph{variance component}: a random-effect variance near zero is a non-standard limit that affects the standard tests.
+
+The procedure list is by declared capability; an object can still report a procedure
+(for example a Bartlett correction) as unavailable through \code{get_supported_testing_types()}.
+}
+
 \examples{
 \donttest{
 seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'count')
@@ -50,6 +96,16 @@ inf$compute_estimate()
 Kapelner, A. and Krieger, A. M. (2014). Matching on-the-fly: Sequential
 allocation with higher power and efficiency. \emph{Biometrics}, 70(2),
 378-388. \doi{10.1111/biom.12148}. (KK14 in \code{REFERENCES.md}.)
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[SelfLiang1987] Self, S. G., and Liang, K.-Y. (1987). "Asymptotic Properties of Maximum Likelihood Estimators and Likelihood Ratio Tests under Nonstandard Conditions." \emph{Journal of the American Statistical Association}, 82(398), 605-610.
+
+[StramLee1994] Stram, D. O., and Lee, J. W. (1994). "Variance Components Testing in the Longitudinal Mixed Effects Model." \emph{Biometrics}, 50(4), 1171-1177.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 Analogous Python API for Poisson/count GLMs:
@@ -78,20 +134,26 @@ Analogous Python API for Poisson/count GLMs:
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -203,7 +265,8 @@ method never computes a weighted standard error regardless of this argument).}
 \subsection{\code{InferenceCountKKGLMM$compute_wald_confidence_interval()}}{
   Wald confidence interval for the treatment log-rate coefficient:
   \eqn{\hat\beta_T \pm t_{1-\alpha/2,\,df}\cdot \hat{se}(\hat\beta_T)}, using the
-  model-based GLMM standard error. See
+  Wald standard error described in the class details (the larger of the
+  model-based and delete-one jackknife standard errors). See
   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared contract.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
@@ -228,7 +291,9 @@ method never computes a weighted standard error regardless of this argument).}
 \if{latex}{\out{\hypertarget{method-InferenceCountKKGLMM-compute_wald_two_sided_pval}{}}}
 \subsection{\code{InferenceCountKKGLMM$compute_wald_two_sided_pval()}}{
   Two-sided Wald p-value for \eqn{H_0: \beta_T = \code{delta}} vs.
-  \eqn{H_1: \beta_T \neq \code{delta}}, using the model-based GLMM standard error.
+  \eqn{H_1: \beta_T \neq \code{delta}}, using the Wald standard error described in
+  the class details (the larger of the model-based and delete-one jackknife
+  standard errors).
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceCountKKGLMM$compute_wald_two_sided_pval(delta = 0)}
@@ -253,12 +318,7 @@ any treatment effect at all.}
 \subsection{\code{InferenceCountKKGLMM$compute_lik_ratio_confidence_interval()}}{
   Likelihood-ratio confidence interval for the treatment log-rate
   coefficient, inverting the GLMM's profile likelihood-ratio test against
-  \eqn{\chi^2_1}. Because the GLMM likelihood does not itself account for the KK
-  matched-pair design's randomization structure, this interval is conservatively
-  widened to be at least as wide as the design-aware Wald interval
-  (\code{compute_wald_confidence_interval()}) via \code{.conservative_kk_onelik_ci()} --
-  guarding against the model-based interval being anti-conservative relative to the
-  design.
+  \eqn{\chi^2_1}.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceCountKKGLMM$compute_lik_ratio_confidence_interval(alpha = 0.05)}
@@ -282,11 +342,7 @@ any treatment effect at all.}
 \if{latex}{\out{\hypertarget{method-InferenceCountKKGLMM-compute_lik_ratio_two_sided_pval}{}}}
 \subsection{\code{InferenceCountKKGLMM$compute_lik_ratio_two_sided_pval()}}{
   Two-sided likelihood-ratio p-value for \eqn{H_0: \beta_T = \code{delta}},
-  from the GLMM's profile likelihood-ratio test referred to \eqn{\chi^2_1}. As with
-  \code{compute_lik_ratio_confidence_interval()}, this is conservatively calibrated
-  (via \code{.conservative_kk_onelik_pval()}) against the design-aware Wald p-value so
-  the model-based test cannot be anti-conservative relative to the KK matched-pair
-  design.
+  from the GLMM's profile likelihood-ratio test referred to \eqn{\chi^2_1}.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceCountKKGLMM$compute_lik_ratio_two_sided_pval(delta = 0)}
@@ -309,10 +365,10 @@ any treatment effect at all.}
 \if{html}{\out{<a id="method-InferenceCountKKGLMM-compute_asymp_confidence_interval"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceCountKKGLMM-compute_asymp_confidence_interval}{}}}
 \subsection{\code{InferenceCountKKGLMM$compute_asymp_confidence_interval()}}{
-  Asymptotic confidence interval, dispatching to
-  \code{compute_wald_confidence_interval()} or \code{compute_lik_ratio_confidence_interval()}
-  depending on \code{self$get_testing_type()} (defaults to Wald if the testing type is
-  neither). See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
+  Asymptotic confidence interval, dispatching on
+  \code{self$get_testing_type()} to \code{compute_wald_confidence_interval()},
+  \code{compute_lik_ratio_confidence_interval()}, or the score or gradient test
+  inversion; any other testing type is an error. See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
   testing-type dispatch contract.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
@@ -336,10 +392,10 @@ any treatment effect at all.}
 \if{html}{\out{<a id="method-InferenceCountKKGLMM-compute_asymp_two_sided_pval"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceCountKKGLMM-compute_asymp_two_sided_pval}{}}}
 \subsection{\code{InferenceCountKKGLMM$compute_asymp_two_sided_pval()}}{
-  Asymptotic two-sided p-value, dispatching to
-  \code{compute_wald_two_sided_pval()} or \code{compute_lik_ratio_two_sided_pval()}
-  depending on \code{self$get_testing_type()} (defaults to Wald if the testing type is
-  neither). See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
+  Asymptotic two-sided p-value, dispatching on
+  \code{self$get_testing_type()} to \code{compute_wald_two_sided_pval()},
+  \code{compute_lik_ratio_two_sided_pval()}, or the score or gradient test; any
+  other testing type is an error. See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
   testing-type dispatch contract.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}

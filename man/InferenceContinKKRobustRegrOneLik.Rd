@@ -59,11 +59,53 @@ types, unlike the OLS one-likelihood sibling.
 independent reservoir subjects; no censoring; a KK matching-on-the-fly
 design. Robust regression trades some efficiency under exactly-Gaussian
 errors for resistance to outliers and heavy tails.
+
+\strong{Small samples.} With covariate adjustment at n = 50, the Wald test
+can reject a true null up to about 9\% of the time at a nominal 5\% level
+(intervals can cover as little as about 91\%), since its normal reference
+is only an asymptotic approximation. The excess shrinks as n grows and is
+close to nominal by n = 200. With samples this small, use a larger sample
+or a randomization or bootstrap test.
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab pairs + reservoir \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab unknown \tab pairs + reservoir \tab other \tab unknown \tab [Huber1981] \cr
+\code{jackknife} \tab asymptotic \tab unknown \tab pairs + reservoir \tab other \tab unknown \tab [Huber1981] \cr
+\code{bootstrap} \tab asymptotic \tab unknown \tab pairs + reservoir \tab other \tab unknown \tab [Huber1981] \cr
+\code{bayes_boot} \tab asymptotic \tab unknown \tab pairs + reservoir \tab other \tab unknown \tab [Huber1981] \cr
+\code{rand_bootstrap} \tab asymptotic \tab unknown \tab pairs + reservoir \tab other \tab unknown \tab [Huber1981]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with order \emph{unknown}: no rate is known for this class and procedure, so none is
+claimed; the cited works describe the non-standard limit, not a rate. Expect a small-sample
+excess of unquantified size.
+
+Regularity \emph{other}: a non-standard limit or an estimated scale, so the regular-model rate is not established.
+}
+
 \references{
 Kapelner, A. and Krieger, A. M. (2014). Matching on-the-fly: Sequential
 allocation with higher power and efficiency. \emph{Biometrics}, 70(2),
 378-388. \doi{10.1111/biom.12148}. (KK14 in \code{REFERENCES.md}.)
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Huber1981] Huber, P. J. (1981). \emph{Robust Statistics}. Wiley.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 \code{\link[EDI:InferenceContinKKRobustRegrIVWC]{InferenceContinKKRobustRegrIVWC}}
@@ -86,6 +128,7 @@ allocation with higher power and efficiency. \emph{Biometrics}, 70(2),
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -95,15 +138,20 @@ allocation with higher power and efficiency. \emph{Biometrics}, 70(2),
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -174,7 +222,8 @@ values. Runs serially. Default \code{FALSE}.}
   na.rm = TRUE,
   show_progress = TRUE,
   permutations = NULL,
-  zero_one_logit_clamp = .Machine$double.eps
+  zero_one_logit_clamp = .Machine$double.eps,
+  alternative = "two.sided"
 )}
     \if{html}{\out{</div>}}
   }
@@ -194,6 +243,18 @@ values. Runs serially. Default \code{FALSE}.}
       \item{\code{permutations}}{Pre-computed permutations.}
       \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
       \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
+      \item{\code{alternative}}{\code{"two.sided"} (default), \code{"greater"} or \code{"less"}; use
+\code{"greater"} for a non-negative, one-tailed-by-construction statistic.
+The observed allocation counts as one of the \eqn{B} finite draws: two-sided is
+\eqn{\min(1, 2(1 + \min(b_{\ge}, b_{\le}))/(1 + B))}{min(1, 2 (1 + min(b_ge, b_le)) / (1 + B))}
+(doubled smaller tail, smallest value \eqn{2/(B + 1)}); \code{"greater"} is
+\eqn{(1 + b_{\ge})/(1 + B)}{(1 + b_ge) / (1 + B)} (smallest \eqn{1/(B + 1)}), where
+\eqn{b_{\ge}}{b_ge} and \eqn{b_{\le}}{b_le} count the draws at least as large / as
+small as the observed statistic. This exact Monte Carlo p-value (Phipson and Smyth
+2010) has size at most \eqn{\alpha} and is never 0; the realized allocation is never
+counted twice (a seeded design's replay of it is skipped, a full enumeration's copy
+removed); see
+\code{InferenceRand$compute_rand_two_sided_pval()}.}
     }
     \if{html}{\out{</div>}}
   }

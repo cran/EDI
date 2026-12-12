@@ -342,14 +342,15 @@ Design Classes</h1>
 
 
 
-<p>EDI is implemented with R6 classes. Advanced users can define their
-own R6 classes outside the package and reuse EDI’s design storage,
-response handling, randomization, bootstrap, and summary methods. This
-page is the supported extension contract: which base classes to build
-on, the one method each asks you to implement, and the rules that keep
-your class working with the rest of the package. It is written for
-authors working <em>outside</em> EDI; contributing a class to EDI itself
-is a different, heavier process (see the last section).</p>
+<p>EDI (Experimental Design and Inference) is implemented with R6
+classes. Advanced users can define their own R6 classes outside the
+package and reuse EDI’s design storage, response handling,
+randomization, bootstrap, and summary methods. This page is the
+supported extension contract: which base classes to build on, the one
+method each asks you to implement, and the rules that keep your class
+working with the rest of the package. It is written for authors working
+<em>outside</em> EDI; contributing a class to EDI itself is a different,
+heavier process (see the last section).</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">library</span>(EDI)</span>
 <span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="fu">library</span>(R6)</span></code></pre></div>
 <div id="how-edi-classes-are-built" class="section level2">
@@ -478,9 +479,9 @@ and the public methods return <code>NA</code>.</li>
 <span id="cb3-42"><a href="#cb3-42" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_bootstrap_two_sided_pval</span>(<span class="at">B =</span> <span class="dv">101</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
 <span id="cb3-43"><a href="#cb3-43" tabindex="-1"></a><span class="co">#&gt; [1] 0.7920792</span></span>
 <span id="cb3-44"><a href="#cb3-44" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">capabilities</span>()</span>
-<span id="cb3-45"><a href="#cb3-45" tabindex="-1"></a><span class="co">#&gt; [1] &quot;jackknife&quot;               &quot;wald&quot;                   </span></span>
-<span id="cb3-46"><a href="#cb3-46" tabindex="-1"></a><span class="co">#&gt; [3] &quot;randomization_test&quot;      &quot;randomization_ci&quot;       </span></span>
-<span id="cb3-47"><a href="#cb3-47" tabindex="-1"></a><span class="co">#&gt; [5] &quot;nonparametric_bootstrap&quot;</span></span>
+<span id="cb3-45"><a href="#cb3-45" tabindex="-1"></a><span class="co">#&gt; [1] &quot;nonparametric_bootstrap&quot; &quot;jackknife&quot;              </span></span>
+<span id="cb3-46"><a href="#cb3-46" tabindex="-1"></a><span class="co">#&gt; [3] &quot;wald&quot;                    &quot;randomization_test&quot;     </span></span>
+<span id="cb3-47"><a href="#cb3-47" tabindex="-1"></a><span class="co">#&gt; [5] &quot;randomization_ci&quot;</span></span>
 <span id="cb3-48"><a href="#cb3-48" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">supports</span>(<span class="st">&quot;wald&quot;</span>)</span>
 <span id="cb3-49"><a href="#cb3-49" tabindex="-1"></a><span class="co">#&gt; wald </span></span>
 <span id="cb3-50"><a href="#cb3-50" tabindex="-1"></a><span class="co">#&gt; TRUE</span></span></code></pre></div>
@@ -518,7 +519,7 @@ bootstrap p-value and confidence-interval methods.</li>
 <span id="cb4-13"><a href="#cb4-13" tabindex="-1"></a>inf_rand<span class="sc">$</span><span class="fu">compute_estimate</span>()</span>
 <span id="cb4-14"><a href="#cb4-14" tabindex="-1"></a><span class="co">#&gt; [1] 0.1369039</span></span>
 <span id="cb4-15"><a href="#cb4-15" tabindex="-1"></a>inf_rand<span class="sc">$</span><span class="fu">compute_rand_two_sided_pval</span>(<span class="at">r =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb4-16"><a href="#cb4-16" tabindex="-1"></a><span class="co">#&gt; [1] 0.74</span></span>
+<span id="cb4-16"><a href="#cb4-16" tabindex="-1"></a><span class="co">#&gt; [1] 0.7462687</span></span>
 <span id="cb4-17"><a href="#cb4-17" tabindex="-1"></a>inf_rand<span class="sc">$</span><span class="fu">capabilities</span>()</span>
 <span id="cb4-18"><a href="#cb4-18" tabindex="-1"></a><span class="co">#&gt; [1] &quot;randomization_test&quot; &quot;randomization_ci&quot;</span></span>
 <span id="cb4-19"><a href="#cb4-19" tabindex="-1"></a></span>
@@ -671,9 +672,9 @@ the class must go through <code>define_inference_class()</code> /
 <code>define_design_class()</code> with exact component, capability, and
 registry metadata, meet the package documentation standard, and be
 registered with the test harnesses, C++ kernels, Python bindings, and
-benchmarks. That process lives in the repository, in
-<code>R/package_metadata/contracts/new_model_creation.md</code>, which
-builds on the architecture summarized in this vignette rather than
+benchmarks. That process lives in the repository (not in the installed
+package), in <a href="https://github.com/kapelner/EDI/blob/main/R/package_metadata/contracts/new_model_creation.md"><code>R/package_metadata/contracts/new_model_creation.md</code></a>,
+which builds on the architecture summarized in this vignette rather than
 repeating it.</p>
 </div>
 

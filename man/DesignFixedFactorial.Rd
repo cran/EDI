@@ -15,8 +15,8 @@ across cells within each replicate draw.
 two arms), e.g. a single two-level factor — the product of levels across all
 \code{factors} entries must equal exactly 2; the constructor errors otherwise. In this
 two-arm regime, the design reduces to a balanced complete randomization between cell 1
-(\eqn{w = 0}) and cell 2 (\eqn{w = 1}), and \code{w} follows the same \{0,1\}
-internal / \{-1,+1\} public convention as every other \code{Design} subclass, so
+(\eqn{w = 0}) and cell 2 (\eqn{w = 1}), and \code{w} is coded \{0,1\} (1 = treated)
+both internally and in the public accessors, as in every other \code{Design} subclass, so
 \code{DesignFixedFactorial} inherits \code{assign_w_to_all_subjects()},
 \code{draw_ws_according_to_design()}, and \code{get_w()} unmodified from
 \code{\link[EDI:DesignFixed]{DesignFixed}}/\code{\link[EDI:Design]{Design}} and works
@@ -25,7 +25,7 @@ unmodified with every \code{\link[EDI:Inference]{Inference}} class; only
 \code{get_w_factorial()} (an additional factor-level accessor, see below) are
 specific to this class. Support for more than two combinations (true multi-factor,
 multi-arm designs) is tracked separately — see
-\code{package_metadata/new_feature_plans/multi_arm_designs.md}.
+\code{package_metadata/new_feature_plans/v1_1_0/multi_arm_designs.md}.
 
 
 \strong{Allocation generation.} \code{draw_ws_raw(r)} builds a base allocation vector
@@ -56,7 +56,6 @@ des$assign_w_to_all_subjects()
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subject_responses'><code>DesignFixed$add_all_subject_responses()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subjects_to_experiment'><code>DesignFixed$add_all_subjects_to_experiment()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-assign_w_to_all_subjects'><code>DesignFixed$assign_w_to_all_subjects()</code></a></li>
-  <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-overwrite_all_subject_assignments'><code>DesignFixed$overwrite_all_subject_assignments()</code></a></li>
 </ul>
 </details>
 <details><summary>+ inherited public methods from Design</summary>
@@ -100,6 +99,7 @@ des$assign_w_to_all_subjects()
   <li><a href='../../EDI/html/Design.html#method-Design-is_blocking_design'><code>Design$is_blocking_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_fixed_sample_size'><code>Design$is_fixed_sample_size()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_matching_design'><code>Design$is_matching_design()</code></a></li>
+  <li><a href='../../EDI/html/Design.html#method-Design-overwrite_all_subject_assignments'><code>Design$overwrite_all_subject_assignments()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-prepare_for_resampling_replay'><code>Design$prepare_for_resampling_replay()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-randomization_family'><code>Design$randomization_family()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-supports'><code>Design$supports()</code></a></li>
@@ -136,8 +136,9 @@ des$assign_w_to_all_subjects()
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{factors}}{A list where names are factor names and values are number of
-levels (e.g. list(treatment = 2)). The product of levels across all factors must
-currently equal exactly 2 (two-arm only).}
+levels (e.g. list(treatment = 2)). Every entry must be named (unique, non-empty
+names) and be a whole number of levels >= 2. The product of levels across all
+factors must currently equal exactly 2 (two-arm only).}
       \item{\code{response_type}}{The data type of response values.}
       \item{\code{include_is_missing_as_a_new_feature}}{Flag for missingness indicators.}
       \item{\code{n}}{The sample size.}
@@ -164,7 +165,7 @@ currently equal exactly 2 (two-arm only).}
   inverse of the encoding \code{draw_ws_raw()} produces, and is the only way
   to recover individual factor levels once support for more than two total
   combinations lands, since \code{get_w()} (inherited, see class
-  documentation) only ever returns the scalar 0/1 (or -1/+1) cell index.
+  documentation) only ever returns the scalar 0/1 cell index.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{DesignFixedFactorial$get_w_factorial()}

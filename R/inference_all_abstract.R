@@ -6,6 +6,29 @@
 #' contains data for a fully completed experiment (i.e. all treatment
 #' assignments were allocated and all responses were collected).
 #'
+#' @section Perfect predictors among the covariates:
+#' At construction (or, if too few responses are recorded yet, lazily at the first
+#' fit) the object checks whether the response, on a scale suited to its type, is an
+#' exact linear function of the treatment and the covariates: \code{y} (continuous),
+#' \code{log y} over exact event times with every censored time's interval containing
+#' the fitted time (survival), \code{logit(y)} over interior values (proportion),
+#' \code{y} or \code{log1p(y)} (count), the 0/1 response (incidence) or the category
+#' codes (ordinal). The check is a least-squares residual check (residual sum of
+#' squares about 0 relative to the total), skipped when there are fewer than 5
+#' residual degrees of freedom. An exact fit on the treatment alone is a real
+#' treatment effect and is left alone. Otherwise the smallest set of covariate
+#' columns whose removal breaks the exact fit is dropped from the covariates this
+#' object uses (the treatment is never dropped; with several smallest sets, their
+#' union is dropped), and one warning of class \code{edi_perfect_predictor_warning}
+#' (fields \code{dropped}, \code{scales}) names them: in a randomized experiment this
+#' almost always means leakage (the outcome, or a variable measured after treatment,
+#' among the covariates). Every later estimate, interval, test and resampling
+#' replicate uses the reduced covariates. Only linear relations on that scale are
+#' caught. Separation (some combination of treatment and covariates splitting the
+#' outcomes) can happen by chance, so it is never handled here: classes warn about it
+#' but keep the covariates. Classes whose fit does not use the covariates skip the
+#' check.
+#'
 #' @keywords internal
 Inference = R6::R6Class("Inference",
 	lock_objects = FALSE,
@@ -26,7 +49,8 @@ Inference = R6::R6Class("Inference",
 		#' @param model_formula   Optional formula for covariate adjustment. If \code{NULL} (default),
 		#'   the formula from the design object is used and its pre-computed design matrix is
 		#'   reused. If a formula is provided, a new design matrix is constructed from the
-		#'   design's imputed covariates.
+		#'   design's imputed covariates. An \code{offset()} term is refused with an
+		#'   error: offsets are not supported yet.
 		#' @param smart_cold_start_default Whether to use smart cold start values by default for
 		#'   likelihood-based models. Explicit starts always override this object-level policy.
 		#'   \code{NULL} (default) consults the global cold-start dispatch policy.
@@ -35,6 +59,7 @@ Inference = R6::R6Class("Inference",
 			if (is.null(smart_cold_start_default)) {
 				smart_cold_start_default = edi_cold_start_dispatch_policy(class(self)[1])
 			}
+			edi_refuse_formula_offset(model_formula, context = "model_formula")
 			if (should_run_asserts()) {
 				assertClass(des_obj, "Design")
 				assertFlag(verbose)
@@ -71,6 +96,14 @@ Inference = R6::R6Class("Inference",
 						paste(registered_response_types, collapse = ", "), ")."
 					)
 				}
+			}
+			# Single construction-time gate for the even-allocation requirement
+			# (release_v1_0_5.md TODO-183): the registry's requires_even_allocation,
+			# read from private$requires_even_allocation(), which discovery
+			# (is_inference_class_compatible_with_design_metadata()) also filters on.
+			# Always on, like Design$initialize()'s supports_unequal_allocation check.
+			if (isTRUE(private$requires_even_allocation()) && !isTRUE(des_obj$get_prob_T() == 0.5)) {
+				stop(class(self)[1L], " requires even treatment allocation (prob_T = 0.5).", call. = FALSE)
 			}
 			private$harden = harden
 			private$smart_cold_start_default = smart_cold_start_default
@@ -139,6 +172,27 @@ Inference = R6::R6Class("Inference",
 				private$model_formula = model_formula
 				# Path #3: final numeric design matrix
 				private$X = create_model_matrix_from_features(private$model_formula, X_imp_analysis)
+				# TODO-111: a zero-column covariate frame (data.table) reports nrow 0,
+				# so the helper returns a 0 x 0 matrix; rebuild it as t x 0.
+				if (ncol(private$X) == 0L && nrow(private$X) != des_obj$get_t()) {
+					private$X = matrix(NA_real_, nrow = des_obj$get_t(), ncol = 0L)
+				}
+				# TODO-103: a user formula that uses the cluster column is collinear with
+				# treatment under cluster assignment (treatment is constant within cluster).
+				cl_col = tryCatch(private$des_obj_priv_int$cluster_col, error = function(e) NULL)
+				if (length(cl_col) == 1L && isTRUE(tryCatch(des_obj$is_a_cluster_capable(), error = function(e) FALSE)) &&
+					cl_col %in% all.vars(model_formula)) {
+					warning(structure(
+						class = c("edi_cluster_col_in_model_formula_warning", "warning", "condition"),
+						list(message = paste0(
+							"model_formula uses the cluster column '", cl_col, "' on a cluster-randomized design. ",
+							"Treatment is constant within clusters, so treatment is collinear (aliased) with the cluster ",
+							"indicators: the treatment coefficient will be a between-cluster contrast of the remaining ",
+							"clusters or not identifiable. Drop '", cl_col, "' from model_formula (it is excluded from the ",
+							"default covariates for this reason) and use cluster-robust / cluster-aware inference instead. ",
+							"Suppress with suppressWarnings(expr, classes = \"edi_cluster_col_in_model_formula_warning\")."),
+							call = NULL)))
+				}
 			}
 			
 			private$verbose = verbose
@@ -147,6 +201,10 @@ Inference = R6::R6Class("Inference",
 			private$cached_values$m_cache = list()
 			private$cached_values$likelihood_test_eval_cache = list()
 			private$install_weighted_refit_isolation()
+			# v1.0.6-TODO-158: drop covariates that predict the response exactly given
+			# treatment (leakage), once, before any fit. Pending (re-run lazily from
+			# get_X()) when too few responses are recorded yet.
+			edi_perfect_predictor_check(self, private)
 			if (private$verbose){
 				cat(paste0(
 					"Initialized inference methods for a ",
@@ -253,6 +311,50 @@ Inference = R6::R6Class("Inference",
 		get_nonestimable_stage = function(){
 			private$cached_values$nonestimable_stage
 		},
+		#' @description Prints a coefficient summary table (Estimate / Std. Error /
+		#' statistic / p-value) for the most recent fit and returns it invisibly. Works for
+		#' every inference class: model-based classes show the full coefficient table when
+		#' coefficient names and a covariance matrix are available, otherwise (including
+		#' classes without a fitted model, such as randomization-only classes) a one-row
+		#' treatment summary. Pieces that are unavailable (e.g. a Wald standard error) are
+		#' shown as \code{NA}; this method never errors because one is missing.
+		#' @return Invisibly, the printed summary as a numeric matrix.
+		get_summary = function(){
+			est_ret = NULL
+			cv0 = private$cached_values
+			if (is.null(cv0$beta_hat_T) || (is.null(cv0$summary_table) && is.null(cv0$s_beta_hat_T))) {
+				est_ret = tryCatch(
+					self$compute_estimate(estimate_only = FALSE),
+					error = function(e) tryCatch(self$compute_estimate(), error = function(e2) NULL)
+				)
+			}
+			fallback = private$cached_values$model_fit_fallback
+			if (is.list(fallback) && isTRUE(fallback$used)) {
+				cat("Model fit fallback: ", fallback$fitted_model, "\n", sep = "")
+				if (!is.null(fallback$requested_model)) cat("Requested model: ", fallback$requested_model, "\n", sep = "")
+				if (!is.null(fallback$reason)) cat("Fallback reason: ", fallback$reason, "\n", sep = "")
+				if (length(fallback$omitted_conditional %||% character(0))) {
+					cat("Omitted conditional covariates: ", paste(fallback$omitted_conditional, collapse = ", "), "\n", sep = "")
+				}
+				if (length(fallback$omitted_auxiliary %||% character(0))) {
+					cat("Omitted auxiliary covariates: ", paste(fallback$omitted_auxiliary, collapse = ", "), "\n", sep = "")
+				}
+				cat("Omitted coefficient rows are shown as NA because those terms were not included in the fallback fit.\n")
+			}
+			tab = edi_build_summary_table(self, private, est_ret)
+			mod = private$cached_mod
+			if (!is.null(mod) && is.object(mod) && is.null(private$cached_values$summary_table)) {
+				# A genuine fitted-model object (lm, glm, ...): its own summary method is richest.
+				shown = tryCatch({print(summary(mod)); TRUE}, error = function(e) FALSE)
+				if (!shown) print(tab)
+			} else {
+				print(tab)
+			}
+			if (isTRUE(private$cached_values$nonestimable)) {
+				cat("Note: the most recent fit was flagged non-estimable (", private$cached_values$nonestimable_reason %||% "no reason recorded", ").\n", sep = "")
+			}
+			invisible(tab)
+		},
 		#' @description Duplicate this inference object
 		#' @param verbose 	A flag indicating whether messages should be displayed.
 		#' @param make_fork_cluster 	Whether the duplicate should be allowed to create a fork 
@@ -266,6 +368,8 @@ Inference = R6::R6Class("Inference",
 			i$.__enclos_env__$private$cached_values = list()
 			i$.__enclos_env__$private$cached_values$m_cache = private$cached_values$m_cache
 			i$.__enclos_env__$private$cached_values$t0s_rand = private$cached_values$t0s_rand
+			i$.__enclos_env__$private$cached_values$t0s_rand_slopes = private$cached_values$t0s_rand_slopes
+			i$.__enclos_env__$private$cached_values$t0s_rand_permutation_signature = private$cached_values$t0s_rand_permutation_signature
 			i$.__enclos_env__$private$cached_values$likelihood_test_eval_cache = list()
 			if (!is.null(private$active_resampling_operation)) {
 				ws_val = edi_warm_start_dispatch_policy(class(self)[1], private$active_resampling_operation, n = private$des_obj$get_t())
@@ -316,12 +420,20 @@ Inference = R6::R6Class("Inference",
 		#' @description Return the processed covariate matrix used by inference extension classes.
 		#'
 		#' This accessor returns the design object's model-matrix covariates, after
-		#' the package's missingness handling and encoding. It may be \code{NULL} if
-		#' no covariates are available.
+		#' the package's missingness handling and encoding, minus any columns
+		#' dropped by the perfect-predictor check (so it can have fewer columns
+		#' than the design object's own matrix). It may be \code{NULL} if no
+		#' covariates are available.
 		#'
 		#' @return A numeric matrix of covariates or \code{NULL}.
 		get_covariates = function(){
-			private$des_obj$get_X()
+			X = private$des_obj$get_X()
+			# v1.0.6-TODO-158: columns dropped as perfect predictors are not used by inference.
+			drop = private$perfect_predictor_dropped
+			if (length(drop) && !is.null(X) && !is.null(colnames(X)) && any(colnames(X) %in% drop)) {
+				X = X[, !(colnames(X) %in% drop), drop = FALSE]
+			}
+			X
 		},
 		#' @description Return a data frame with response, treatment, censoring status, and covariates.
 		#'
@@ -364,17 +476,77 @@ Inference = R6::R6Class("Inference",
 		get_response_type = function(){
 			private$des_obj$get_response_type()
 		},
+		#' @description Look up what EDI's validity registry says about the inference
+		#'   procedures this object supports by default (or a chosen subset): the
+		#'   regime (\code{"asymptotic"} or \code{"finite_sample"}), the expected
+		#'   order of the size error, the effective-sample-size rule together with
+		#'   its realised value for this object's data, the regularity of the
+		#'   problem, and the basis and reference of each claim. Nothing is fitted.
+		#'   The same lookup without data is
+		#'   \code{\link{get_inference_procedure_validity}()}.
+		#' @param procedure \code{NULL} (default) for every supported procedure, or
+		#'   procedure labels as used in the \code{method} column of
+		#'   \code{\link[=InferenceSuite]{run_all_inference}()} results (e.g. \code{"wald"}).
+		#' @return A list with \code{expectation} (a data frame, one row per
+		#'   procedure, see \code{\link{get_inference_procedure_validity}()}),
+		#'   \code{measured} (\code{NULL}: no measured calibration values are
+		#'   shipped yet) and \code{measured_note}.
+		get_procedure_validity = function(procedure = NULL){
+			edi_procedure_validity_for_object(self, procedure)
+		},
+		#' @description Change the target estimand. Only classes that compose the
+		#'   \code{\link[EDI:InferenceMarginalEstimand]{MarginalEstimand}} component
+		#'   (capability \code{"marginal_estimand"}) can do this; they replace this
+		#'   method with their own. On every other class it stops with an error of
+		#'   class \code{"edi_estimand_not_supported"}.
+		#' @param estimand Ignored here; see the
+		#'   \code{\link[EDI:InferenceMarginalEstimand]{MarginalEstimand}} version.
+		#' @return Does not return; always signals an error.
+		set_estimand = function(estimand){
+			# v1.0.6-TODO-208 item (4): without this, classes lacking the component
+			# (e.g. InferenceCountNegBin) failed with "attempt to apply non-function".
+			private$stop_estimand_not_supported("set_estimand()")
+		},
+		#' @description The current target estimand. On classes without the
+		#'   \code{\link[EDI:InferenceMarginalEstimand]{MarginalEstimand}} component
+		#'   this is always \code{"conditional"}: the class reports only its
+		#'   default treatment effect.
+		#' @return A character scalar.
+		get_estimand = function(){
+			"conditional"
+		},
+		#' @description The estimands this object can be switched to with
+		#'   \code{set_estimand()}. Classes without the
+		#'   \code{\link[EDI:InferenceMarginalEstimand]{MarginalEstimand}} component
+		#'   cannot switch, so this stops with an error of class
+		#'   \code{"edi_estimand_not_supported"}.
+		#' @return Does not return on classes without the component.
+		get_supported_estimands = function(){
+			private$stop_estimand_not_supported("get_supported_estimands()")
+		},
 		#' @description Return the model formula used for covariate adjustment.
 		#' @return A formula object or \code{NULL}.
 		get_model_formula = function(){
 			private$model_formula
 		},
 		#' @description Set the optimizer used by likelihood-based inference implementations.
-		#' @param optimization_alg The optimizer name. Valid values are configured by
-		#'   the concrete inference class.
-		#' @param allow_irls 		Whether to allow IRLS (Iteratively Reweighted Least Squares)
-		#'   as a fallback or primary optimization algorithm.
-		#' @param default 			The default optimizer to use if none is specified.
+		#'   Changing the optimizer clears the object's cached results.
+		#' @param optimization_alg The optimizer name: \code{"newton_raphson"} or
+		#'   \code{"lbfgs"}, plus \code{"irls"} when IRLS is allowed (see
+		#'   \code{allow_irls}). Unambiguous abbreviations (e.g. \code{"newton"}) are
+		#'   accepted via \code{\link[base]{match.arg}}; any other value is an error.
+		#'   \code{NULL} (the default) selects \code{default}.
+		#' @param allow_irls 		Whether \code{"irls"} (Iteratively Reweighted Least Squares)
+		#'   is an accepted value. Defaults to the object's current setting, which the
+		#'   class constructor sets (\code{TRUE} only for classes with an IRLS fit, such
+		#'   as \code{InferenceIncidLogRegr} and \code{InferenceIncidProbitRegr}).
+		#' @param default 			The optimizer used when \code{optimization_alg} is
+		#'   \code{NULL}. When missing or \code{NULL} it comes from the optimization
+		#'   dispatch policy for this class (see
+		#'   \code{\link{get_optimization_dispatch_policy}} and
+		#'   \code{\link{set_optimization_dispatch_policy}}): \code{"newton_raphson"}
+		#'   unless the policy names another optimizer for the class (for example
+		#'   \code{"lbfgs"} for \code{InferenceSurvivalWeibullRegr}).
 		#' @return Invisibly returns \code{self}.
 		set_optimization_alg = function(optimization_alg = NULL, allow_irls = private$optimization_alg_allow_irls, default = private$optimization_alg_default){
 			private$optimization_alg_allow_irls = allow_irls
@@ -397,9 +569,24 @@ Inference = R6::R6Class("Inference",
 		get_optimization_alg = function(){
 			private$optimization_alg
 		},
-		#' @description Set the seed for reproducibility.
+		#' @description Set the seed for reproducibility. The seed governs the
+		#'   parallel resampling workers and the randomization-test draws
+		#'   (\code{compute_rand_two_sided_pval()}, \code{compute_rand_confidence_interval()}):
+		#'   the randomization permutations are drawn from this seed (falling back to the
+		#'   design's own \code{seed} when none is set here), inside a save/restore of the
+		#'   caller's global \code{.Random.seed}, and the seed is part of the design-level
+		#'   permutation-cache key. Without any seed the draws come from the global RNG
+		#'   stream at the first call and are then cached on the design.
 		#' @param seed Integer seed for reproducibility.
-		set_seed = function(seed) { private$seed = seed }
+		set_seed = function(seed) { private$seed = seed },
+		#' @description Drop the design-level cache of randomization permutations
+		#'   (shared by every inference object built on this design), so the next
+		#'   randomization p-value / confidence interval redraws its permutations.
+		#' @return \code{self}, invisibly.
+		clear_randomization_cache = function() {
+			private$des_obj_priv_int$permutations_cache = list()
+			invisible(self)
+		}
 		),
 	active = list(
 		#' @field num_cores Current number of cores for this inference object.
@@ -453,6 +640,17 @@ Inference = R6::R6Class("Inference",
 		requires_blocking_design = function(){
 			FALSE
 		},
+		# Capability check: does this concrete Inference class require even
+		# treatment allocation (des_obj$get_prob_T() == 0.5)? Default FALSE; a
+		# class whose estimator or SE assumes 1:1 arms (InferenceIncidCMH,
+		# InferenceIncidExtendedRobins) overrides this to TRUE. Same
+		# argument-less literal pattern as requires_blocking_design() above, read
+		# by infer_inference_requires_even_allocation() for the registry. The
+		# inference-side counterpart of the design registry's
+		# supports_unequal_allocation (release_v1_0_5.md TODO-183).
+		requires_even_allocation = function(){
+			FALSE
+		},
 		# Declares what treatment-effect quantity this class's compute_estimate()
 		# reports -- e.g. "mean_difference", "log_odds_ratio", "log_hazard_ratio" --
 		# for cross-class comparison (InferenceSuite$run_all_inference()'s
@@ -476,6 +674,10 @@ Inference = R6::R6Class("Inference",
 		},
 		seed = NULL,
 		harden = TRUE,
+		# Declared here so subclasses built with R6's default lock_objects = TRUE
+		# (e.g. test-local Slow* classes) can still receive these bootstrap fields.
+		bootstrap_qr_rank_certificate = NULL,
+		bootstrap_qr_positive_weights = NULL,
 		des_obj = NULL,		des_obj_priv_int = NULL,
 		m = NULL,
 		is_KK = NULL,
@@ -583,12 +785,19 @@ Inference = R6::R6Class("Inference",
 		y_R = NULL,
 		y_temp = NULL,
 		X = NULL,
+		# v1.0.6-TODO-158 perfect-predictor check: NULL (not run), "pending" (too few
+		# responses; re-run lazily), "done"; the unreduced covariates; the dropped names.
+		perfect_predictor_state = NULL,
+		perfect_predictor_full_X = NULL,
+		perfect_predictor_n_recorded = NULL,
+		perfect_predictor_dropped = character(0),
 		model_formula = NULL,
 		smart_cold_start_default = NULL,
 		optimization_alg = NULL,
 		optimization_alg_allow_irls = FALSE,
 		optimization_alg_default = "lbfgs",
 		active_resampling_operation = NULL,
+		cluster_independence_warned = NULL,
 		fit_warm_start_enabled = TRUE,
 		null_fit_warm_start_enabled = TRUE,
 		reusable_bootstrap_worker_enabled = TRUE,
@@ -642,6 +851,9 @@ Inference = R6::R6Class("Inference",
 			private$cached_values$nonestimable_stage = NULL
 			invisible(NULL)
 		},
+		warm_start_on_separation_boundary = function(start){
+			FALSE
+		},
 		clear_fit_warm_start = function(){
 			private$fit_warm_start = NULL
 			private$fit_warm_start_type = NULL
@@ -654,11 +866,20 @@ Inference = R6::R6Class("Inference",
 				private$clear_fit_warm_start()
 				return(invisible(NULL))
 			}
+			# v1.0.6-TODO-345: a class can refuse a start that sits on a separation
+			# boundary (warm_start_on_separation_boundary(), FALSE by default); such
+			# a start is never stored, so later fits cold-start like a fresh object.
+			if (isTRUE(private$warm_start_on_separation_boundary(start))) {
+				private$clear_fit_warm_start()
+				return(invisible(NULL))
+			}
 			
 			# Resampling fits should not replace the primary MLE warm state.
-			# Randomization is the intentional exception: it chains sequentially
-			# across permutations by updating the worker warm start after each
-			# successful null fit.
+			# Randomization is the intentional exception: for concave likelihoods
+			# it chains sequentially across permutations by updating the worker
+			# warm start after each successful null fit (nonconcave ones restart
+			# every permutation from the full-data MLE; see
+			# compute_randomization_distr_via_reused_worker_states()).
 			if (!is.null(private$active_resampling_operation) &&
 					!identical(private$active_resampling_operation, "rand")) {
 				return(invisible(NULL))
@@ -812,6 +1033,57 @@ Inference = R6::R6Class("Inference",
 			if (is.null(private$cached_values$df)) private$cached_values$df = NA_real_
 			invisible(NULL)
 		},
+		# A request for a procedure this class does not support (documented
+		# stub). Unlike cache_nonestimable_se()/cache_nonestimable_estimate()
+		# it must NOT touch the estimate/SE/df caches or the nonestimable
+		# state: the fit itself is fine, only the requested procedure is not
+		# available (TODO-116). It signals a classed warning
+		# (edi_unsupported_procedure) so callers are not silently handed NA,
+		# and records the reason for diagnostics.
+		# v1.0.6-TODO-208 item (4): the shared error for the root set_estimand() /
+		# get_supported_estimands(), which classes composing MarginalEstimand replace.
+		stop_estimand_not_supported = function(method){
+			cls = class(self)[1L]
+			stop(structure(
+				class = c("edi_estimand_not_supported", "error", "condition"),
+				list(
+					message = sprintf(paste0("%s does not support %s: only its default (\"conditional\") estimand ",
+						"is available, i.e. the treatment effect the class reports (for a regression model, the ",
+						"model-scale coefficient); marginal estimands are not available for this class in this release."),
+						cls, method),
+					call = NULL,
+					inference_class = cls
+				)
+			))
+		},
+		signal_unsupported_procedure = function(reason){
+			reason = as.character(reason)[1L]
+			private$cached_values$unsupported_procedure_reason = reason
+			warning(structure(
+				class = c("edi_unsupported_procedure", "warning", "condition"),
+				list(
+					message = sprintf("%s: this procedure is not supported by %s (%s); returning NA.",
+						class(self)[1L], class(self)[1L], reason),
+					call = NULL,
+					reason = reason
+				)
+			))
+			invisible(NULL)
+		},
+		# A failure that belongs to ONE procedure (jackknife, a bootstrap CI,
+		# a gated asymptotic path, ...) while the primary fit is fine. Unlike
+		# cache_nonestimable_se()/cache_nonestimable_estimate() it never
+		# touches the estimate/SE/df caches or the nonestimable flag, so the
+		# Wald SE, p-value and is_nonestimable() are unchanged (TODO-116). The
+		# reason is kept per procedure in
+		# cached_values$procedure_failure_reason[[procedure]].
+		cache_procedure_failure = function(procedure, reason){
+			pf = private$cached_values$procedure_failure_reason
+			if (!is.list(pf)) pf = list()
+			pf[[as.character(procedure)[1L]]] = as.character(reason)[1L]
+			private$cached_values$procedure_failure_reason = pf
+			invisible(NULL)
+		},
 		cache_nonestimable_se = function(reason = "standard_error_unavailable"){
 			if (is.null(private$cached_values$beta_hat_T)) private$cached_values$beta_hat_T = NA_real_
 			private$cached_values$s_beta_hat_T = NA_real_
@@ -833,6 +1105,13 @@ Inference = R6::R6Class("Inference",
 					}
 					invisible(NULL)
 				}
+				# Do not let the worker wrapper's lexical environment retain X, chunks,
+				# or other parent-call temporaries. The payload for a worker is the
+				# assigned chunk plus the FUN it actually needs, not the whole batch.
+				deadline_env = new.env(parent = baseenv())
+				deadline_env$has_deadline = has_deadline
+				deadline_env$deadline = deadline
+				environment(check_deadline) = deadline_env
 				# In the comprehensive-test harness the parent process owns the timeout.
 				# Do deadline-bound work serially so socket/fork workers cannot hide a slow
 				# chunk from R.utils::withTimeout or stale worker options.
@@ -864,6 +1143,11 @@ Inference = R6::R6Class("Inference",
 					check_deadline()
 					out
 				}
+				run_chunk_env = new.env(parent = asNamespace("EDI"))
+				run_chunk_env$FUN = FUN
+				run_chunk_env$budget = budget
+				run_chunk_env$check_deadline = check_deadline
+				environment(RUN_CHUNK) = run_chunk_env
 				flatten_chunk_results = function(results) {
 					if (length(results) == 0L) return(list())
 					unlist(results, recursive = FALSE, use.names = FALSE)
@@ -905,22 +1189,19 @@ Inference = R6::R6Class("Inference",
 							stop(e)
 					})
 				} else if (!is.null(global_mirai_cores)){
-					requested_mirai_cores = min(n_cores, global_mirai_cores)
-					private$ensure_mirai_daemons(requested_mirai_cores)
-					on.exit(private$ensure_mirai_daemons(global_mirai_cores), add = TRUE)
+					ensure_mirai_daemons(global_mirai_cores)
 					seed_val = private$seed
-					tasks = lapply(seq_along(chunks), function(i) {
-						chunk = chunks[[i]]
+					submit_chunk = function(chunk, i) {
 						chunk_seed = if (!is.null(seed_val)) seed_val + i else NULL
 						mirai::mirai({
 							if (!is.null(chunk_seed)) set.seed(chunk_seed)
 							RUN_CHUNK(chunk)
 						}, RUN_CHUNK = RUN_CHUNK, chunk = chunk, chunk_seed = chunk_seed)
-					})
-					results = settle_mirai_tasks(tasks)
+					}
+					results = run_mirai_window(chunks, submit_chunk, min(n_cores, global_mirai_cores))
 					if (is.null(results)) {
 						stop(
-							"mirai daemons died (or timed out) while running inference chunks; ",
+							"mirai daemons died while running inference chunks; ",
 							"aborting instead of hanging. Rerun, use num_cores = 1, or investigate ",
 							"daemon launch failures (system load, memory pressure, R_LIBS ",
 							"visibility for workers)."
@@ -943,18 +1224,6 @@ Inference = R6::R6Class("Inference",
 					flatten_chunk_results(parallel::parLapply(lazy_worker_cl, chunks, RUN_CHUNK))
 				}
 			},
-		ensure_mirai_daemons = function(n){
-			s = tryCatch(mirai::status(), error = function(e) list(connections = 0L))
-			n_running = if (is.numeric(s$connections) && length(s$connections) == 1L) as.integer(s$connections) else 0L
-			if (n_running != n) {
-				# Tear down any partial/stale daemons first, then relaunch via
-				# the bounded launcher -- never the blocking
-				# mirai::daemons(<numeric>) form (see start_mirai_daemons_bounded).
-				if (n_running > 0L) tryCatch(mirai::daemons(0), error = function(e) invisible(NULL))
-				start_mirai_daemons_bounded(n)
-			}
-			invisible(NULL)
-		},
 		stable_signature = function(obj){
 			# Memoization cache key over the FULL serialized content. An earlier
 			# strided ~258-byte subsample was O(1) but collided for distinct
@@ -970,6 +1239,10 @@ Inference = R6::R6Class("Inference",
 			paste(n_bytes, digest::digest(raw_sig, algo = "xxhash64", serialize = FALSE), sep = ":")
 		},
 		extract_dollar_paths = function(expr){
+			# Deliberately retain both a complete `$` chain and the prefix chains
+			# encountered while walking its parent expression (for example a$b$c
+			# yields c("a", "b", "c") and c("a", "b")).  This conservative,
+			# documented contract is pinned by the focused helper regression.
 			paths = list()
 			if (is.call(expr)) {
 				if (identical(expr[[1]], as.name("$")) && length(expr) == 3L) {
@@ -1063,8 +1336,15 @@ Inference = R6::R6Class("Inference",
 			X_full
 		},
 		get_X = function(){
+			# v1.0.6-TODO-158: lazy perfect-predictor check when responses were missing at construction.
+			if (identical(private$perfect_predictor_state, "pending")) edi_perfect_predictor_check(self, private, lazy = TRUE)
 			if (!is.null(private$X)) return(private$X)  # transient bootstrap override
-			if (is.null(private$des_obj_priv_int$X))
+			# Sequential designs can retain the previous matrix while adding a
+			# subject marks it stale.  Inference construction must not capture that
+			# shorter matrix: it needs the same lazy-current guarantee as the
+			# design's public get_X().
+			if (is.null(private$des_obj_priv_int$X) ||
+					isTRUE(private$des_obj_priv_int$model_matrix_stale))
 				private$des_obj_priv_int$covariate_impute_if_necessary_and_then_create_model_matrix()
 			private$des_obj_priv_int$X
 		},
@@ -1176,6 +1456,15 @@ Inference = R6::R6Class("Inference",
 		reduce_design_matrix_preserving_treatment_matrix = function(X_full){
 			private$reduce_design_matrix_preserving_treatment(X_full)$X
 		},
+		warn_hardened_column_drop = function(X_mat, rank_attempt, dropped_idx){
+			if (!is.null(private$active_resampling_operation)) return(invisible(FALSE))
+			if (isTRUE(private$cached_values$covariate_dropped_warned)) return(invisible(FALSE))
+			col_names = colnames(X_mat)
+			if (is.null(col_names)) col_names = paste0("column ", seq_len(ncol(X_mat)))
+			col_names[!nzchar(col_names)] = paste0("column ", which(!nzchar(col_names)))
+			cls = edi_classify_hardened_drop(rank_attempt$fit, col_names[rank_attempt$keep], private$max_abs_reasonable_coef)
+			edi_warn_covariate_dropped_once(self, private, col_names[sort(dropped_idx)], cls$reason, cls$diverged)
+		},
 		fit_with_hardened_qr_column_dropping = function(X_full, fit_fun, fit_ok, required_cols = 1L, implicit_intercept = FALSE){
 			X_mat = as.matrix(X_full)
 			if (is.null(dim(X_mat))){
@@ -1196,6 +1485,54 @@ Inference = R6::R6Class("Inference",
 			]
 			fit_fun_formals = names(formals(fit_fun))
 			fit_fun_accepts_keep = "keep" %in% fit_fun_formals || "..." %in% fit_fun_formals
+			# Reusable bootstrap workers can certify the exact unweighted draw
+			# matrix before fitting. Bayesian-bootstrap draws can certify the
+			# unchanged base matrix when every row weight is strictly positive;
+			# positive row scaling preserves column rank. In either case, try the
+			# ordinary full-column fit first and retain the hardened QR path if
+			# that fit is unusable. This avoids repeating R's QR/closure setup on
+			# draws whose rank was already established without changing the
+			# rank-deficient fallback.
+			bootstrap_rank_certificate = private$bootstrap_qr_rank_certificate
+			can_use_bootstrap_rank_certificate = isTRUE(private$harden) &&
+				ncol(X_mat) > length(required_cols) &&
+				!isTRUE(implicit_intercept) &&
+				is.list(bootstrap_rank_certificate) &&
+				identical(bootstrap_rank_certificate$mode, "unweighted") &&
+				is.matrix(bootstrap_rank_certificate$X) &&
+				identical(unname(X_mat), unname(bootstrap_rank_certificate$X))
+			if (!can_use_bootstrap_rank_certificate &&
+					isTRUE(private$harden) &&
+					ncol(X_mat) > length(required_cols) &&
+					!isTRUE(implicit_intercept) &&
+					isTRUE(private$bootstrap_qr_positive_weights)) {
+				if (is.list(bootstrap_rank_certificate) &&
+						identical(bootstrap_rank_certificate$mode, "weighted_positive") &&
+						is.matrix(bootstrap_rank_certificate$X) &&
+						identical(unname(X_mat), unname(bootstrap_rank_certificate$X))) {
+					can_use_bootstrap_rank_certificate = TRUE
+				} else {
+					qr_X = qr(X_mat)
+					if (qr_X$rank == ncol(X_mat)) {
+						bootstrap_rank_certificate = list(mode = "weighted_positive", X = X_mat)
+						private$bootstrap_qr_rank_certificate = bootstrap_rank_certificate
+						can_use_bootstrap_rank_certificate = TRUE
+					}
+				}
+			}
+			if (isTRUE(can_use_bootstrap_rank_certificate)) {
+				keep_all = seq_len(ncol(X_mat))
+				fast_attempt = list(
+					fit = tryCatch({
+						if (fit_fun_accepts_keep) fit_fun(X_mat, keep_all) else fit_fun(X_mat)
+					}, error = function(e) NULL),
+					X = X_mat,
+					keep = keep_all
+				)
+				if (isTRUE(fit_ok(fast_attempt$fit, fast_attempt$X, fast_attempt$keep))) {
+					return(fast_attempt)
+				}
+			}
 			attempt_fit = function(keep){
 				X_try = X_mat[, keep, drop = FALSE]
 				colnames(X_try) = colnames(X_mat)[keep]
@@ -1221,7 +1558,10 @@ Inference = R6::R6Class("Inference",
 				pivot = qr_X$pivot[qr_X$pivot != 1L] - 1L
 				rank_cols = pivot[seq_len(max(0L, qr_X$rank - 1L))]
 			} else {
-				qr_X = qr(X_mat)
+				if (!exists("qr_X", inherits = FALSE)) qr_X = qr(X_mat)
+				if (qr_X$rank == ncol(X_mat)) {
+					private$bootstrap_qr_rank_certificate = list(mode = "unweighted", X = X_mat)
+				}
 				pivot = qr_X$pivot
 				rank_cols = pivot[seq_len(qr_X$rank)]
 			}
@@ -1229,6 +1569,7 @@ Inference = R6::R6Class("Inference",
 			if (!length(keep)) keep = seq_len(ncol(X_mat))
 			removable = rev(setdiff(pivot[pivot %in% keep], required_cols))
 			best_attempt = attempt_fit(keep)
+			rank_attempt = best_attempt
 			if (isTRUE(fit_ok(best_attempt$fit, best_attempt$X, best_attempt$keep))){
 				return(best_attempt)
 			}
@@ -1239,12 +1580,295 @@ Inference = R6::R6Class("Inference",
 				keep_try = sort(setdiff(keep, removable[seq_len(k)]))
 				if (!all(required_cols %in% keep_try)) next
 				attempt = attempt_fit(keep_try)
-				best_attempt = attempt
 				if (isTRUE(fit_ok(attempt$fit, attempt$X, attempt$keep))){
+					# v1.0.6-TODO-138: a covariate dropped beyond the QR rank set
+					# changes the model; say so (once per object, silent inside
+					# resampling, no numeric change). Collinear drops stay silent.
+					if (is.function(private$warn_hardened_column_drop)) private$warn_hardened_column_drop(X_mat, rank_attempt, setdiff(keep, keep_try))
 					return(attempt)
 				}
+				best_attempt = attempt
 			}
 			best_attempt
 		}
 	)
 )
+
+# Builds the coefficient summary printed by get_summary(). Never errors: every
+# unavailable piece (SE, df, names, vcov) degrades to NA or to a one-row
+# treatment summary.
+edi_build_summary_table = function(self, private, est_ret = NULL){
+	cv = private$cached_values
+	st = cv$summary_table
+	if ((is.matrix(st) || is.data.frame(st)) && nrow(st) > 0L) return(st)
+	df = suppressWarnings(as.numeric(cv$df))
+	use_t = length(df) == 1L && is.finite(df) && df > 0
+	cn = if (use_t) c("Estimate", "Std. Error", "t value", "Pr(>|t|)") else c("Estimate", "Std. Error", "z value", "Pr(>|z|)")
+	pfun = function(stat) if (use_t) 2 * stats::pt(-abs(stat), df) else 2 * stats::pnorm(-abs(stat))
+	mod = private$cached_mod
+	plain = is.list(mod) && !is.object(mod)
+	cf = cv$full_coefficients
+	V = cv$full_vcov
+	if (plain && is.null(cf) && length(mod$b) > 0L && !is.null(names(mod$b))) cf = mod$b
+	if (plain && is.null(V) && is.matrix(mod$vcov)) V = mod$vcov
+	# Only trust a full table when the treatment coefficient is identifiable by name;
+	# some classes (e.g. KK OLS) carry internally generated column names.
+	tn = cv$treatment_coef_name_used %||% "treatment"
+	if (!is.null(cf) && !is.null(names(cf)) && length(cf) > 0L && tn %in% names(cf)) {
+		cf = stats::setNames(suppressWarnings(as.numeric(cf)), names(cf))
+		se = rep(NA_real_, length(cf))
+		if (is.matrix(V) && nrow(V) == length(cf)) {
+			dv = diag(V)
+			se = ifelse(is.finite(dv) & dv > 0, sqrt(dv), NA_real_)
+		}
+		stat = cf / se
+		tab = cbind(cf, se, stat, pfun(stat))
+		dimnames(tab) = list(names(cf), cn)
+		return(tab)
+	}
+	est = cv$beta_hat_T
+	if (is.null(est)) est = est_ret
+	est = suppressWarnings(as.numeric(est))
+	if (length(est) != 1L) est = NA_real_
+	se = cv$s_beta_hat_T
+	if (is.null(se) && is.function(private$get_standard_error)) {
+		se = tryCatch(private$get_standard_error(), error = function(e) NULL)
+	}
+	se = suppressWarnings(as.numeric(se))
+	if (length(se) != 1L || !is.finite(se) || se <= 0) se = NA_real_
+	stat = est / se
+	tab = matrix(c(est, se, stat, pfun(stat)), nrow = 1L, dimnames = list("treatment", cn))
+	tab
+}
+
+# ---------------------------------------------------------------------------
+# v1.0.6-TODO-158: perfect predictors among the inference covariates.
+#
+# A covariate (or combination) that makes a type-appropriate transform of y an
+# exact linear function of w and the covariates is almost always leakage (the
+# outcome, or a post-treatment variable, among the covariates). The check is one
+# least-squares residual check per transform, flagged when RSS <= tol * TSS. The
+# smallest set of X columns whose removal breaks every exact fit is dropped from
+# the inference's covariates (never w), with one edi_perfect_predictor_warning.
+# Separation (the likelihood's maximum at infinite coefficients) is not handled
+# here: it can happen by chance, so it only warns elsewhere and never drops.
+# ---------------------------------------------------------------------------
+EDI_PERFECT_PREDICTOR_MIN_RESID_DF = 5L        # residual-df guard against saturation
+EDI_PERFECT_PREDICTOR_REL_TOL = 1e-10          # RSS / TSS at or below this is "exact"
+EDI_PERFECT_PREDICTOR_MAX_SUBSET_FITS = 2000L  # cap on the minimal-set search
+
+#' Response transforms for the perfect-predictor check (v1.0.6-TODO-158)
+#'
+#' One entry per transform: \code{rows} (rows with a usable value), \code{z}
+#' (the transform on those rows), \code{scale} (label for the warning) and, for
+#' censored survival rows, \code{cens_rows}, \code{lower}, \code{upper} (the
+#' log-time interval each censored row's fitted value must fall in).
+#' @keywords internal
+#' @noRd
+edi_perfect_predictor_targets = function(private, response_type){
+	y = suppressWarnings(as.numeric(private$y))
+	ok = is.finite(y)
+	tgt = function(rows, z, scale, ...) list(rows = rows, z = z, scale = scale, ...)
+	switch(response_type,
+		survival = {
+			if (isTRUE(private$has_general_censoring)) {
+				yL = suppressWarnings(as.numeric(private$y_L)); yR = suppressWarnings(as.numeric(private$y_R))
+				if (length(yL) != length(y)) yL = rep(NA_real_, length(y))
+				if (length(yR) != length(y)) yR = rep(NA_real_, length(y))
+				exact = ok & y > 0
+				cens = !exact & (!is.na(yL) | !is.na(yR))
+				lower = ifelse(is.na(yL) | yL <= 0, -Inf, log(pmax(yL, .Machine$double.xmin)))
+				upper = ifelse(is.na(yR) | !is.finite(yR), Inf, log(pmax(yR, .Machine$double.xmin)))
+			} else {
+				d = suppressWarnings(as.numeric(private$dead))
+				if (length(d) != length(y)) d = rep(1, length(y))
+				exact = ok & y > 0 & !is.na(d) & d == 1
+				cens = ok & !is.na(d) & d == 0
+				lower = ifelse(ok & y > 0, log(pmax(y, .Machine$double.xmin)), -Inf)
+				upper = rep(Inf, length(y))
+			}
+			rows = which(exact)
+			list(tgt(rows, log(y[rows]), "log(y) over exact event times",
+				cens_rows = which(cens), lower = lower[cens], upper = upper[cens]))
+		},
+		proportion = {
+			rows = which(ok & y > 0 & y < 1)
+			list(tgt(rows, stats::qlogis(y[rows]), "logit(y) over interior values"))
+		},
+		count = {
+			rows = which(ok & y >= 0)
+			list(tgt(rows, y[rows], "y"), tgt(rows, log1p(y[rows]), "log1p(y)"))
+		},
+		incidence = list(tgt(which(ok), y[ok], "the 0/1 response")),
+		ordinal = list(tgt(which(ok), y[ok], "the category codes")),
+		list(tgt(which(ok), y[ok], "y"))
+	)
+}
+
+#' Exact-fit test of one target on [1, w, X[, cols]] (v1.0.6-TODO-158)
+#'
+#' Returns \code{NA} below the residual-df guard, \code{TRUE} for an exact fit
+#' (and, for survival, every censored row's fitted log time inside its interval),
+#' else \code{FALSE}.
+#' @keywords internal
+#' @noRd
+edi_perfect_predictor_is_exact = function(target, X, w, cols){
+	rows = target$rows
+	z = target$z
+	if (length(rows) < 3L) return(NA)
+	tss = sum((z - mean(z))^2)
+	if (!is.finite(tss)) return(NA)
+	A = cbind(1, w[rows], X[rows, cols, drop = FALSE])
+	q = qr(A)
+	if (length(rows) - q$rank < EDI_PERFECT_PREDICTOR_MIN_RESID_DF) return(NA)
+	if (!(tss > 0)) return(FALSE)
+	rss = sum(qr.resid(q, z)^2)
+	if (!is.finite(rss) || rss > EDI_PERFECT_PREDICTOR_REL_TOL * tss) return(FALSE)
+	cr = target$cens_rows
+	if (length(cr)) {
+		b = qr.coef(q, z)
+		b[is.na(b)] = 0
+		pred = as.numeric(cbind(1, w[cr], X[cr, cols, drop = FALSE]) %*% b)
+		atol = sqrt(EDI_PERFECT_PREDICTOR_REL_TOL) * max(1, stats::sd(z))
+		if (any(!is.finite(pred)) || any(pred < target$lower - atol) || any(pred > target$upper + atol)) return(FALSE)
+	}
+	TRUE
+}
+
+#' Find perfect-predictor columns of X (v1.0.6-TODO-158)
+#'
+#' Returns \code{NULL} when the check cannot run (too few residual degrees of
+#' freedom for every transform), else a list with \code{drop} (column indices,
+#' possibly empty) and \code{scales} (the transforms that fit exactly).
+#' Candidates are the columns with a nonzero coefficient in the minimum-norm
+#' exact solution; subsets of them are tried by increasing size, and the union of
+#' all breaking sets of the smallest size is dropped (with ties, e.g.
+#' \code{y = x1 + x2}, dropping only one would leave the rest of the leak in).
+#' @keywords internal
+#' @noRd
+edi_find_perfect_predictors = function(targets, X, w){
+	p = ncol(X)
+	all_cols = seq_len(p)
+	full = vapply(targets, function(t) edi_perfect_predictor_is_exact(t, X, w, all_cols), logical(1))
+	if (all(is.na(full))) return(NULL)
+	# An exact fit driven by w alone is a real treatment effect, not leakage.
+	w_only = vapply(targets, function(t) isTRUE(edi_perfect_predictor_is_exact(t, X, w, integer(0))), logical(1))
+	flagged = which(!is.na(full) & full & !w_only)
+	if (!length(flagged)) return(list(drop = integer(0), scales = character(0)))
+	cand = integer(0)
+	for (k in flagged) {
+		t = targets[[k]]
+		A = cbind(1, w[t$rows], X[t$rows, , drop = FALSE])
+		sv = svd(A)
+		d = sv$d
+		keep = d > max(d) * 1e-9
+		b = sv$v[, keep, drop = FALSE] %*% (crossprod(sv$u[, keep, drop = FALSE], t$z) / d[keep])
+		scale_b = abs(b[-(1:2)]) * apply(A[, -(1:2), drop = FALSE], 2, stats::sd)
+		cand = union(cand, which(is.finite(scale_b) & scale_b > 1e-8 * max(stats::sd(t$z), .Machine$double.eps)))
+	}
+	cand = sort(cand)
+	if (!length(cand)) cand = all_cols
+	breaks = function(S) {
+		cols = setdiff(all_cols, S)
+		all(vapply(targets[flagged], function(t) !isTRUE(edi_perfect_predictor_is_exact(t, X, w, cols)), logical(1)))
+	}
+	n_fits = 0L
+	for (k in seq_along(cand)) {
+		sets = if (k == 1L) as.list(cand) else utils::combn(cand, k, simplify = FALSE)
+		if (n_fits + length(sets) > EDI_PERFECT_PREDICTOR_MAX_SUBSET_FITS) break
+		n_fits = n_fits + length(sets)
+		hit = Filter(breaks, sets)
+		if (length(hit)) return(list(drop = sort(unique(unlist(hit))), scales = vapply(targets[flagged], `[[`, "", "scale")))
+	}
+	# Search too large: drop every candidate (removing them all breaks the fit
+	# whenever any subset does).
+	list(drop = if (breaks(cand)) cand else integer(0), scales = vapply(targets[flagged], `[[`, "", "scale"))
+}
+
+
+#' Run the perfect-predictor check on an Inference object (v1.0.6-TODO-158)
+#'
+#' Called once at the end of \code{Inference$initialize()} and, while the state
+#' is \code{"pending"} (too few responses for the residual-df guard), lazily from
+#' \code{private$get_X()} until enough responses are recorded. Never runs inside
+#' a resampling operation or a weighted refit; copies (\code{duplicate()},
+#' bootstrap workers, subset inferences) inherit the state and the reduced
+#' \code{private$X}. Skipped for classes whose fit never reads the covariates.
+#' @keywords internal
+#' @noRd
+edi_perfect_predictor_check = function(self, private, lazy = FALSE){
+	if (lazy) {
+		if (!is.null(private$active_resampling_operation) || isTRUE(private$weighted_refit_depth > 0L)) return(invisible(NULL))
+		n_rec = sum(is.finite(suppressWarnings(as.numeric(private$y))))
+		if (identical(n_rec, private$perfect_predictor_n_recorded)) return(invisible(NULL))
+	}
+	private$perfect_predictor_state = "done"
+	if (class(self)[1L] %in% EDI_INFERENCE_CLASSES_IGNORING_COVARIATES) return(invisible(NULL))
+	X = if (!is.null(private$perfect_predictor_full_X)) private$perfect_predictor_full_X else private$X
+	if (is.null(X) || !is.matrix(X) && !is.data.frame(X) || ncol(X) == 0L) return(invisible(NULL))
+	Xm = suppressWarnings(as.matrix(X))
+	if (!is.numeric(Xm) || nrow(Xm) != length(private$y)) return(invisible(NULL))
+	w = suppressWarnings(as.numeric(private$w))
+	if (length(w) != nrow(Xm)) return(invisible(NULL))
+	# Rows with a non-finite treatment or covariate are left out of the check.
+	bad = !is.finite(w) | rowSums(!is.finite(Xm)) > 0L
+	targets = edi_perfect_predictor_targets(private, private$des_obj$get_response_type())
+	targets = lapply(targets, function(t) {
+		keep = !bad[t$rows]
+		t$z = t$z[keep]; t$rows = t$rows[keep]
+		if (length(t$cens_rows)) {
+			kc = !bad[t$cens_rows]
+			t$cens_rows = t$cens_rows[kc]; t$lower = t$lower[kc]; t$upper = t$upper[kc]
+		}
+		t
+	})
+	res = tryCatch(edi_find_perfect_predictors(targets, Xm, w), error = function(e) list(drop = integer(0)))
+	if (is.null(res)) {
+		# Too few responses: saturation, not leakage. Re-check lazily if more arrive.
+		private$perfect_predictor_state = "pending"
+		private$perfect_predictor_n_recorded = sum(is.finite(suppressWarnings(as.numeric(private$y))))
+		return(invisible(NULL))
+	}
+	if (!length(res$drop)) return(invisible(NULL))
+	nm = colnames(Xm)
+	if (is.null(nm)) nm = paste0("x", seq_len(ncol(Xm)))
+	dropped = nm[res$drop]
+	if (is.null(private$perfect_predictor_full_X)) private$perfect_predictor_full_X = X
+	private$X = X[, -res$drop, drop = FALSE]
+	private$perfect_predictor_dropped = dropped
+	if (lazy) {
+		# Anything already derived from the full covariates is stale.
+		private$cached_hardened_X_cov = NULL
+		private$cached_design_matrix = NULL
+		private$reduced_design_keep_cache = NULL
+		private$cached_reduced_X = NULL
+	}
+	warning(structure(
+		class = c("edi_perfect_predictor_warning", "warning", "condition"),
+		list(message = paste0(
+			class(self)[1L], ": covariate(s) ", paste(dropped, collapse = ", "),
+			" predict the response exactly given treatment (", paste(unique(res$scales), collapse = " and "),
+			" is an exact linear function of the treatment and these covariates). In a randomized experiment ",
+			"this almost always means leakage: the outcome, or a variable measured after treatment, is among ",
+			"the covariates. They were dropped from the covariates this object uses; every estimate, interval, ",
+			"test and resampling result is for the model without them. ",
+			"Suppress with suppressWarnings(expr, classes = \"edi_perfect_predictor_warning\")."),
+			call = NULL, dropped = dropped, scales = unique(res$scales))))
+	invisible(NULL)
+}
+
+#' Remove perfect-predictor columns from a component matrix (v1.0.6-TODO-158)
+#'
+#' Classes that build extra covariate matrices from the design's imputed
+#' covariates and their own component formulas (hurdle, zero-inflated,
+#' zero-one-inflated beta) call this so columns the perfect-predictor check
+#' dropped stay dropped there too. Identity when nothing was dropped.
+#' @keywords internal
+#' @noRd
+edi_drop_perfect_predictor_cols = function(private, M){
+	drop = private$perfect_predictor_dropped
+	if (!length(drop) || is.null(M) || is.null(colnames(M))) return(M)
+	hit = colnames(M) %in% drop
+	if (!any(hit)) return(M)
+	M[, !hit, drop = FALSE]
+}

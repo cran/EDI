@@ -5,20 +5,21 @@
 \title{Hurdle Poisson Regression Inference for Count Responses}
 \description{
 Fits a hurdle Poisson regression for count responses: a binary hurdle
-submodel \eqn{P(Y_i > 0) = \mathrm{logit}^{-1}(X_i^{h\top} \gamma^h)} (fit
-jointly with the count submodel) crossed with a zero-truncated Poisson
+submodel \eqn{P(Y_i > 0) = \mathrm{logit}^{-1}(X_i^{h\top} \gamma^h)} (the
+hurdle likelihood factorizes, so this part is fit separately from the count
+submodel) crossed with a zero-truncated Poisson
 count submodel for \eqn{Y_i \mid Y_i > 0}: \eqn{\log E[Y_i \mid Y_i > 0,
 w_i, x_i] = \beta_0 + \beta_T w_i + x_i^\top \gamma}. The hurdle and count
 submodels may use different covariate formulas
-(\code{model_formula}/\code{model_formula_hurdle}). The reported treatment
-effect is the coefficient from the conditional (truncated, \eqn{Y > 0})
-count component, on the log-rate scale, \strong{conditional on clearing
-the hurdle}: it is not the effect on the unconditional mean \eqn{E[Y]},
-which also depends on how treatment shifts the hurdle-crossing
-probability, under the default \code{estimand = "conditional"}.
+(\code{model_formula}/\code{model_formula_hurdle}). Under the default
+\code{estimand = "conditional"}, the reported treatment effect is the
+coefficient from the conditional (truncated, \eqn{Y > 0}) count component,
+on the log-rate scale, \strong{conditional on clearing the hurdle}: it is
+not the effect on the unconditional mean \eqn{E[Y]}, which also depends on
+how treatment shifts the hurdle-crossing probability.
 \code{likelihood_tier = "full"}: Wald, gradient, and (bootstrap-calibrated)
 likelihood-ratio tests are available for the count submodel's treatment
-coefficient under that estimand; a plain score test is not exposed.
+coefficient under that estimand, and so is a score test.
 \strong{Jackknife inference is not supported}: delete-one refits of this
 two-part model are numerically unstable, so
 \code{compute_jackknife_estimate()} and related methods report explicit
@@ -43,14 +44,130 @@ maximum-likelihood fit (no refit), with a delta-method standard error
 against the sandwich-robust covariance matrix already used for this
 class's conditional Wald inference. Only \code{"wald"}-type inference is
 available under a marginal estimand.
+
+\strong{Omitted covariates.} When covariates that drive the outcome are
+left out of the formula (for example \code{~ 1}), the zero-truncated
+Poisson count part is overdispersed, so the model-based score, gradient and
+likelihood-ratio tests can reject a true null up to about 8.5\% of the time
+at a nominal 5\% level, even at n = 1000. This is model misspecification,
+so it does not go away with more data. The Wald test, which uses a sandwich
+covariance, stays calibrated in this setting: prefer it, adjust for the
+prognostic covariates, or use
+\code{\link[EDI:InferenceCountHurdleNegBin]{InferenceCountHurdleNegBin}},
+which models the overdispersion.
+
+\strong{Aliased count-part covariates.} The count-part coefficients are
+estimated from the subjects with a positive count only (the zero-truncated
+part of the likelihood). A count-part covariate can be aliased on those
+subjects (constant among them, or a linear combination of the intercept, the
+treatment and the covariates before it) even when it varies over the whole
+sample.
+Such a covariate has no identified count-part coefficient, so it is dropped
+from the count part before fitting, with one warning of class
+\code{edi_covariate_dropped_warning} naming it (silent inside resampling;
+every randomization, bootstrap and Bayesian-bootstrap refit applies the same
+rule to its own data). This is the same as what \code{\link[stats]{glm}} does:
+with its default \code{singular.ok = TRUE}, \code{glm} fits a singular design
+by leaving the aliased columns out of its pivoted QR decomposition and reports
+their coefficients as \code{NA} (with \code{singular.ok = FALSE} a singular fit
+is an error); the dropped count-part coefficients are likewise \code{NA} in
+this class's coefficient vector. As in \code{glm}, columns are checked in
+design order (intercept, treatment, then the covariates), and a column is
+dropped when it adds nothing given the columns kept before it. The treatment
+is never dropped: when it is itself aliased on those subjects (for example,
+all of them are in one arm), its count-part coefficient is not identified and
+the estimate is \code{NA}.
+
+\strong{Positive counts all equal to 1 in an arm.} A zero-truncated count
+density at \eqn{y = 1} only increases as the rate goes to 0. So when every
+positive count in one arm equals 1, the likelihood keeps increasing as that
+arm's rate goes to 0 and the count-part treatment coefficient has no finite
+maximum likelihood estimate (\code{pscl::hurdle()} then reports a coefficient
+of about \eqn{\pm 12} with a standard error in the hundreds). The estimate is
+then \code{NA} (reason \code{"hurdle_count_mle_not_finite"}) with one warning of class
+\code{edi_hurdle_count_mle_not_finite_warning} (a subclass of
+\code{edi_procedure_na_warning}); randomization and bootstrap refits whose data
+keep that pattern are \code{NA} too (v1.0.6-TODO-195).
+
+\strong{Separated hurdle part.} When the logistic hurdle (zero vs. positive)
+part is separated (a fitted probability of a zero is numerically 0 or 1, or
+the fit stopped on such a ridge), its coefficients are reported as \code{NA}
+with one warning of class \code{edi_zero_part_separation_warning} (a subclass
+of \code{edi_logistic_separation_warning}). The hurdle likelihood factorizes,
+so the count-part treatment estimate does not depend on the hurdle part and is
+kept. Unlike a zero-inflation part, a hurdle part has no benign "no
+inflation" case (its probabilities model the observed zeros), so this is
+always the warning. Randomization and bootstrap refits are never warm-started from a
+full-data hurdle part on such a ridge (v1.0.6-TODO-30, v1.0.6-TODO-152).
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab nonzero counts \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab nonzero counts \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab nonzero counts \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{score} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab nonzero counts \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{lik_ratio} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab nonzero counts \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{gradient} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab nonzero counts \tab regular \tab assumed default \tab [Terrell2002], [Lemonte2016] \cr
+\code{lik_ratio_bartlett_approx} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab nonzero counts \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{lik_ratio_bartlett_exact} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab nonzero counts \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{param_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab nonzero counts \tab regular \tab assumed default \tab [Beran1988], [DiCiccioMartinStern2001], [Hall1992] \cr
+\code{param_boot_direct} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab nonzero counts \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab nonzero counts \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab nonzero counts \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab nonzero counts \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+
+The procedure list is by declared capability; an object can still report a procedure
+(for example a Bartlett correction) as unavailable through \code{get_supported_testing_types()}.
+}
+
+\section{Blocking designs}{
+
+On a blocking design
+(\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} and relatives)
+the regression-type inference classes do \emph{not} add block fixed effects
+(or block-by-treatment interactions) automatically: the model uses only the
+covariate matrix. Whether the blocks enter the regression therefore depends
+on how they were supplied: not at all with \code{m=}; as dummies when the
+blocking column is a factor/character (or few-level integer) covariate; as a
+single linear term when it is numeric. Randomization, bootstrap and
+jackknife inference are block-aware regardless; only the model-based
+(asymptotic, likelihood) path ignores the blocks.
+
+When the proportion treated is the same in every block, the pooled
+treatment estimate of a linear model is unbiased and its model-based SE is
+conservative (it is inflated by the block variation it fails to remove), at a
+cost in power. If the proportion treated differs across blocks (for example
+\code{equal_block_sizes = FALSE} with very small blocks and an extreme
+\code{prob_T}, where per-block rounding changes the allocation, or a
+user-supplied \code{m}), the pooled treated-vs-control comparison is
+confounded by block (Simpson's paradox) and can be biased; then include the
+blocking covariate(s) explicitly as factor covariates. For non-linear models
+(GLM, ordinal, survival) omitting blocks changes the estimand to a
+block-marginal effect. See \code{DesignFixedBlocking}.
+}
+
 \examples{
-\donttest{
-seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'count')
-for (i in 1:10) {
+seq_des = DesignSeqOneByOneBernoulli$new(n = 30, response_type = 'count')
+for (i in 1:30) {
   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
 }
-seq_des$add_all_subject_responses(rpois(10, 2))
+seq_des$add_all_subject_responses(rpois(30, 1))
+\donttest{
 inf = InferenceCountHurdlePoisson$new(seq_des)
 inf$compute_estimate()
 }
@@ -60,6 +177,36 @@ Mullahy, J. (1986). "Specification and Testing of Some
   Modified Count Data Models." \emph{Journal of Econometrics}, 33(3),
   341-365, \doi{10.1016/0304-4076(86)90002-3}, for the hurdle count-model
   framework.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[BarndorffNielsenCox1994] Barndorff-Nielsen, O. E., and Cox, D. R. (1994). \emph{Inference and Asymptotics}. Chapman and Hall.
+
+[Terrell2002] Terrell, G. R. (2002). "The gradient statistic." \emph{Computing Science and Statistics}, 34, 206-215.
+
+[Lemonte2016] Lemonte, A. J. (2016). \emph{The Gradient Test: Another Likelihood-Based Test}. Academic Press.
+
+[Lawley1956] Lawley, D. N. (1956). "A General Method for Approximating to the Distribution of Likelihood Ratio Criteria." \emph{Biometrika}, 43(3-4), 295-303.
+
+[BarndorffNielsenHall1988] Barndorff-Nielsen, O. E., and Hall, P. (1988). "On the Level-Error after Bartlett Adjustment of the Likelihood Ratio Statistic." \emph{Biometrika}, 75(2), 374-378.
+
+[Beran1988] Beran, R. (1988). "Prepivoting Test Statistics: A Bootstrap View of Asymptotic Refinements." \emph{Journal of the American Statistical Association}, 83(403), 687-697.
+
+[DiCiccioMartinStern2001] DiCiccio, T. J., Martin, M. A., and Stern, S. E. (2001). "Simple and Accurate One-Sided Inference from Signed Roots of Likelihood Ratios." \emph{Canadian Journal of Statistics}, 29(1), 67-76.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 \code{\link[EDI:InferenceCountPoisson]{InferenceCountPoisson}} for
@@ -134,7 +281,6 @@ Mullahy, J. (1986). "Specification and Testing of Some
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_last_param_bootstrap_diagnostics()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_last_param_bootstrap_estimate_diagnostics()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_mod()</code></li>
-  <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_summary()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_supported_bayesian_bootstrap_ci_types()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_supported_bayesian_bootstrap_pval_types()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_supported_bootstrap_ci_types()</code></li>
@@ -154,20 +300,26 @@ Mullahy, J. (1986). "Specification and Testing of Some
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -201,7 +353,9 @@ Mullahy, J. (1986). "Specification and Testing of Some
       \item{\code{des_obj}}{A completed \code{Design} object with a count response.}
       \item{\code{model_formula}}{Optional formula for the count submodel.}
       \item{\code{model_formula_hurdle}}{Formula for the hurdle submodel. If
-\code{NULL} (default), it uses the same formula as \code{model_formula}.}
+\code{NULL} (default), it uses the same formula as \code{model_formula}.
+The treatment is always included, so \code{~ 1} fits the hurdle
+(zero vs. positive) probability on the treatment only.}
       \item{\code{use_rcpp}}{Logical. If \code{TRUE} (default), use the internal Rcpp
 implementation. If \code{FALSE}, use \pkg{glmmTMB}.}
       \item{\code{verbose}}{Whether to print progress messages.}
@@ -223,8 +377,8 @@ implementation. If \code{FALSE}, use \pkg{glmmTMB}.}
   \code{estimand = "marginal_mean_diff"} or \code{"marginal_ratio"}
   (set via \code{set_estimand()}), returns the g-computation
   marginal mean difference or log-scale marginal ratio of the
-  unconditional mean instead — see the class-level \code{@details}
-  for the formula. A pure post-fit transform of the same cached
+  unconditional mean instead — see the class description's
+  "Marginal (unconditional-mean) estimand" paragraph for the formula. A pure post-fit transform of the same cached
   fit, no refit.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
@@ -247,8 +401,14 @@ resampling paths.}
 \if{latex}{\out{\hypertarget{method-InferenceCountHurdlePoisson-compute_asymp_confidence_interval}{}}}
 \subsection{\code{InferenceCountHurdlePoisson$compute_asymp_confidence_interval()}}{
   Asymptotic confidence interval. Under the conditional
-  estimand, delegates to the shared zero-augmented count-model Wald/
-  bootstrap-fallback contract; under a marginal estimand, the
+  estimand, the interval of the test chosen with \code{set_testing_type()}:
+  score, gradient, likelihood-ratio and Bartlett-corrected
+  likelihood-ratio give the same interval as the matching
+  \code{compute_<type>_confidence_interval()} (before 1.0.6 every type
+  returned Wald, v1.0.6-TODO-413); the default Wald interval is \code{NA},
+  with the reason recorded and an \code{edi_wald_unavailable_warning}, when
+  the model standard error is unavailable (no bootstrap is substituted,
+  v1.0.6-TODO-380). Under a marginal estimand (Wald only), the
   delta-method interval computed by \code{compute_estimate()}. Calls
   \code{self$compute_estimate()} first (not \code{private$shared()}
   directly) so the estimand-aware cache is always current regardless

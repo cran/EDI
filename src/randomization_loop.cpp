@@ -20,7 +20,7 @@ NumericVector randomization_loop_cpp(
 
 // #ifdef _OPENMP
 //   if (num_cores > 1) {
-//     omp_set_num_threads(num_cores);
+//     configure the OpenMP thread count for this region;
 //   }
 // #endif
 
@@ -28,8 +28,8 @@ NumericVector randomization_loop_cpp(
 	{
 	// Each thread creates its own design and inference object copies
 	// This is done once per thread, not once per randomization iteration
-	SEXP thread_des_obj = duplicate_design_fn();
-	SEXP thread_inf_obj = duplicate_inference_fn();
+	RObject thread_des_obj = duplicate_design_fn();
+	RObject thread_inf_obj = duplicate_inference_fn();
 
 	// Create a list to pass both objects to the callback
 	List thread_objects = List::create(
@@ -42,6 +42,9 @@ NumericVector randomization_loop_cpp(
 		// Call R function to run one randomization iteration
 		// Each thread uses its own design and inference objects
 		NumericVector result = run_randomization_iteration_fn(thread_objects);
+		if (result.size() == 0) {
+			stop("run_randomization_iteration_fn must return a non-empty numeric vector.");
+		}
 		estimates[i] = result[0];
 	}
 	}

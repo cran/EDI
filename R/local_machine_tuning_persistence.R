@@ -19,7 +19,10 @@ NULL
 
 #' @keywords internal
 #' @noRd
-EDI_TUNING_SCHEMA_VERSION = 1L
+# 2 (v1.0.6-TODO-212): v1 policies were timed on continuous / proportion / survival
+# fixtures whose covariates were dropped as perfect predictors (fixed by
+# v1.0.6-TODO-204), so they are invalidated and re-tuned.
+EDI_TUNING_SCHEMA_VERSION = 2L
 
 #' @keywords internal
 #' @noRd
@@ -601,7 +604,10 @@ edi_tuning_import_saved_policies = function(quiet = FALSE) {
 	# faster core count available. Surface it once per session at load time,
 	# same as the hardware-changed notice above.
 	preferred_num_cores = obj$policy_diffs$parallel$preferred_num_cores
-	if (!is.null(preferred_num_cores)) {
+	# Not during R CMD INSTALL (which sets R_INSTALL_PKG for its lazy-load and
+	# test-load steps): an install log is not a session the user will act in,
+	# and the notice there reads like an install problem.
+	if (!is.null(preferred_num_cores) && !nzchar(Sys.getenv("R_INSTALL_PKG"))) {
 		say("EDI: this machine's saved tuning found parallel execution fastest at ", preferred_num_cores,
 		    " cores. This is not applied automatically -- call set_num_cores(", preferred_num_cores,
 		    ") to opt in.")

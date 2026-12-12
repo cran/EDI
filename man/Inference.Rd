@@ -10,6 +10,31 @@ This class takes a completed \code{Design} object as an input where this object
 contains data for a fully completed experiment (i.e. all treatment
 assignments were allocated and all responses were collected).
 }
+\section{Perfect predictors among the covariates}{
+
+At construction (or, if too few responses are recorded yet, lazily at the first
+fit) the object checks whether the response, on a scale suited to its type, is an
+exact linear function of the treatment and the covariates: \code{y} (continuous),
+\code{log y} over exact event times with every censored time's interval containing
+the fitted time (survival), \code{logit(y)} over interior values (proportion),
+\code{y} or \code{log1p(y)} (count), the 0/1 response (incidence) or the category
+codes (ordinal). The check is a least-squares residual check (residual sum of
+squares about 0 relative to the total), skipped when there are fewer than 5
+residual degrees of freedom. An exact fit on the treatment alone is a real
+treatment effect and is left alone. Otherwise the smallest set of covariate
+columns whose removal breaks the exact fit is dropped from the covariates this
+object uses (the treatment is never dropped; with several smallest sets, their
+union is dropped), and one warning of class \code{edi_perfect_predictor_warning}
+(fields \code{dropped}, \code{scales}) names them: in a randomized experiment this
+almost always means leakage (the outcome, or a variable measured after treatment,
+among the covariates). Every later estimate, interval, test and resampling
+replicate uses the reduced covariates. Only linear relations on that scale are
+caught. Separation (some combination of treatment and covariates splitting the
+outcomes) can happen by chance, so it is never handled here: classes warn about it
+but keep the covariates. Classes whose fit does not use the covariates skip the
+check.
+}
+
 \keyword{internal}
 \section{Active bindings}{
   \if{html}{\out{<div class="r6-active-bindings">}}
@@ -33,6 +58,7 @@ Defaults to the global budget unless overridden on the object.}
     \item \href{#method-Inference-is_nonestimable}{\code{Inference$is_nonestimable()}}
     \item \href{#method-Inference-get_nonestimable_reason}{\code{Inference$get_nonestimable_reason()}}
     \item \href{#method-Inference-get_nonestimable_stage}{\code{Inference$get_nonestimable_stage()}}
+    \item \href{#method-Inference-get_summary}{\code{Inference$get_summary()}}
     \item \href{#method-Inference-duplicate}{\code{Inference$duplicate()}}
     \item \href{#method-Inference-get_response}{\code{Inference$get_response()}}
     \item \href{#method-Inference-get_treatment}{\code{Inference$get_treatment()}}
@@ -40,10 +66,15 @@ Defaults to the global budget unless overridden on the object.}
     \item \href{#method-Inference-get_analysis_data}{\code{Inference$get_analysis_data()}}
     \item \href{#method-Inference-get_design_object}{\code{Inference$get_design_object()}}
     \item \href{#method-Inference-get_response_type}{\code{Inference$get_response_type()}}
+    \item \href{#method-Inference-get_procedure_validity}{\code{Inference$get_procedure_validity()}}
+    \item \href{#method-Inference-set_estimand}{\code{Inference$set_estimand()}}
+    \item \href{#method-Inference-get_estimand}{\code{Inference$get_estimand()}}
+    \item \href{#method-Inference-get_supported_estimands}{\code{Inference$get_supported_estimands()}}
     \item \href{#method-Inference-get_model_formula}{\code{Inference$get_model_formula()}}
     \item \href{#method-Inference-set_optimization_alg}{\code{Inference$set_optimization_alg()}}
     \item \href{#method-Inference-get_optimization_alg}{\code{Inference$get_optimization_alg()}}
     \item \href{#method-Inference-set_seed}{\code{Inference$set_seed()}}
+    \item \href{#method-Inference-clear_randomization_cache}{\code{Inference$clear_randomization_cache()}}
     \item \href{#method-Inference-clone}{\code{Inference$clone()}}
   }
 }
@@ -82,7 +113,8 @@ intervention.}
       \item{\code{model_formula}}{Optional formula for covariate adjustment. If \code{NULL} (default),
 the formula from the design object is used and its pre-computed design matrix is
 reused. If a formula is provided, a new design matrix is constructed from the
-design's imputed covariates.}
+design's imputed covariates. An \code{offset()} term is refused with an
+error: offsets are not supported yet.}
       \item{\code{smart_cold_start_default}}{Whether to use smart cold start values by default for
 likelihood-based models. Explicit starts always override this object-level policy.
 \code{NULL} (default) consults the global cold-start dispatch policy.}
@@ -294,6 +326,27 @@ result as non-estimable.
 }
 
 \if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-Inference-get_summary"></a>}}
+\if{latex}{\out{\hypertarget{method-Inference-get_summary}{}}}
+\subsection{\code{Inference$get_summary()}}{
+  Prints a coefficient summary table (Estimate / Std. Error /
+statistic / p-value) for the most recent fit and returns it invisibly. Works for
+every inference class: model-based classes show the full coefficient table when
+coefficient names and a covariance matrix are available, otherwise (including
+classes without a fitted model, such as randomization-only classes) a one-row
+treatment summary. Pieces that are unavailable (e.g. a Wald standard error) are
+shown as \code{NA}; this method never errors because one is missing.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Inference$get_summary()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Invisibly, the printed summary as a numeric matrix.
+  }
+}
+
+\if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Inference-duplicate"></a>}}
 \if{latex}{\out{\hypertarget{method-Inference-duplicate}{}}}
 \subsection{\code{Inference$duplicate()}}{
@@ -361,8 +414,10 @@ R6 inference classes. Treatment is encoded as 0/1.
   Return the processed covariate matrix used by inference extension classes.
 
 This accessor returns the design object's model-matrix covariates, after
-the package's missingness handling and encoding. It may be \code{NULL} if
-no covariates are available.
+the package's missingness handling and encoding, minus any columns
+dropped by the perfect-predictor check (so it can have fewer columns
+than the design object's own matrix). It may be \code{NULL} if no
+covariates are available.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{Inference$get_covariates()}
@@ -429,6 +484,104 @@ classes should use this method instead of \code{private$des_obj}.
 }
 
 \if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-Inference-get_procedure_validity"></a>}}
+\if{latex}{\out{\hypertarget{method-Inference-get_procedure_validity}{}}}
+\subsection{\code{Inference$get_procedure_validity()}}{
+  Look up what EDI's validity registry says about the inference
+  procedures this object supports by default (or a chosen subset): the
+  regime (\code{"asymptotic"} or \code{"finite_sample"}), the expected
+  order of the size error, the effective-sample-size rule together with
+  its realised value for this object's data, the regularity of the
+  problem, and the basis and reference of each claim. Nothing is fitted.
+  The same lookup without data is
+  \code{\link{get_inference_procedure_validity}()}.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Inference$get_procedure_validity(procedure = NULL)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{procedure}}{\code{NULL} (default) for every supported procedure, or
+procedure labels as used in the \code{method} column of
+\code{\link[=InferenceSuite]{run_all_inference}()} results (e.g. \code{"wald"}).}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A list with \code{expectation} (a data frame, one row per
+  procedure, see \code{\link{get_inference_procedure_validity}()}),
+  \code{measured} (\code{NULL}: no measured calibration values are
+  shipped yet) and \code{measured_note}.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-Inference-set_estimand"></a>}}
+\if{latex}{\out{\hypertarget{method-Inference-set_estimand}{}}}
+\subsection{\code{Inference$set_estimand()}}{
+  Change the target estimand. Only classes that compose the
+  \code{\link[EDI:InferenceMarginalEstimand]{MarginalEstimand}} component
+  (capability \code{"marginal_estimand"}) can do this; they replace this
+  method with their own. On every other class it stops with an error of
+  class \code{"edi_estimand_not_supported"}.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Inference$set_estimand(estimand)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{estimand}}{Ignored here; see the
+\code{\link[EDI:InferenceMarginalEstimand]{MarginalEstimand}} version.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Does not return; always signals an error.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-Inference-get_estimand"></a>}}
+\if{latex}{\out{\hypertarget{method-Inference-get_estimand}{}}}
+\subsection{\code{Inference$get_estimand()}}{
+  The current target estimand. On classes without the
+  \code{\link[EDI:InferenceMarginalEstimand]{MarginalEstimand}} component
+  this is always \code{"conditional"}: the class reports only its
+  default treatment effect.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Inference$get_estimand()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A character scalar.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-Inference-get_supported_estimands"></a>}}
+\if{latex}{\out{\hypertarget{method-Inference-get_supported_estimands}{}}}
+\subsection{\code{Inference$get_supported_estimands()}}{
+  The estimands this object can be switched to with
+  \code{set_estimand()}. Classes without the
+  \code{\link[EDI:InferenceMarginalEstimand]{MarginalEstimand}} component
+  cannot switch, so this stops with an error of class
+  \code{"edi_estimand_not_supported"}.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Inference$get_supported_estimands()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Does not return on classes without the component.
+  }
+}
+
+\if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Inference-get_model_formula"></a>}}
 \if{latex}{\out{\hypertarget{method-Inference-get_model_formula}{}}}
 \subsection{\code{Inference$get_model_formula()}}{
@@ -448,6 +601,7 @@ classes should use this method instead of \code{private$des_obj}.
 \if{latex}{\out{\hypertarget{method-Inference-set_optimization_alg}{}}}
 \subsection{\code{Inference$set_optimization_alg()}}{
   Set the optimizer used by likelihood-based inference implementations.
+  Changing the optimizer clears the object's cached results.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{Inference$set_optimization_alg(
@@ -460,11 +614,22 @@ classes should use this method instead of \code{private$des_obj}.
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{optimization_alg}}{The optimizer name. Valid values are configured by
-the concrete inference class.}
-      \item{\code{allow_irls}}{Whether to allow IRLS (Iteratively Reweighted Least Squares)
-as a fallback or primary optimization algorithm.}
-      \item{\code{default}}{The default optimizer to use if none is specified.}
+      \item{\code{optimization_alg}}{The optimizer name: \code{"newton_raphson"} or
+\code{"lbfgs"}, plus \code{"irls"} when IRLS is allowed (see
+\code{allow_irls}). Unambiguous abbreviations (e.g. \code{"newton"}) are
+accepted via \code{\link[base]{match.arg}}; any other value is an error.
+\code{NULL} (the default) selects \code{default}.}
+      \item{\code{allow_irls}}{Whether \code{"irls"} (Iteratively Reweighted Least Squares)
+is an accepted value. Defaults to the object's current setting, which the
+class constructor sets (\code{TRUE} only for classes with an IRLS fit, such
+as \code{InferenceIncidLogRegr} and \code{InferenceIncidProbitRegr}).}
+      \item{\code{default}}{The optimizer used when \code{optimization_alg} is
+\code{NULL}. When missing or \code{NULL} it comes from the optimization
+dispatch policy for this class (see
+\code{\link{get_optimization_dispatch_policy}} and
+\code{\link{set_optimization_dispatch_policy}}): \code{"newton_raphson"}
+unless the policy names another optimizer for the class (for example
+\code{"lbfgs"} for \code{InferenceSurvivalWeibullRegr}).}
     }
     \if{html}{\out{</div>}}
   }
@@ -489,7 +654,14 @@ as a fallback or primary optimization algorithm.}
 \if{html}{\out{<a id="method-Inference-set_seed"></a>}}
 \if{latex}{\out{\hypertarget{method-Inference-set_seed}{}}}
 \subsection{\code{Inference$set_seed()}}{
-  Set the seed for reproducibility.
+  Set the seed for reproducibility. The seed governs the
+  parallel resampling workers and the randomization-test draws
+  (\code{compute_rand_two_sided_pval()}, \code{compute_rand_confidence_interval()}):
+  the randomization permutations are drawn from this seed (falling back to the
+  design's own \code{seed} when none is set here), inside a save/restore of the
+  caller's global \code{.Random.seed}, and the seed is part of the design-level
+  permutation-cache key. Without any seed the draws come from the global RNG
+  stream at the first call and are then cached on the design.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{Inference$set_seed(seed)}
@@ -501,6 +673,23 @@ as a fallback or primary optimization algorithm.}
       \item{\code{seed}}{Integer seed for reproducibility.}
     }
     \if{html}{\out{</div>}}
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-Inference-clear_randomization_cache"></a>}}
+\if{latex}{\out{\hypertarget{method-Inference-clear_randomization_cache}{}}}
+\subsection{\code{Inference$clear_randomization_cache()}}{
+  Drop the design-level cache of randomization permutations
+  (shared by every inference object built on this design), so the next
+  randomization p-value / confidence interval redraws its permutations.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Inference$clear_randomization_cache()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    \code{self}, invisibly.
   }
 }
 

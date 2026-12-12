@@ -240,15 +240,14 @@ code > span.er { color: #a61717; background-color: #e3d2d2; }
 
 
 <p>This page collects the symbols and naming conventions used
-consistently across EDI’s <code>Design*</code>/<code>Inference*</code>
-R6 classes and their C++/Python backends, so individual
-<code>roxygen2</code>/docstring entries can link here instead of
-re-deriving notation locally. Where a symbol’s meaning is genuinely
-family-specific (e.g. <span class="math inline">\(\alpha\)</span> means
-something different for a proportional-odds ordinal model than for a
-confidence level), that is called out explicitly rather than papered
-over — EDI does not reuse a symbol across two unrelated meanings without
-flagging it.</p>
+consistently across the <code>Design*</code>/<code>Inference*</code> R6
+classes of EDI (Experimental Design and Inference) and their C++/Python
+backends, so individual <code>roxygen2</code>/docstring entries can link
+here instead of re-deriving notation locally. Where a symbol’s meaning
+is genuinely family-specific (e.g. <span class="math inline">\(\alpha\)</span> means something different for a
+proportional-odds ordinal model than for a confidence level), that is
+called out explicitly rather than papered over — EDI does not reuse a
+symbol across two unrelated meanings without flagging it.</p>
 <div id="sample-covariates-and-the-design-matrix" class="section level2">
 <h2>Sample, covariates, and the design matrix</h2>
 <table>
@@ -336,11 +335,9 @@ convention.</td>
 <tr class="even">
 <td><code>SimulationFramework</code> custom hooks</td>
 <td><code>custom_apply_treatment_and_noise</code>/<code>make_estimand_fn</code>
-receive <code>w</code> in <span class="math inline">\(\{-1,+1\}\)</span>
-format for historical reasons specific to that framework’s internal DGP
-machinery; convert with <code>(w+1)/2</code> to get the <span class="math inline">\(\{0,1\}\)</span> convention used everywhere else.
-This is a documented, isolated exception, not evidence the package-wide
-convention is inconsistent.</td>
+receive <code>w</code> in the same <span class="math inline">\(\{0,1\}\)</span> convention used everywhere else
+(1 = treatment, 0 = control), as <code>?SimulationFramework</code> says;
+no conversion is needed.</td>
 </tr>
 </tbody>
 </table>

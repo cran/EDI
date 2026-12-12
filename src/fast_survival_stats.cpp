@@ -8,6 +8,10 @@ inline bool R_IsNA(double x) { return std::isnan(x); }
 #include <omp.h>
 #endif
 #endif
+// EDI_KERNEL_NUM_THREADS() for the OpenMP pragma below; every other kernel
+// gets it transitively via _helper_functions_core.h, which this file does
+// not include.
+#include "omp_policy.h"
 #include <algorithm> // for std::sort
 #include <cmath>
 #include <limits>
@@ -42,8 +46,22 @@ inline bool any_nan_time(const double* x, int n) {
 }
 
 // Compute KM median or RMST for one sorted group; utimes/sprobs are reused across calls.
+inline double rmst_from_km(const std::vector<double>& times,
+                           const std::vector<double>& survival_probs,
+                           double tau) {
+    double rmst = 0.0;
+    for (size_t i = 0; i < times.size() && times[i] < tau; ++i) {
+        const double interval_end = (i + 1 < times.size())
+            ? std::min(times[i + 1], tau)
+            : tau;
+        rmst += survival_probs[i] * (interval_end - times[i]);
+    }
+    return rmst;
+}
+
 inline double km_stat_inline(SurvEntry* grp, int ng, bool do_rmst,
-                              std::vector<double>& utimes, std::vector<double>& sprobs) {
+                              std::vector<double>& utimes, std::vector<double>& sprobs,
+                              double rmst_tau = NA_REAL) {
     if (ng == 0) return NA_REAL;
     for (int i = 0; i < ng; ++i) if (std::isnan(grp[i].time)) return NA_REAL;
     std::sort(grp, grp + ng, [](const SurvEntry& a, const SurvEntry& b){ return a.time < b.time; });
@@ -71,14 +89,10 @@ inline double km_stat_inline(SurvEntry* grp, int ng, bool do_rmst,
         }
         return NA_REAL;
     } else {
-        // RMST: area under the KM curve (trapezoidal integration)
-        double rmst = 0.0;
-        const int sz = (int)utimes.size();
-        for (int i = 0; i + 1 < sz; ++i)
-            rmst += sprobs[i] * (utimes[i+1] - utimes[i]);
-        if (sz > 1)
-            rmst += sprobs.back() * (grp[ng-1].time - utimes.back());
-        return rmst;
+        const double tau = std::isfinite(rmst_tau)
+            ? std::min(rmst_tau, grp[ng - 1].time)
+            : grp[ng - 1].time;
+        return rmst_from_km(utimes, sprobs, tau);
     }
 }
 
@@ -89,9 +103,11 @@ inline double km_stat_inline(SurvEntry* grp, int ng, bool do_rmst,
 // of SEXP, so a separate Python binding translation unit can call it
 // (and get_survival_stat_diff_result below, in the same TU, avoiding that
 // function's wrap()/SEXP round-trip through get_survival_stat_for_group).
-double get_survival_stat_for_group_result(const Eigen::Ref<const Eigen::VectorXd>& y,
-                                          const Eigen::Ref<const Eigen::VectorXi>& dead,
-                                          const std::string& requested_stat) {
+static double get_survival_stat_for_group_result_at_tau(
+        const Eigen::Ref<const Eigen::VectorXd>& y,
+        const Eigen::Ref<const Eigen::VectorXi>& dead,
+        const std::string& requested_stat,
+        double rmst_tau) {
     int n = static_cast<int>(y.size());
     if (n == 0) return NA_REAL;
     // See any_nan_time() above: NaN times hang the group walk and break the
@@ -150,17 +166,19 @@ double get_survival_stat_for_group_result(const Eigen::Ref<const Eigen::VectorXd
         }
         return NA_REAL;
     } else if (requested_stat == "restricted_mean") {
-        double restricted_mean = 0.0;
-        for (size_t i = 0; i < unique_times.size() - 1; ++i) {
-            restricted_mean += survival_probs[i] * (unique_times[i + 1] - unique_times[i]);
-        }
-        if (unique_times.size() > 1) {
-            restricted_mean += survival_probs.back() * (subjects.back().time - unique_times.back());
-        }
-        return restricted_mean;
+        const double tau = std::isfinite(rmst_tau)
+            ? std::min(rmst_tau, subjects.back().time)
+            : subjects.back().time;
+        return rmst_from_km(unique_times, survival_probs, tau);
     }
 
     return NA_REAL;
+}
+
+double get_survival_stat_for_group_result(const Eigen::Ref<const Eigen::VectorXd>& y,
+                                          const Eigen::Ref<const Eigen::VectorXi>& dead,
+                                          const std::string& requested_stat) {
+    return get_survival_stat_for_group_result_at_tau(y, dead, requested_stat, NA_REAL);
 }
 
 // Portable (EDI_CORE_ONLY-safe) sibling of get_survival_stat_diff below.
@@ -185,8 +203,16 @@ double get_survival_stat_diff_result(const Eigen::Ref<const Eigen::VectorXd>& y,
     Eigen::Map<const Eigen::VectorXd> y_treatment(y_treatment_std.data(), y_treatment_std.size());
     Eigen::Map<const Eigen::VectorXi> dead_treatment(dead_treatment_std.data(), dead_treatment_std.size());
 
-    double stat_control = get_survival_stat_for_group_result(y_control, dead_control, requested_stat);
-    double stat_treatment = get_survival_stat_for_group_result(y_treatment, dead_treatment, requested_stat);
+    double shared_tau = NA_REAL;
+    if (requested_stat == "restricted_mean" && !y_control_std.empty() && !y_treatment_std.empty()) {
+        shared_tau = std::min(
+            *std::max_element(y_control_std.begin(), y_control_std.end()),
+            *std::max_element(y_treatment_std.begin(), y_treatment_std.end()));
+    }
+    double stat_control = get_survival_stat_for_group_result_at_tau(
+        y_control, dead_control, requested_stat, shared_tau);
+    double stat_treatment = get_survival_stat_for_group_result_at_tau(
+        y_treatment, dead_treatment, requested_stat, shared_tau);
 
     if (R_IsNA(stat_treatment) || R_IsNA(stat_control)) return NA_REAL;
     return stat_treatment - stat_control;
@@ -281,16 +307,7 @@ double get_survival_stat_for_group(SEXP y, SEXP dead, std::string requested_stat
         }
         return NA_REAL; // Median is not estimable before the last observation time
     } else if (requested_stat == "restricted_mean") {
-        double restricted_mean = 0.0;
-        for (size_t i = 0; i < unique_times.size() - 1; ++i) {
-            restricted_mean += survival_probs[i] * (unique_times[i+1] - unique_times[i]);
-        }
-        // Add the last interval
-        if (unique_times.size() > 1){
-             restricted_mean += survival_probs.back() * (subjects.back().time - unique_times.back());
-        }
-
-        return restricted_mean;
+        return rmst_from_km(unique_times, survival_probs, subjects.back().time);
     }
 
     return NA_REAL; // Should not be reached
@@ -343,14 +360,20 @@ double get_survival_stat_diff(SEXP y, SEXP dead, SEXP w, std::string requested_s
         dead_treatment_std.push_back(dead_vec_coerced[idx]);
     }
 
-    double stat_control = get_survival_stat_for_group_result(
+    double shared_tau = NA_REAL;
+    if (requested_stat == "restricted_mean" && !y_control_std.empty() && !y_treatment_std.empty()) {
+        shared_tau = std::min(
+            *std::max_element(y_control_std.begin(), y_control_std.end()),
+            *std::max_element(y_treatment_std.begin(), y_treatment_std.end()));
+    }
+    double stat_control = get_survival_stat_for_group_result_at_tau(
         Eigen::Map<const Eigen::VectorXd>(y_control_std.data(), y_control_std.size()),
         Eigen::Map<const Eigen::VectorXi>(dead_control_std.data(), dead_control_std.size()),
-        requested_stat);
-    double stat_treatment = get_survival_stat_for_group_result(
+        requested_stat, shared_tau);
+    double stat_treatment = get_survival_stat_for_group_result_at_tau(
         Eigen::Map<const Eigen::VectorXd>(y_treatment_std.data(), y_treatment_std.size()),
         Eigen::Map<const Eigen::VectorXi>(dead_treatment_std.data(), dead_treatment_std.size()),
-        requested_stat);
+        requested_stat, shared_tau);
 
     if (R_IsNA(stat_treatment) || R_IsNA(stat_control)) {
         return NA_REAL;
@@ -360,22 +383,21 @@ double get_survival_stat_diff(SEXP y, SEXP dead, SEXP w, std::string requested_s
 }
 
 
-//' Calculates standard variance using the formula from Uno et al
-//'
-//' \eqn{Var(RMST) = \sum_j A(t_j)^2 d_j / (n_j (n_j - d_j))}
-//' where \eqn{A(t_j) = \int_{t_j}^{\tau} S(u) du} is the remaining area under the KM
-//' curve from event time \eqn{t_j} to the last observation \eqn{\tau}.
-//' Here \eqn{d_j} is the number of events at \eqn{t_j}, and \eqn{n_j}
-//' is the number at risk just before \eqn{t_j}.
-//' Terms where n_j == d_j are omitted: S drops to 0 there, so A(t_j) = 0 and the
-//' contribution is 0 in the limit regardless of the undefined Greenwood denominator.
-//'
-//' @param y Numeric vector of survival times.
-//' @param dead Integer vector of event indicators (1=event, 0=censored).
-//' @return The standard error of the restricted mean.
-//' @keywords internal
-// [[Rcpp::export]]
-double get_restricted_mean_se_for_group(SEXP y, SEXP dead) {
+// Calculates standard variance using the formula from Uno et al
+//
+// \eqn{Var(RMST) = \sum_j A(t_j)^2 d_j / (n_j (n_j - d_j))}
+// where \eqn{A(t_j) = \int_{t_j}^{\tau} S(u) du} is the remaining area under the KM
+// curve from event time \eqn{t_j} to the last observation \eqn{\tau}.
+// Here \eqn{d_j} is the number of events at \eqn{t_j}, and \eqn{n_j}
+// is the number at risk just before \eqn{t_j}.
+// Terms where n_j == d_j are omitted: S drops to 0 there, so A(t_j) = 0 and the
+// contribution is 0 in the limit regardless of the undefined Greenwood denominator.
+//
+// @param y Numeric vector of survival times.
+// @param dead Integer vector of event indicators (1=event, 0=censored).
+// @return The standard error of the restricted mean.
+// @keywords internal
+static double get_restricted_mean_se_for_group_at_tau(SEXP y, SEXP dead, double rmst_tau) {
 	IntegerVector dead_r_coerced(dead); Eigen::Map<const Eigen::VectorXi> dead_vec_coerced(dead_r_coerced.begin(), dead_r_coerced.size());
 	NumericVector y_r_coerced(y); Eigen::Map<const Eigen::VectorXd> y_vec_coerced(y_r_coerced.begin(), y_r_coerced.size());
 
@@ -397,7 +419,9 @@ double get_restricted_mean_se_for_group(SEXP y, SEXP dead) {
         return a.time < b.time;
     });
 
-    double tau = subjects.back().time;
+    const double tau = std::isfinite(rmst_tau)
+        ? std::min(rmst_tau, subjects.back().time)
+        : subjects.back().time;
 
     // Build KM event table: one entry per unique event time
     struct EventInfo { double time; double S_after; int n_j; int d_j; };
@@ -412,7 +436,7 @@ double get_restricted_mean_se_for_group(SEXP y, SEXP dead) {
             if (subjects[j].status == 1) d++;
             j++;
         }
-        if (d > 0) {
+        if (d > 0 && t < tau) {
             S *= (1.0 - (double)d / n_at_risk);
             events.push_back({t, S, n_at_risk, d});
         }
@@ -442,6 +466,11 @@ double get_restricted_mean_se_for_group(SEXP y, SEXP dead) {
     }
 
     return sqrt(rmst_var);
+}
+
+// [[Rcpp::export]]
+double get_restricted_mean_se_for_group(SEXP y, SEXP dead) {
+    return get_restricted_mean_se_for_group_at_tau(y, dead, NA_REAL);
 }
 
 //' Calculates the standard error of the difference in restricted mean survival times
@@ -484,10 +513,19 @@ double get_restricted_mean_se_diff(SEXP y, SEXP dead, SEXP w) {
         dead_treatment_std.push_back(dead_vec_coerced[idx]);
     }
 
-    double se_control = get_restricted_mean_se_for_group(
-        wrap(y_control_std), wrap(dead_control_std));
-    double se_treatment = get_restricted_mean_se_for_group(
-        wrap(y_treatment_std), wrap(dead_treatment_std));
+    if (y_control_std.empty() || y_treatment_std.empty()) return NA_REAL;
+    const double shared_tau = std::min(
+        *std::max_element(y_control_std.begin(), y_control_std.end()),
+        *std::max_element(y_treatment_std.begin(), y_treatment_std.end()));
+    // Name each wrapped vector so it stays protected while the next one allocates.
+    NumericVector y_control_r = wrap(y_control_std);
+    IntegerVector dead_control_r = wrap(dead_control_std);
+    NumericVector y_treatment_r = wrap(y_treatment_std);
+    IntegerVector dead_treatment_r = wrap(dead_treatment_std);
+    double se_control = get_restricted_mean_se_for_group_at_tau(
+        y_control_r, dead_control_r, shared_tau);
+    double se_treatment = get_restricted_mean_se_for_group_at_tau(
+        y_treatment_r, dead_treatment_r, shared_tau);
 
     if (R_IsNA(se_treatment) || R_IsNA(se_control)) {
         return NA_REAL;
@@ -497,11 +535,32 @@ double get_restricted_mean_se_diff(SEXP y, SEXP dead, SEXP w) {
 }
 
 
-//' Parallel BRT kernel for KM-diff (median) and RMST-diff.
+//' Parallel BRT kernel for KM-diff (median) and RMST-diff
+//'
 //' Each replicate resamples rows i_mat(.,b) and pairs them with assignment w_mat(.,b).
 //' Sharp-null shift is multiplicative on treated times (exp(delta)). Uses an inline
 //' pure-C++ KM calculator — no R objects inside the loop, so OpenMP is safe.
+//' @param y0 Numeric vector of (effective) survival times; must not contain
+//'   \code{NA}/\code{NaN}.
+//' @param dead Integer vector of event indicators (1 = event, 0 = censored), same
+//'   length as \code{y0}.
+//' @param i_mat Integer matrix (n x nsim) of 1-based row indices into \code{y0}/\code{dead}:
+//'   column \code{b} is the resample for replicate \code{b}.
+//' @param w_mat Integer matrix (n x nsim) of 0/1 treatment assignments, paired by
+//'   position with the rows of \code{i_mat}.
+//' @param delta Null shift on the log-time scale: treated times are multiplied by
+//'   \code{exp(delta)}.
 //' @param do_rmst TRUE for RMST-diff, FALSE for median (KM-diff).
+//' @param noise_mat Optional numeric matrix (n x nsim) added to the resampled times;
+//'   \code{NULL} or a zero-length matrix means no noise.
+//' @param num_cores Number of OpenMP threads.
+//' @param rmst_tau Optional user RMST horizon (v1.0.5-TODO-108). \code{NA} (default) keeps the
+//'   shared horizon \code{min(arm maxima)}; a finite value uses
+//'   \code{min(rmst_tau, arm maxima)} (equivalent to right-truncating at tau).
+//'   Ignored when \code{do_rmst} is FALSE.
+//' @return Numeric vector of length \code{ncol(i_mat)}: per replicate, the treated
+//'   minus control KM median (or RMST), \code{NA} when an arm is empty or either
+//'   statistic is not finite.
 //' @keywords internal
 // [[Rcpp::export]]
 NumericVector compute_survival_stat_diff_rand_bootstrap_parallel_cpp(
@@ -512,7 +571,8 @@ NumericVector compute_survival_stat_diff_rand_bootstrap_parallel_cpp(
     double delta,
     bool do_rmst,
     Rcpp::Nullable<Rcpp::NumericMatrix> noise_mat,
-    int num_cores) {
+    int num_cores,
+    double rmst_tau = NA_REAL) {
 
   const int n = i_mat.nrow();
   const int nsim = i_mat.ncol();
@@ -523,6 +583,9 @@ NumericVector compute_survival_stat_diff_rand_bootstrap_parallel_cpp(
     Rcpp::stop("compute_survival_stat_diff_rand_bootstrap_parallel_cpp: y0 contains "
                "NA/NaN event times; survival kernels require finite (effective) times.");
   }
+  if (do_rmst && std::isfinite(rmst_tau) && rmst_tau <= 0.0) {
+    Rcpp::stop("compute_survival_stat_diff_rand_bootstrap_parallel_cpp: rmst_tau must be positive.");
+  }
   std::vector<double> results_vec(nsim, NA_REAL);
   const double* y0_ptr = y0.begin();
   const int* dead_ptr = dead.begin();
@@ -531,19 +594,14 @@ NumericVector compute_survival_stat_diff_rand_bootstrap_parallel_cpp(
   double* res_ptr = results_vec.data();
   const double mult = std::exp(delta);
 
-  const bool has_noise = noise_mat.isNotNull();
+  // An empty (0-length) matrix, e.g. matrix(0, 0, 0), is Nullable::isNotNull() == TRUE
+  // but has no data: treat it as absent so noise_ptr[b * n + i] is never read OOB.
   NumericMatrix noise_m;
-  const double* noise_ptr = nullptr;
-  if (has_noise) {
-    noise_m = NumericMatrix(noise_mat);
-    noise_ptr = noise_m.begin();
-  }
+  if (noise_mat.isNotNull()) noise_m = NumericMatrix(noise_mat);
+  const bool has_noise = noise_m.size() > 0;
+  const double* noise_ptr = has_noise ? noise_m.begin() : nullptr;
 
-#ifdef _OPENMP
-  omp_set_num_threads(num_cores);
-#endif
-
-#pragma omp parallel if(num_cores > 1)
+#pragma omp parallel if(EDI_KERNEL_NUM_THREADS(num_cores) > 1) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
   {
     // Per-thread reusable buffers: avoids heap allocation in the hot loop
     std::vector<SurvEntry> y_t(n), y_c(n);
@@ -571,8 +629,19 @@ NumericVector compute_survival_stat_diff_rand_bootstrap_parallel_cpp(
         }
       }
       if (nt == 0 || nc == 0) continue;
-      double stat_t = km_stat_inline(y_t.data(), nt, do_rmst, utimes_t, sprobs_t);
-      double stat_c = km_stat_inline(y_c.data(), nc, do_rmst, utimes_c, sprobs_c);
+      double shared_tau = NA_REAL;
+      if (do_rmst) {
+        double max_t = y_t[0].time, max_c = y_c[0].time;
+        for (int i = 1; i < nt; ++i) max_t = std::max(max_t, y_t[i].time);
+        for (int i = 1; i < nc; ++i) max_c = std::max(max_c, y_c[i].time);
+        shared_tau = std::min(max_t, max_c);
+        // TODO-108: a user horizon can only shorten the shared horizon.
+        if (std::isfinite(rmst_tau)) shared_tau = std::min(shared_tau, rmst_tau);
+      }
+      double stat_t = km_stat_inline(
+        y_t.data(), nt, do_rmst, utimes_t, sprobs_t, shared_tau);
+      double stat_c = km_stat_inline(
+        y_c.data(), nc, do_rmst, utimes_c, sprobs_c, shared_tau);
       if (std::isfinite(stat_t) && std::isfinite(stat_c))
         res_ptr[b] = stat_t - stat_c;
     }
@@ -584,7 +653,7 @@ NumericVector compute_survival_stat_diff_rand_bootstrap_parallel_cpp(
 // BRT variant of the KM survival-statistic difference (median or restricted mean):
 // each replicate b resamples rows i_mat(., b) and pairs them with the fresh assignment
 // w_mat(., b); the sharp-null shift is multiplicative on the treated times (delta on the
-// log scale). Serial: get_survival_stat_for_group allocates R objects, which is not
+// log scale). Serial: the SEXP wrapper get_survival_stat_for_group allocates R objects, which is not
 // thread-safe; the win over the R paths is eliminating per-replicate object duplication.
 // [[Rcpp::export]]
 NumericVector compute_survival_stat_diff_rand_bootstrap_serial_cpp(
@@ -626,14 +695,20 @@ NumericVector compute_survival_stat_diff_rand_bootstrap_serial_cpp(
       }
     }
     if (y_t.empty() || y_c.empty()) continue;
-    const double stat_t = get_survival_stat_for_group_result(
+    double shared_tau = NA_REAL;
+    if (requested_stat == "restricted_mean") {
+      shared_tau = std::min(
+        *std::max_element(y_t.begin(), y_t.end()),
+        *std::max_element(y_c.begin(), y_c.end()));
+    }
+    const double stat_t = get_survival_stat_for_group_result_at_tau(
       Eigen::Map<const Eigen::VectorXd>(y_t.data(), y_t.size()),
       Eigen::Map<const Eigen::VectorXi>(d_t.data(), d_t.size()),
-      requested_stat);
-    const double stat_c = get_survival_stat_for_group_result(
+      requested_stat, shared_tau);
+    const double stat_c = get_survival_stat_for_group_result_at_tau(
       Eigen::Map<const Eigen::VectorXd>(y_c.data(), y_c.size()),
       Eigen::Map<const Eigen::VectorXi>(d_c.data(), d_c.size()),
-      requested_stat);
+      requested_stat, shared_tau);
     if (std::isfinite(stat_t) && std::isfinite(stat_c)) results[b] = stat_t - stat_c;
   }
 

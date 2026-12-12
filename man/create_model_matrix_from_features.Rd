@@ -15,8 +15,10 @@ create_model_matrix_from_features(formula, data)
 }
 \value{
 A numeric matrix with \code{nrow(data)} rows and one column per retained,
-  full-rank expanded covariate term (no intercept column). Has zero columns if
-  \code{data} has zero columns.
+  full-rank expanded covariate term (no intercept column). If \code{data} has zero
+  columns, a logical-storage \code{nrow(data) x 0} matrix instead. If \code{data}
+  still contains \code{NA}s, \code{model.matrix} may drop those rows, so fewer than
+  \code{nrow(data)} rows can be returned.
 }
 \description{
 Expands \code{formula} against \code{data} (via \code{\link[stats]{model.matrix}}) into
@@ -29,7 +31,7 @@ user-facing formula/data-frame representation to a numeric matrix the C++ backen
 consume.
 }
 \details{
-\strong{What it does.} (1) If \code{data} has zero columns, returns a numeric
+\strong{What it does.} (1) If \code{data} has zero columns, returns a logical-storage
 \code{nrow(data) x 0} matrix immediately (no covariates to expand). (2) Otherwise calls
 \code{\link[stats]{model.matrix}(formula, data = data)}, which performs standard
 formula expansion: factor variables are dummy-coded against their reference level (the

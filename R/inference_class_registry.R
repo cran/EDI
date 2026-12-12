@@ -117,6 +117,216 @@ inference_is_log_hazard_ratio_class = function(name) {
 		name %in% EDI_LOG_HAZARD_RATIO_INFERENCE_CLASSES
 }
 
+# TODO-119 (2026-10-22): classes whose estimand is a raw-scale quantity (a mean
+# difference of the proportion / count / ordinal score, or a rank / probability
+# effect) for EVERY response type they support, so the generic randomization CI
+# -- which inverts a logit shift (proportion), a log shift (count) or an
+# additive shift of the integer levels (ordinal) -- can never return bounds on
+# the estimand's own scale. Excluded from the `randomization_ci` capability and
+# refused on a direct call. Classes that also serve continuous responses
+# (e.g. InferenceAllSimpleAverageDiff) keep the capability and are refused per
+# response type by `inference_randomization_ci_scale_mismatch()`.
+EDI_RAND_CI_SHIFT_SCALE_MISMATCH_CLASSES = c(
+	"InferencePropGCompMeanDiff",
+	"InferenceOrdinalGCompMeanDiff",
+	"InferenceOrdinalJonckheereTerpstraTest",
+	"InferenceOrdinalPairedSignTest",
+	"InferenceOrdinalRidit"
+)
+
+# G4-C R4A (2026-10-25): classes whose randomization-bootstrap CI (every type:
+# percentile, studentized, symmetric-percentile-t, smoothed) inverts a shift on a
+# different scale than compute_estimate(). For RestrictedMeanDiff the survival
+# shift is multiplicative in time (transform "log"), so the bounds are for a
+# log-time ratio, not the RMST difference (R4 measured the mismatch; the class
+# already refuses the plain randomization CI for the same reason). No shift of
+# censored times moves the RMST difference by exactly delta, so there is no
+# drop-in fix. Excluded from the `randomization_bootstrap_ci` capability and
+# refused on a direct call; the randomization-bootstrap p-value at delta = 0 stays.
+EDI_RAND_BOOTSTRAP_CI_SCALE_MISMATCH_CLASSES = c(
+	"InferenceSurvivalRestrictedMeanDiff"
+)
+
+inference_stop_rand_bootstrap_ci_scale_mismatch = function(class_name) {
+	stop(structure(
+		class = c("edi_rand_bootstrap_ci_scale_mismatch_refused", "error", "condition"),
+		list(call = NULL, message = paste0(
+			"Randomization-bootstrap confidence intervals are not supported for ", class_name,
+			": the interval inverts a multiplicative (log-time) shift of the survival response, so its ",
+			"bounds are for a log-time ratio, not the restricted-mean-survival-time difference this class ",
+			"estimates. Use compute_asymp_confidence_interval() or compute_bootstrap_confidence_interval(). ",
+			"The randomization and randomization-bootstrap p-values at delta = 0 remain available."
+		))
+	))
+}
+
+# v1.0.6-TODO-184: under a marginal estimand (set_estimand(), e.g.
+# "marginal_mean_diff" on the response's natural scale) the randomization CI
+# and the randomization-bootstrap CI still impose the sharp null as a shift on
+# the transform scale (logit for proportion, log for count), so the inverted
+# delta bounds are not bounds on the marginal estimand. Measured on ZOIB
+# (n = 80, interior y): marginal estimate 0.17, Wald CI [0.11, 0.23], but the
+# randomization p-value is >= 0.05 only for logit shifts near 0.6-1.0, and the
+# search returned [0.12, 0.22], which is neither. Refuse under any
+# non-conditional estimand; the p-values at delta = 0 stay valid (their
+# statistic follows the estimand).
+inference_stop_rand_ci_non_conditional_estimand = function(inf, ci_name) {
+	if (!is.function(inf$get_estimand)) return(invisible(NULL))
+	estimand = inf$get_estimand()
+	if (is.null(estimand) || identical(estimand, "conditional")) return(invisible(NULL))
+	stop(structure(
+		class = c("edi_rand_ci_estimand_scale_mismatch_refused", "error", "condition"),
+		list(call = NULL, message = paste0(
+			ci_name, " are not supported for ", class(inf)[1L], " under estimand = \"", estimand,
+			"\": the interval inverts a sharp-null shift on the response-transformation scale ",
+			"(logit for proportion, log for count), so its bounds are not on the scale of the ",
+			"marginal estimand. Use compute_asymp_confidence_interval() or ",
+			"compute_bootstrap_confidence_interval(), or set_estimand(\"conditional\"). The ",
+			"randomization and randomization-bootstrap p-values at delta = 0 remain available."
+		))
+	))
+}
+
+# TODO-119 capability audit (2026-10-22): survival-only classes whose own
+# compute_rand_confidence_interval() override always refuses (LogRank /
+# GehanWilcox / RestrictedMeanDiff / KMDiff stop() on the unit mismatch;
+# DepCensTransformRegr signals an unsupported procedure and returns NA bounds).
+# Like the log-hazard-ratio classes they serve only survival responses, so
+# they lose the `randomization_ci` capability at class level (below).
+EDI_RAND_CI_CLASS_OVERRIDE_REFUSING_CLASSES = c(
+	"InferenceSurvivalDepCensTransformRegr",
+	"InferenceSurvivalGehanWilcox",
+	"InferenceSurvivalKMDiff",
+	"InferenceSurvivalLogRank",
+	"InferenceSurvivalRestrictedMeanDiff"
+)
+
+# Returns a character reason when the generic randomization-CI inversion would
+# put its bounds on a different scale than `compute_estimate()` for this class
+# and response type, else NULL. `classes` is `class(self)`; `is_model_scale` is
+# `inference_uses_model_scale_randomization_transform(self)`.
+inference_randomization_ci_scale_mismatch = function(classes, resp_type, is_model_scale) {
+	if (any(classes %in% EDI_RAND_CI_SHIFT_SCALE_MISMATCH_CLASSES)) {
+		return(paste0(
+			"its estimand is a raw-scale mean difference / rank effect, but the sharp null is imposed as ",
+			switch(resp_type, proportion = "a logit shift", count = "a log (multiplicative) shift",
+				ordinal = "an additive shift of the integer levels (a step-function p-value)", "a shift on another scale"),
+			", so the inverted delta bounds are not bounds on the estimand"
+		))
+	}
+	if (resp_type %in% c("proportion", "count")) {
+		tags = unlist(EDI_INFERENCE_ESTIMAND_TAGS[intersect(classes, names(EDI_INFERENCE_ESTIMAND_TAGS))], use.names = FALSE)
+		raw_scale = length(tags) > 0L && any(tags %in% c("mean_difference", "hodges_lehmann_shift"))
+		if (!isTRUE(is_model_scale) || raw_scale) {
+			return(paste0(
+				"the search inverts a ", if (identical(resp_type, "proportion")) "logit" else "log",
+				" shift of the ", resp_type, " response, but this class's estimate is on the raw response scale, ",
+				"so the delta bounds are not on the scale of the estimate (or of its asymptotic CI)"
+			))
+		}
+	}
+	# TODO-119 audit (2026-10-22): survival responses are inverted on a log-time
+	# shift, so a raw-scale (time-unit) mean-difference / Hodges-Lehmann estimate
+	# is also on a different scale than the delta bounds (e.g. generic
+	# InferenceAllSimpleAverageDiff on survival: asymptotic CI [-3.3, 2.7] vs rand
+	# CI [-0.38, 0.93]). Model-scale survival classes (log_time_ratio) are unaffected.
+	if (identical(resp_type, "survival")) {
+		tags = unlist(EDI_INFERENCE_ESTIMAND_TAGS[intersect(classes, names(EDI_INFERENCE_ESTIMAND_TAGS))], use.names = FALSE)
+		if (length(tags) > 0L && any(tags %in% c("mean_difference", "hodges_lehmann_shift"))) {
+			return(paste0(
+				"the search inverts a log-time shift of the survival response, but this class's estimate is on the raw ",
+				"time scale, so the delta bounds are not on the scale of the estimate (or of its asymptotic CI)"
+			))
+		}
+	}
+	NULL
+}
+
+# TODO-119 capability audit (2026-10-22): registered lineage (the class plus its
+# registry ancestors) of an inference class, for the name-only path of
+# inference_response_type_excluded_capabilities(). Walks the registry env
+# directly (no inference_class_registry_as_list() copy) because
+# get_effective_capabilities() calls this on every des_obj-aware lookup.
+inference_registered_class_lineage = function(name) {
+	lineage = name
+	current = name
+	while (exists(current, envir = EDI_INFERENCE_CLASS_REGISTRY, inherits = FALSE)) {
+		parent = get(current, envir = EDI_INFERENCE_CLASS_REGISTRY, inherits = FALSE)$parent
+		if (is.null(parent) || parent %in% lineage) break
+		lineage = c(lineage, parent)
+		current = parent
+	}
+	lineage
+}
+
+# TODO-119 capability audit (2026-10-22): capabilities that class `name`
+# (lineage `classes`, static capabilities `capabilities`) advertises at class
+# level but statically refuses for `response_type`. Only `randomization_ci`
+# today, for (a) incidence (compute_rand_confidence_interval() refuses every
+# incidence response, 2026-08-27, incidence_randomization_cis.md) and (b) the
+# shift-scale mismatches of inference_randomization_ci_scale_mismatch(), which
+# is the same predicate the CI itself refuses with. The data-dependent exact-0/1
+# refusal (inference_randomization_ci_exact_zero_one_refusal()) cannot be
+# decided from (class, response type), so it is NOT applied here: logit-shift
+# proportion classes keep advertising `randomization_ci` and refuse per data set
+# with class `edi_rand_ci_exact_zero_one_refused`.
+inference_response_type_excluded_capabilities = function(name, response_type, classes = NULL, capabilities = NULL) {
+	if (!is.character(response_type) || length(response_type) != 1L || is.na(response_type)) return(character())
+	if (is.null(capabilities)) capabilities = get_effective_capabilities(name)
+	if (!("randomization_ci" %in% capabilities)) return(character())
+	if (identical(response_type, "incidence")) return("randomization_ci")
+	if (is.null(classes)) classes = inference_registered_class_lineage(name)
+	is_model_scale = inference_model_scale_randomization_transform_for(classes, capabilities)
+	if (!is.null(inference_randomization_ci_scale_mismatch(classes, response_type, is_model_scale))) {
+		return("randomization_ci")
+	}
+	character()
+}
+
+# Class-level capabilities restricted to one response type: the static
+# (class-name) capabilities minus inference_response_type_excluded_capabilities().
+# Used by the capability matrix and by tests; live/des_obj-aware callers get the
+# same answer from get_effective_capabilities(name, des_obj).
+get_effective_capabilities_for_response_type = function(name, response_type) {
+	capabilities = get_effective_capabilities(name)
+	setdiff(capabilities, inference_response_type_excluded_capabilities(name, response_type, capabilities = capabilities))
+}
+
+# TODO-119 / G6 (2026-10-22): the proportion randomization CI imposes the sharp
+# null as a LOGIT shift (`shift_randomization_responses()`, transform "logit").
+# An exact 0 or 1 response is clamped to about +-36 on the logit scale and cannot
+# move for |delta| << 36, so p(delta) is flat for those units and the search hits
+# its boundary or excludes the estimate. Returns TRUE when the CI search would
+# use that logit shift (proportion, model-scale class) and `y` holds an exact 0/1
+# (within `zero_one_logit_clamp`, the same notion `logit()` clamps with).
+inference_randomization_ci_exact_zero_one_refusal = function(resp_type, is_model_scale, y, zero_one_logit_clamp = .Machine$double.eps) {
+	if (!identical(resp_type, "proportion") || !isTRUE(is_model_scale)) return(FALSE)
+	y = suppressWarnings(as.numeric(y))
+	y = y[is.finite(y)]
+	length(y) > 0L && any(y <= zero_one_logit_clamp | y >= 1 - zero_one_logit_clamp)
+}
+
+# Signals the classed refusal for the case above. Shared by the generic
+# randomization CI and the Zhang-combined quantile CI so both refuse alike.
+inference_stop_rand_ci_exact_zero_one = function(class_name) {
+	stop(structure(
+		class = c("edi_rand_ci_exact_zero_one_refused", "error", "condition"),
+		list(call = NULL, message = paste0(
+			"Randomization confidence intervals are not supported for ", class_name,
+			" when the proportion response contains exact 0 or 1 values: the randomization CI imposes ",
+			"the sharp null as a shift on the logit scale, and exact 0/1 responses cannot be shifted ",
+			"there (they are clamped to about +-36 on the logit scale), so the p-value is flat in delta ",
+			"for those units and the inverted bounds would be wrong. Use a likelihood-based CI ",
+			"(compute_score_confidence_interval(), compute_gradient_confidence_interval(), ",
+			"compute_lik_ratio_bartlett_confidence_interval()) where the class provides them, the ",
+			"asymptotic/Wald CI (compute_asymp_confidence_interval()), or a bootstrap CI ",
+			"(compute_bootstrap_confidence_interval(), compute_rand_bootstrap_confidence_interval()). ",
+			"The randomization p-value at delta = 0 remains available. ",
+			"See TODO-119 in R/package_metadata/future_release_plans/release_v1_0_5.md."
+		))
+	))
+}
+
 EDI_INFERENCE_EXCLUDED_CAPABILITIES = local({
 	exclusions = list(
 		# ordLORgee supplies the primary estimate, but the current non-uniform
@@ -127,7 +337,20 @@ EDI_INFERENCE_EXCLUDED_CAPABILITIES = local({
 		# a cumulative-logit surrogate for non-uniform weighted refits. Re-enable
 		# only after their native weighted-backend plans are complete.
 		InferenceOrdinalStereotypeLogitRegr = "bayesian_bootstrap",
-		InferenceOrdinalAdjCatLogitRegr = "bayesian_bootstrap"
+		InferenceOrdinalAdjCatLogitRegr = "bayesian_bootstrap",
+		# v1.0.6-TODO-217: KK compound classes with no weighted refit of their own
+		# estimator. Their replicates used to come from the KK compound's generic
+		# raw mean-difference fallback, a different estimator; the fallback now
+		# refuses and these classes opt out (supports_bayesian_bootstrap() = FALSE).
+		InferenceBaiAdjustedTKK14 = "bayesian_bootstrap",
+		InferenceBaiAdjustedTKK21 = "bayesian_bootstrap",
+		# (v1.0.6-TODO-235 (2): the two KK quantile IVWC classes were here; they now
+		# refit both halves by weighted quantreg::rq() and support it again.)
+		InferenceContinKKRobustRegrIVWC = "bayesian_bootstrap",
+		InferenceSurvivalGLMMWeibullFrailtyNormalIVWC = "bayesian_bootstrap",
+		# v1.0.6-TODO-235 (1): its own weighted hook was a marginal-Weibull surrogate.
+		InferenceSurvivalGLMMWeibullFrailtyLoggammaIVWC = "bayesian_bootstrap",
+		InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik = "bayesian_bootstrap"
 	)
 	for (class_name in EDI_ORDINAL_MODEL_COEFFICIENT_INFERENCE_CLASSES) {
 		exclusions[[class_name]] = unique(c(
@@ -136,11 +359,15 @@ EDI_INFERENCE_EXCLUDED_CAPABILITIES = local({
 			"randomization_bootstrap_ci"
 		))
 	}
+	for (class_name in EDI_RAND_BOOTSTRAP_CI_SCALE_MISMATCH_CLASSES) {
+		exclusions[[class_name]] = unique(c(exclusions[[class_name]], "randomization_bootstrap_ci"))
+	}
 	# Log-hazard-ratio estimands: the AFT-scale randomization CI is on the
 	# wrong axis for them (see EDI_LOG_HAZARD_RATIO_INFERENCE_CLASSES above).
 	# Only the plain randomization CI is excluded; the randomization-bootstrap
 	# CI is a percentile interval on the estimate's own scale and stays.
-	for (class_name in EDI_LOG_HAZARD_RATIO_INFERENCE_CLASSES) {
+	for (class_name in c(EDI_LOG_HAZARD_RATIO_INFERENCE_CLASSES, EDI_RAND_CI_SHIFT_SCALE_MISMATCH_CLASSES,
+			EDI_RAND_CI_CLASS_OVERRIDE_REFUSING_CLASSES)) {
 		exclusions[[class_name]] = unique(c(
 			exclusions[[class_name]],
 			"randomization_ci"
@@ -171,7 +398,12 @@ EDI_INFERENCE_REQUIRES_KK_MATCHING_DESIGN_OVERRIDES = c(
 	# that InferenceIncidKKGCompRiskDiff/RiskRatio needed this override for
 	# (tune_EDI_for_this_machine()'s benchmark grid crashing on CI, this
 	# time 2026-08-26).
-	"InferenceOrdinalPairedSignTest"
+	"InferenceOrdinalPairedSignTest",
+	# Exact binomial incidence inference is restricted by its explicit
+	# design_compatibility_reason() to DesignFixedBinaryMatch or KK designs.
+	# Its class name has no "KK" prefix, so keep the registry requirement in
+	# sync with that public constructor contract.
+	"InferenceIncidExactBinomial"
 )
 
 EDI_EXACT_INCIDENCE_CLASS_NAMES = c(
@@ -321,6 +553,7 @@ EDI_SIMPLE_ESTIMATOR_TARGETS = lapply(EDI_SIMPLE_ESTIMATOR_TARGETS, function(tar
 
 EDI_QUASI_ROBUST_CLASS_NAMES = c(
 	"InferenceContinRobustRegr",
+	"InferenceContinKKOLSIVWC",
 	"InferenceContinKKRobustRegrIVWC",
 	"InferenceContinKKRobustRegrOneLik",
 	"InferenceCountPoissonKKGEE",
@@ -336,6 +569,11 @@ EDI_QUASI_ROBUST_CLASS_NAMES = c(
 		behavior = "m_estimator_variance",
 		estimator_family = "continuous_robust_regression",
 		notes = "Huber/Tukey M-estimator continuous regression path using its model-based asymptotic variance; no sandwich component or normalized likelihood-ratio surface should be implied by the quasi tier."
+	),
+	InferenceContinKKOLSIVWC = list(
+		behavior = c("robust_sandwich", "kk_passthrough", "kk_compound"),
+		estimator_family = "continuous_kk_ols_ivwc",
+		notes = "KK IVWC least-squares estimator: OLS on matched-pair differences and on the reservoir, each with an HC2 sandwich variance, pooled by inverse-variance weighting. Declared quasi (2026-11-18); the registry used to call it full from the OLS name token."
 	),
 	InferenceContinKKRobustRegrIVWC = list(
 		behavior = c("robust_sandwich", "kk_passthrough", "kk_compound"),
@@ -420,7 +658,7 @@ EDI_QUASI_ROBUST_CLASS_NAMES = c(
 			# estimator privates call the conditional_logit_fit_* free functions
 			# directly, so no ConditionalLogitPartialLikelihood component methods
 			# are composed; same treatment as the LWA Cox IVWC entry.
-			target_direct_components = c("BayesianBootstrap", "Wald", "IncidKKCondLogitIVWC"),
+			target_direct_components = c("RandomizationCI", "RandomizationBootstrapCI", "BayesianBootstrap", "Jackknife", "Wald", "IncidKKCondLogitIVWC"),
 			notes = "KK incidence conditional-logit IVWC estimator; depends on KK pass-through/compound behavior plus conditional-logit fit helpers."
 		),
 		InferenceIncidKKCondLogitOneLik = list(
@@ -432,7 +670,7 @@ EDI_QUASI_ROBUST_CLASS_NAMES = c(
 			# explicit direct component and KKPassThrough/
 			# ParametricLikelihoodBootstrap arrive via the new
 			# IncidKKCondLogitOneLikLikelihood component's dependencies.
-			target_direct_components = c("BayesianBootstrap", "IncidKKCondLogitOneLikLikelihood"),
+			target_direct_components = c("RandomizationCI", "RandomizationBootstrapCI", "BayesianBootstrap", "Jackknife", "IncidKKCondLogitOneLikLikelihood"),
 			notes = "KK incidence conditional-logit one-likelihood estimator; migrate after conditional-logit null-fit and likelihood-test contracts are declared."
 		),
 		InferenceOrdinalKKCondAdjCatLogitRegr = list(
@@ -452,7 +690,7 @@ EDI_QUASI_ROBUST_CLASS_NAMES = c(
 			# ParametricLikelihoodBootstrap added 2026-09-19, same bug/fix shape as
 			# TODO-13 but for a different component -- see the factory call's own
 			# comment in inference_survival_coxph.R.
-			target_direct_components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "CoxPartialLikelihood"),
+			target_direct_components = c("RandomizationCI", "RandomizationBootstrapCI", "BayesianBootstrap", "Jackknife", "ParametricLikelihoodBootstrap", "CoxPartialLikelihood"),
 			notes = "Non-KK Cox proportional-hazards estimator currently inherits standard-model-cache likelihood behavior."
 		),
 		InferenceSurvivalStratCoxPHRegr = list(
@@ -461,7 +699,7 @@ EDI_QUASI_ROBUST_CLASS_NAMES = c(
 			component_family = "CoxPartialLikelihood",
 			# ParametricLikelihoodBootstrap added 2026-09-19: see the matching
 			# InferenceSurvivalCoxPHRegr entry's comment above.
-			target_direct_components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "StratifiedCoxPartialLikelihood"),
+			target_direct_components = c("RandomizationCI", "RandomizationBootstrapCI", "BayesianBootstrap", "Jackknife", "ParametricLikelihoodBootstrap", "StratifiedCoxPartialLikelihood"),
 			notes = "Non-KK stratified Cox PH estimator should share the Cox partial-likelihood component family while preserving stratification-specific caches."
 		),
 		InferenceSurvivalKKLWACoxPHIVWC = list(
@@ -472,7 +710,7 @@ EDI_QUASI_ROBUST_CLASS_NAMES = c(
 			# BayesianBootstrap and Wald are explicit direct components (same
 			# treatment as the non-KK Cox entries), and KKCompound arrives as
 			# the component's dependency rather than a direct entry.
-			target_direct_components = c("BayesianBootstrap", "Wald", "KKLWACoxIVWCPartialLikelihood"),
+			target_direct_components = c("RandomizationCI", "RandomizationBootstrapCI", "BayesianBootstrap", "Jackknife", "Wald", "KKLWACoxIVWCPartialLikelihood"),
 			notes = "KK LWA Cox IVWC estimator combines matched cluster-robust Cox and reservoir Cox components."
 		),
 		InferenceSurvivalKKLWACoxPHOneLik = list(
@@ -483,7 +721,7 @@ EDI_QUASI_ROBUST_CLASS_NAMES = c(
 			# treatment as the LWA Cox IVWC entry above): BayesianBootstrap is an
 			# explicit direct component and KKPassThrough arrives as the
 			# component's dependency rather than a direct entry.
-			target_direct_components = c("BayesianBootstrap", "KKLWACoxOneLikPartialLikelihood"),
+			target_direct_components = c("RandomizationCI", "RandomizationBootstrapCI", "BayesianBootstrap", "Jackknife", "KKLWACoxOneLikPartialLikelihood"),
 			notes = "KK LWA Cox one-likelihood estimator uses a combined marginal Cox partial likelihood with cluster-robust variance."
 		),
 		InferenceSurvivalKKStratCoxPHIVWC = list(
@@ -500,7 +738,7 @@ EDI_QUASI_ROBUST_CLASS_NAMES = c(
 			# treatment as the LWA Cox OneLik entry above): BayesianBootstrap is an
 			# explicit direct component and KKPassThrough arrives as the
 			# component's dependency rather than a direct entry.
-			target_direct_components = c("BayesianBootstrap", "SurvivalKKStratCoxOneLikPartialLikelihood"),
+			target_direct_components = c("RandomizationCI", "RandomizationBootstrapCI", "BayesianBootstrap", "Jackknife", "SurvivalKKStratCoxOneLikPartialLikelihood"),
 			notes = "KK stratified Cox one-likelihood estimator combines matched sets and reservoir subjects in one stratified Cox partial likelihood."
 		)
 	)
@@ -584,6 +822,9 @@ EDI_INFERENCE_HIERARCHY_MIGRATION_MANIFEST = new.env(parent = emptyenv())
 
 EDI_INFERENCE_ABSTRACT_CLASS_NAMES = c(
 	"Inference",
+	# v1.0.5 TODO-97 (2026-10-22): ResamplingCore's component source, the
+	# ladder parent of InferenceRand.
+	"InferenceResamplingCore",
 	"InferenceAsymp",
 	"InferenceJackknife",
 	"InferenceNonParamBootstrap",
@@ -651,6 +892,10 @@ infer_inference_response_types = function(name) {
 }
 
 infer_inference_likelihood_tier = function(name) {
+	# Zou modified Poisson uses a Poisson working likelihood only to estimate a
+	# log risk ratio. Its valid variance is the cluster-robust sandwich, so the
+	# Poisson score/LR families are not inference for the reported estimator.
+	if (identical(name, "InferenceIncidKKModifiedPoisson")) return("none")
 	if (grepl("GEE|Quasi|Robust|Composite", name)) return("quasi")
 	if (grepl("Cox|CondLogit|CondAdjCat|LWA", name)) return("partial")
 	# DepCensTransform: InferenceSurvivalDepCensTransformRegr fits a full
@@ -757,6 +1002,435 @@ infer_inference_adjusts_for_covariates = function(name) {
 	NA
 }
 
+# `likelihood_concave`, audited 2026-11-16 by tracing each concrete class's fit
+# path to the objective it optimizes (the fast_*_cpp kernel, or lm.fit/glm.fit/
+# quantreg::rq). The source table for the kernels is
+# new_feature_plans/v1_1_0/multistart_nonconcave_likelihoods.md, "The finding".
+#
+# TRUE means the objective is concave (or, for the check-loss and M-estimator
+# objectives, convex) in SOME parametrization of the parameters the kernel fits.
+# A local optimum stays a local optimum under any smooth one-to-one
+# reparametrization, so TRUE means: every local optimum is global, and a single
+# start is enough. Example: Weibull AFT is concave in Burridge's (beta / sigma,
+# 1 / sigma), so the kernel's (beta, log sigma) fit has no spurious optima either.
+# FALSE means the objective can have several local optima (variance components,
+# mixtures, a jointly fitted dispersion, bilinear terms, a non-log-concave link,
+# a redescending psi, or a copula dependence parameter). Those classes need a
+# multistart (multistart_nonconcave_likelihoods.md). NA means "not audited". It is
+# allowed only on likelihood tiers "none" and "quasi" (GEE has estimating
+# equations, not an objective). Every "full" and "partial" class must appear in
+# exactly one list (tests/testthat/test-inference-likelihood-concave-registry.R).
+EDI_INFERENCE_CLASSES_CONCAVE_LIKELIHOOD = c(
+	# Gaussian linear model, one sigma (fast_ols_cpp / lm.fit).
+	"InferenceContinOLS", "InferenceContinLin",
+	"InferenceContinKKOLSIVWC", "InferenceContinKKOLSOneLik",
+	# (The KK quantile-regression OneLik classes were listed here while the registry took
+	# their tier from the name; they declare likelihood_tier = "none", which wins since
+	# 2026-11-18, and a "none" class carries no likelihood_concave.)
+	# GLMs with canonical or log-concave links: logistic, probit, Poisson, and
+	# log/identity binomial (concave on their feasible region). The fractional
+	# logit and the Zou modified-Poisson working likelihood share these kernels.
+	"InferenceIncidLogRegr", "InferenceIncidProbitRegr", "InferenceIncidLogBinomial",
+	"InferenceIncidBinomialIdentityRiskDiff", "InferenceIncidModifiedPoisson",
+	"InferencePropFractionalLogit", "InferenceCountPoisson",
+	# Hurdle Poisson: a logit for the zero part plus a zero-truncated Poisson,
+	# which is an exponential family in log lambda. Both parts are concave and
+	# separable (fast_zero_augmented_poisson_cpp, hurdle branch).
+	"InferenceCountHurdlePoisson",
+	# Conditional Poisson on pairs (a binomial logit) plus a Poisson reservoir
+	# with shared beta (fast_cpoisson_combined_with_var_cpp). A sum of concave terms.
+	"InferenceCountKKCondPoissonOneLik",
+	# Conditional logit on discordant pairs (+ a reservoir logit). The two
+	# GLMM-named incidence classes now fit this stacked logit and no GLMM
+	# (TODO-187, uses_reservoir_logit() == TRUE in inference_incidence_KK_cond_logit_glmm.R).
+	"InferenceIncidKKCondLogitIVWC", "InferenceIncidKKCondLogitOneLik",
+	"InferenceIncidKKCondLogitGLMMIVWC", "InferenceIncidKKCondLogitGLMMOneLik",
+	# Cumulative-link ordinal models whose latent density is log-concave
+	# (logistic, normal, Gumbel): concave jointly in (cutpoints, beta) (Pratt 1981).
+	# Adjacent-category and continuation-ratio models are logit families. Conditional
+	# adjacent-category is a conditional logit on the expanded data (clogit_helper).
+	"InferenceOrdinalPropOddsRegr", "InferenceOrdinalOrderedProbitRegr",
+	"InferenceOrdinalCloglogRegr", "InferenceOrdinalAdjCatLogitRegr",
+	"InferenceOrdinalContRatioRegr", "InferenceOrdinalKKCondAdjCatLogitRegr",
+	# Cox and stratified-Cox partial likelihoods. The LWA marginal Cox uses an
+	# independence working partial likelihood.
+	"InferenceSurvivalCoxPHRegr", "InferenceSurvivalStratCoxPHRegr",
+	"InferenceSurvivalKKLWACoxPHIVWC", "InferenceSurvivalKKLWACoxPHOneLik",
+	"InferenceSurvivalKKStratCoxPHIVWC", "InferenceSurvivalKKStratCoxPHOneLik",
+	# Weibull AFT: concave in Burridge's parametrization, including grouped/
+	# interval-censored data (the extreme-value density is log-concave).
+	# KKWeibullMarginal is the same likelihood with cluster-robust SEs.
+	"InferenceSurvivalWeibullRegr", "InferenceSurvivalKKWeibullMarginal",
+	# quasi tier, but the fit maximizes the Poisson log-likelihood.
+	"InferenceCountQuasiPoisson", "InferenceCountRobustPoisson"
+)
+
+EDI_INFERENCE_CLASSES_NONCONCAVE_LIKELIHOOD = c(
+	# Random-effect marginal likelihoods (log sigma): fast_gaussian_lmm_cpp,
+	# fast_poisson_glmm_cpp, fast_ordinal_glmm_cpp, fast_ordinal_clmm_cpp,
+	# fast_clogit_plus_glmm_cpp (proportion pairs keep the GLMM), fast_hurdle_poisson_glmm_cpp.
+	"InferenceContinKKGLMM", "InferenceCountKKGLMM", "InferenceOrdinalKKGLMM",
+	"InferenceOrdinalKKCLMM", "InferenceOrdinalKKCLMMProbit",
+	"InferenceOrdinalKKCLMMCloglog", "InferenceOrdinalKKCLMMCauchit",
+	"InferencePropKKGLMM",
+	"InferenceCountKKHurdlePoissonIVWC", "InferenceCountKKHurdlePoissonOneLik",
+	# Frailty models: normal frailty (fast_weibull_frailty_cpp), and log-gamma
+	# frailty fitted as a Clayton-copula Weibull AFT (fast_clayton_weibull_aft_optim_cpp).
+	"InferenceSurvivalGLMMWeibullFrailtyNormalIVWC", "InferenceSurvivalGLMMWeibullFrailtyNormalOneLik",
+	"InferenceSurvivalGLMMWeibullFrailtyLoggammaIVWC", "InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik",
+	# Dependence parameter of the bivariate transformation (fast_dep_cens_transform_optim_cpp).
+	"InferenceSurvivalDepCensTransformRegr",
+	# Negative binomial with (beta, log theta) fitted jointly, and the mixtures.
+	"InferenceCountNegBin", "InferenceCountHurdleNegBin",
+	"InferenceCountZeroInflatedPoisson", "InferenceCountZeroInflatedNegBin",
+	# Beta regression with (beta, log phi) fitted jointly, and the zero-one-inflated beta mixture.
+	"InferencePropBetaRegr", "InferencePropZeroOneInflatedBetaRegr",
+	# Bilinear score-by-coefficient term with a sign symmetry (multimodal; bug_fix_plans/v1_0_5/multimodal_log_liks.md).
+	"InferenceOrdinalStereotypeLogitRegr",
+	# Cauchy latent density is not log-concave.
+	"InferenceOrdinalCauchitRegr",
+	# quasi tier: the default method = "MM" uses Tukey's bisquare, a redescending
+	# psi, so the objective is nonconvex. Huber (method = "M") would be convex.
+	# The registry records the class default.
+	"InferenceContinRobustRegr", "InferenceContinKKRobustRegrIVWC", "InferenceContinKKRobustRegrOneLik"
+)
+
+infer_inference_likelihood_concave = function(name) {
+	if (name %in% EDI_INFERENCE_CLASSES_CONCAVE_LIKELIHOOD) return(TRUE)
+	if (name %in% EDI_INFERENCE_CLASSES_NONCONCAVE_LIKELIHOOD) return(FALSE)
+	NA
+}
+
+# The Suggests packages without which a class cannot be constructed and fitted
+# (initialize() + compute_estimate()) at its default arguments. The registry's
+# `required_packages` field is read from here, and InferenceSuite / Design
+# discovery excludes a class whose package is missing (reported in
+# `unavailable_due_to_missing_packages`). Derived 2026-11-21 from the classes'
+# own constructor guards (check_package_installed() + stop("Package 'X' is
+# required ...")) and confirmed by constructing and fitting every exported
+# class with all Suggests packages removed from the library path.
+# InferenceOrdinalKKGEE needs geepack only because the shared KK GEE
+# constructor guard checks it (the class fits with multgee::ordLORgee).
+# Tested by test-inference-required-packages-registry.R.
+EDI_INFERENCE_REQUIRED_PACKAGES = list(
+	InferenceContinQuantileRegr = "quantreg",
+	InferencePropQuantileRegr = "quantreg",
+	InferenceContinKKQuantileRegrIVWC = "quantreg",
+	InferenceContinKKQuantileRegrOneLik = "quantreg",
+	InferencePropKKQuantileRegrIVWC = "quantreg",
+	InferencePropKKQuantileRegrOneLik = "quantreg",
+	InferenceOrdinalKKGEE = c("multgee", "geepack"),
+	InferenceSurvivalKKRankRegrIVWC = "aftgee",
+	InferenceBaiAdjustedTKK14 = "nbpMatching",
+	InferenceBaiAdjustedTKK21 = "nbpMatching"
+)
+
+# Suggests packages that inference code checks for, but only on a path a class
+# does not take at its default arguments, so they are not `required_packages`:
+# the class constructs and fits without them and errors (or falls back) only
+# when that path is asked for. Each entry says which path.
+EDI_INFERENCE_OPTIONAL_PATH_PACKAGES = list(
+	glmmTMB = paste(
+		"use_rcpp = FALSE in the KK GLMM, KK conditional-Poisson / hurdle-Poisson and",
+		"zero-augmented Poisson classes; weighted (bootstrap) refits of the hurdle and",
+		"zero-augmented count models"
+	),
+	geepack = "use_rcpp = FALSE, or the fallback after an Rcpp GEE failure, in the KK GEE classes other than InferenceOrdinalKKGEE",
+	ordinal = paste(
+		"use_rcpp = FALSE in the KK CLMM classes; weighted ordinal mixed-model refits;",
+		"alternative fits in InferenceOrdinalPartialProportionalOdds"
+	),
+	VGAM = "alternative fits in InferenceOrdinalPartialProportionalOdds",
+	betareg = "fallback after the Rcpp beta-regression kernel fails (beta and zero-one-inflated beta regression)",
+	glmnet = "fast_coxph_regression(use_rcpp = FALSE)",
+	interval = "interval-censored responses in the log-rank, KM-difference, RMST and Turnbull-based paths",
+	icenReg = "interval-censored responses in InferenceSurvivalCoxPHRegr"
+)
+
+infer_inference_required_packages = function(name) {
+	EDI_INFERENCE_REQUIRED_PACKAGES[[name]] %||% character()
+}
+
+# Further likelihood properties, audited 2026-11-16 alongside `likelihood_concave`.
+# Each concrete "full"/"partial" likelihood class has one entry. Parameter layouts and
+# derivative sources were checked against live fits: each class was fitted on simulated
+# data and its get_likelihood_test_spec() was read. The kernels' own parameter-vector
+# comments were read too. The fields are:
+#
+# mle_nonexistence: the data configurations under which the regression coefficients
+#   have no finite maximizer (the estimate diverges and the optimizer reports
+#   non-convergence or a huge |beta|). character(0) means the MLE is finite whenever the
+#   design matrix has full rank. Vocabulary (EDI_LIKELIHOOD_MLE_NONEXISTENCE_CAUSES):
+#   "separation" (a linear combination of covariates perfectly separates outcome
+#   levels: logit/probit/ordinal/zero-part models), "zero_count_arm" (an arm, or a
+#   covariate-defined subgroup, has all-zero outcomes under a log link) and
+#   "monotone_likelihood" (survival: an arm has no events, or event order is
+#   perfectly predicted).
+# boundary_parameters: nuisance parameters whose MLE (or null value) can sit on the
+#   edge of the parameter space. There the Wald/LR/score null distributions are no
+#   longer the usual chi-square (for one boundary parameter, typically a 50:50 chi-bar-
+#   square mixture), and a log-scale parameter can run off toward -Inf. Vocabulary
+#   (EDI_LIKELIHOOD_BOUNDARY_PARAMETERS): "random_effect_variance",
+#   "dispersion_poisson_limit" (theta -> Inf), "inflation_probability" (zero- or one-
+#   inflation probability -> 0), "probability_feasible_region" (fitted probabilities
+#   at 0 or 1), "copula_dependence" (Clayton theta -> 0, independence) and
+#   "correlation" (|rho| -> 1, clamped at |atanh rho| = 3 in the kernel).
+# parameter_layout: the ordered blocks of the parameter vector that the likelihood
+#   test spec optimizes (spec$extract_start(spec$full_fit)), as
+#   list(blocks = list(<lik_param_block>...), treatment_index = "<expr>"). Block sizes
+#   and treatment_index are expressions in p = ncol(spec$X) (regression columns as the
+#   spec sees them, intercept included when present) and K = the number of ordinal
+#   categories. NULL means the class exposes no single likelihood parameter vector:
+#   either it has no get_likelihood_test_spec() (IVWC combinations, rq/quasi fits,
+#   CLMM-only paths), or the vector is internal to the fit.
+# derivatives: c(score = , information = ), each "analytic" (closed form, in C++ or R)
+#   or "numerical" (finite differences, or a Hessian finite-differenced from an
+#   analytic gradient). NULL when parameter_layout is NULL.
+# nonregular_points: free-text descriptions of parameter values where the model is
+#   not regular (a parameter is unidentified, or the information is singular), so the
+#   asymptotic tests misbehave near those values. character(0) means none known.
+EDI_LIKELIHOOD_MLE_NONEXISTENCE_CAUSES = c("separation", "zero_count_arm", "monotone_likelihood")
+EDI_LIKELIHOOD_BOUNDARY_PARAMETERS = c(
+	"random_effect_variance", "dispersion_poisson_limit", "inflation_probability",
+	"probability_feasible_region", "copula_dependence", "correlation"
+)
+EDI_LIKELIHOOD_PARAMETER_ROLES = c("coefficients", "cutpoints", "nuisance")
+EDI_LIKELIHOOD_PARAMETER_SCALES = c("identity", "log", "atanh", "constrained")
+EDI_LIKELIHOOD_DERIVATIVE_SOURCES = c("analytic", "numerical")
+
+lik_param_block = function(name, size, role = "nuisance", scale = "identity") {
+	list(name = name, size = as.character(size), role = role, scale = scale)
+}
+lik_layout = function(..., treatment_index) {
+	list(blocks = list(...), treatment_index = as.character(treatment_index))
+}
+lik_props = function(mle_nonexistence = character(), boundary_parameters = character(),
+		parameter_layout = NULL, derivatives = NULL, nonregular_points = character()) {
+	list(
+		mle_nonexistence = mle_nonexistence,
+		boundary_parameters = boundary_parameters,
+		parameter_layout = parameter_layout,
+		derivatives = derivatives,
+		nonregular_points = nonregular_points
+	)
+}
+
+EDI_INFERENCE_LIKELIHOOD_PROPERTIES = local({
+	b = function(scale = "identity") lik_param_block("beta", "p", "coefficients", scale)
+	cut = lik_param_block("cutpoints", "K-1", "cutpoints")
+	log1 = function(nm) lik_param_block(nm, 1L, "nuisance", "log")
+	exact = c(score = "analytic", information = "analytic")
+	num_info = c(score = "analytic", information = "numerical")
+	coef_only = function(j = "2", scale = "identity") lik_layout(b(scale), treatment_index = j)
+	ordinal = function(...) lik_layout(cut, b(), ..., treatment_index = "K")
+	zero_aug = lik_layout(
+		lik_param_block("beta_count", "p", "coefficients"),
+		lik_param_block("beta_zero", "p", "nuisance"),
+		treatment_index = "2"
+	)
+	stereotype_np = paste(
+		"beta_T = 0: the category score parameters phi multiply beta, so they are not",
+		"identified when the effect is zero; the likelihood is flat in phi there and",
+		"Wald/score tests near zero effect are non-regular (multimodal_log_liks.md)."
+	)
+	zi_np = paste(
+		"Inflation probability -> 0: the inflation-part coefficients are not identified",
+		"(a Davies-type problem), so testing 'no inflation' is non-regular."
+	)
+	sep = "separation"; zc = "zero_count_arm"; mono = "monotone_likelihood"
+	re = "random_effect_variance"
+	gaussian_layout = lik_layout(b(), treatment_index = "2")
+
+	props = list(
+		InferenceContinOLS = lik_props(parameter_layout = gaussian_layout, derivatives = exact),
+		InferenceContinLin = lik_props(parameter_layout = gaussian_layout, derivatives = exact),
+		InferenceContinKKOLSOneLik = lik_props(parameter_layout = gaussian_layout, derivatives = exact),
+		InferenceContinKKOLSIVWC = lik_props(),
+		InferenceContinKKGLMM = lik_props(
+			boundary_parameters = re,
+			parameter_layout = lik_layout(b(), log1("log_sigma_e"), log1("log_sigma_b"), treatment_index = "2"),
+			derivatives = exact
+		),
+
+		InferenceIncidLogRegr = lik_props(sep, parameter_layout = coef_only(), derivatives = exact),
+		InferenceIncidProbitRegr = lik_props(sep, parameter_layout = coef_only(), derivatives = exact),
+		InferenceIncidLogBinomial = lik_props(
+			c(sep, zc), "probability_feasible_region",
+			parameter_layout = coef_only(scale = "constrained"),
+			derivatives = c(score = "numerical", information = "numerical")
+		),
+		InferenceIncidBinomialIdentityRiskDiff = lik_props(
+			boundary_parameters = "probability_feasible_region",
+			parameter_layout = coef_only(scale = "constrained"), derivatives = exact
+		),
+		InferenceIncidModifiedPoisson = lik_props(zc, parameter_layout = coef_only(), derivatives = exact),
+		InferencePropFractionalLogit = lik_props(sep),
+		InferenceIncidKKCondLogitIVWC = lik_props(sep),
+		InferenceIncidKKCondLogitOneLik = lik_props(sep, parameter_layout = coef_only(), derivatives = exact),
+		# IVWC fits the discordant-pair conditional logit alone: no intercept column,
+		# so the treatment is column 1.
+		InferenceIncidKKCondLogitGLMMIVWC = lik_props(sep, parameter_layout = coef_only("1"), derivatives = exact),
+		InferenceIncidKKCondLogitGLMMOneLik = lik_props(sep, parameter_layout = coef_only(), derivatives = exact),
+
+		InferenceCountPoisson = lik_props(zc, parameter_layout = coef_only(), derivatives = exact),
+		InferenceCountNegBin = lik_props(
+			zc, "dispersion_poisson_limit",
+			parameter_layout = lik_layout(b(), log1("log_theta"), treatment_index = "2"),
+			derivatives = exact
+		),
+		# The spec covers the truncated-negbin count part only. The zero part is a
+		# separate logistic fit.
+		InferenceCountHurdleNegBin = lik_props(
+			c(sep, zc), "dispersion_poisson_limit",
+			parameter_layout = lik_layout(b(), log1("log_theta"), treatment_index = "2"),
+			derivatives = exact
+		),
+		InferenceCountHurdlePoisson = lik_props(c(sep, zc), parameter_layout = zero_aug, derivatives = exact),
+		InferenceCountZeroInflatedPoisson = lik_props(
+			c(sep, zc), "inflation_probability",
+			parameter_layout = zero_aug, derivatives = exact, nonregular_points = zi_np
+		),
+		InferenceCountZeroInflatedNegBin = lik_props(
+			c(sep, zc), c("inflation_probability", "dispersion_poisson_limit"),
+			parameter_layout = lik_layout(
+				lik_param_block("beta_count", "p", "coefficients"),
+				lik_param_block("beta_zero", "p", "nuisance"),
+				log1("log_theta"),
+				treatment_index = "2"
+			),
+			derivatives = num_info, nonregular_points = zi_np
+		),
+		# KK OneLik count specs have no spec$X; p is the number of regression columns.
+		InferenceCountKKCondPoissonOneLik = lik_props(zc, parameter_layout = coef_only(), derivatives = exact),
+		InferenceCountKKGLMM = lik_props(
+			zc, re, parameter_layout = lik_layout(b(), log1("log_sigma"), treatment_index = "2"), derivatives = exact
+		),
+		InferenceCountKKHurdlePoissonOneLik = lik_props(
+			c(sep, zc), re, parameter_layout = lik_layout(b(), log1("log_sigma"), treatment_index = "2"), derivatives = exact
+		),
+		InferenceCountKKHurdlePoissonIVWC = lik_props(c(sep, zc), re),
+
+		InferenceOrdinalPropOddsRegr = lik_props(sep, parameter_layout = ordinal(), derivatives = exact),
+		InferenceOrdinalOrderedProbitRegr = lik_props(sep, parameter_layout = ordinal(), derivatives = exact),
+		InferenceOrdinalCloglogRegr = lik_props(sep, parameter_layout = ordinal(), derivatives = exact),
+		InferenceOrdinalCauchitRegr = lik_props(sep, parameter_layout = ordinal(), derivatives = exact),
+		InferenceOrdinalAdjCatLogitRegr = lik_props(sep, parameter_layout = ordinal(), derivatives = exact),
+		InferenceOrdinalContRatioRegr = lik_props(sep, parameter_layout = ordinal(), derivatives = exact),
+		InferenceOrdinalStereotypeLogitRegr = lik_props(
+			sep,
+			parameter_layout = ordinal(lik_param_block("phi_scores", "K-2", "nuisance", "constrained")),
+			derivatives = num_info, nonregular_points = stereotype_np
+		),
+		InferenceOrdinalKKCondAdjCatLogitRegr = lik_props(sep),
+		InferenceOrdinalKKGLMM = lik_props(
+			sep, re, parameter_layout = ordinal(log1("log_sigma")), derivatives = num_info
+		),
+		InferenceOrdinalKKCLMM = lik_props(sep, re),
+		InferenceOrdinalKKCLMMProbit = lik_props(sep, re),
+		InferenceOrdinalKKCLMMCloglog = lik_props(sep, re),
+		InferenceOrdinalKKCLMMCauchit = lik_props(sep, re),
+
+		InferencePropBetaRegr = lik_props(
+			parameter_layout = lik_layout(b(), log1("log_phi"), treatment_index = "2"), derivatives = exact
+		),
+		InferencePropZeroOneInflatedBetaRegr = lik_props(
+			sep, "inflation_probability",
+			parameter_layout = lik_layout(
+				b(), log1("log_phi"),
+				lik_param_block("gamma_zero", "p", "nuisance"),
+				lik_param_block("gamma_one", "p", "nuisance"),
+				treatment_index = "2"
+			),
+			derivatives = exact
+		),
+		InferencePropKKGLMM = lik_props(
+			boundary_parameters = re,
+			parameter_layout = lik_layout(b(), log1("log_sigma"), treatment_index = "2"), derivatives = exact
+		),
+
+		InferenceSurvivalCoxPHRegr = lik_props(mono, parameter_layout = coef_only("1"), derivatives = exact),
+		InferenceSurvivalStratCoxPHRegr = lik_props(mono, parameter_layout = coef_only("1"), derivatives = exact),
+		InferenceSurvivalKKLWACoxPHOneLik = lik_props(mono, parameter_layout = coef_only("1"), derivatives = exact),
+		InferenceSurvivalKKStratCoxPHOneLik = lik_props(mono, parameter_layout = coef_only("1"), derivatives = exact),
+		InferenceSurvivalKKLWACoxPHIVWC = lik_props(mono),
+		InferenceSurvivalKKStratCoxPHIVWC = lik_props(mono),
+		InferenceSurvivalWeibullRegr = lik_props(
+			mono, parameter_layout = lik_layout(b(), log1("log_sigma"), treatment_index = "2"), derivatives = exact
+		),
+		InferenceSurvivalKKWeibullMarginal = lik_props(mono),
+		InferenceSurvivalDepCensTransformRegr = lik_props(
+			mono, "correlation",
+			parameter_layout = lik_layout(
+				lik_param_block("beta_event", "p", "coefficients"),
+				lik_param_block("beta_cens", "p", "nuisance"),
+				log1("log_sigma_event"), log1("log_sigma_cens"),
+				lik_param_block("atanh_rho", 1L, "nuisance", "atanh"),
+				treatment_index = "2"
+			),
+			derivatives = num_info
+		),
+		# Normal frailty builds its design with the treatment column first.
+		InferenceSurvivalGLMMWeibullFrailtyNormalOneLik = lik_props(
+			mono, re,
+			parameter_layout = lik_layout(b(), log1("log_sigma_eps"), log1("log_sigma_u"), treatment_index = "1"),
+			derivatives = num_info
+		),
+		InferenceSurvivalGLMMWeibullFrailtyNormalIVWC = lik_props(mono, re),
+		# Log-gamma frailty is fitted as a Clayton-copula Weibull AFT.
+		InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik = lik_props(
+			mono, "copula_dependence",
+			parameter_layout = lik_layout(b(), log1("log_sigma"), log1("log_theta_clayton"), treatment_index = "2"),
+			derivatives = num_info
+		),
+		InferenceSurvivalGLMMWeibullFrailtyLoggammaIVWC = lik_props(mono, "copula_dependence"),
+
+		# quasi tier: fitted objectives, no likelihood test spec.
+		InferenceCountQuasiPoisson = lik_props(zc),
+		InferenceCountRobustPoisson = lik_props(zc),
+		InferenceContinRobustRegr = lik_props(),
+		InferenceContinKKRobustRegrIVWC = lik_props(),
+		InferenceContinKKRobustRegrOneLik = lik_props()
+	)
+	props
+})
+
+infer_inference_likelihood_properties = function(name) {
+	EDI_INFERENCE_LIKELIHOOD_PROPERTIES[[name]] %||% list(
+		mle_nonexistence = NA_character_,
+		boundary_parameters = NA_character_,
+		parameter_layout = NULL,
+		derivatives = NULL,
+		nonregular_points = NA_character_
+	)
+}
+
+validate_likelihood_parameter_layout = function(layout, name) {
+	if (is.null(layout)) return(invisible(TRUE))
+	bad = function(why) stop(sprintf("Inference metadata for %s has invalid `parameter_layout`: %s", name, why), call. = FALSE)
+	if (!is.list(layout) || !is.list(layout$blocks) || length(layout$blocks) == 0L) bad("needs a non-empty `blocks` list")
+	if (!is.character(layout$treatment_index) || length(layout$treatment_index) != 1L) bad("`treatment_index` must be a character scalar")
+	for (blk in layout$blocks) {
+		if (!is.character(blk$name) || length(blk$name) != 1L) bad("block `name` must be a character scalar")
+		if (!is.character(blk$size) || length(blk$size) != 1L) bad("block `size` must be a character scalar")
+		if (!(blk$role %in% EDI_LIKELIHOOD_PARAMETER_ROLES)) bad(sprintf("unknown role '%s'", blk$role))
+		if (!(blk$scale %in% EDI_LIKELIHOOD_PARAMETER_SCALES)) bad(sprintf("unknown scale '%s'", blk$scale))
+	}
+	if (sum(vapply(layout$blocks, function(blk) identical(blk$role, "coefficients"), logical(1))) != 1L) {
+		bad("exactly one block must have role 'coefficients' (it holds the treatment effect)")
+	}
+	invisible(TRUE)
+}
+
+# Evaluate a layout for concrete dimensions: total parameter length and the
+# treatment index, given p (regression columns) and K (ordinal categories).
+evaluate_likelihood_parameter_layout = function(layout, p, K = NA_integer_) {
+	env = list(p = p, K = K)
+	sizes = vapply(layout$blocks, function(blk) as.integer(eval(str2lang(blk$size), env)), integer(1))
+	list(sizes = stats::setNames(sizes, vapply(layout$blocks, `[[`, character(1), "name")),
+		length = sum(sizes),
+		treatment_index = as.integer(eval(str2lang(layout$treatment_index), env)))
+}
+
 infer_inference_abstract = function(name) {
 	identical(name, "Inference") ||
 		name %in% EDI_INFERENCE_ABSTRACT_CLASS_NAMES ||
@@ -801,6 +1475,24 @@ infer_inference_requires_blocking_design = function(generator) {
 	current = generator
 	while (!is.null(current)) {
 		fn = current$private_methods$requires_blocking_design
+		if (!is.null(fn)) return(isTRUE(fn()))
+		current = current$get_inherit()
+	}
+	FALSE
+}
+
+#' Whether a concrete `Inference` class requires even treatment allocation
+#' (`des_obj$get_prob_T() == 0.5`), read from the nearest ancestor's
+#' argument-less `requires_even_allocation()` private method, exactly as
+#' `infer_inference_requires_blocking_design()` above. `InferenceIncidCMH` and
+#' `InferenceIncidExtendedRobins` override the default `FALSE`.
+#'
+#' @keywords internal
+#' @noRd
+infer_inference_requires_even_allocation = function(generator) {
+	current = generator
+	while (!is.null(current)) {
+		fn = current$private_methods$requires_even_allocation
 		if (!is.null(fn)) return(isTRUE(fn()))
 		current = current$get_inherit()
 	}
@@ -881,8 +1573,18 @@ infer_inference_design_compatibility_reason_fn = function(generator) {
 # and InferenceSurvivalDepCensTransformRegr (bivariate transformation model
 # whose treatment-coefficient scale was not confidently identified without a
 # deeper model derivation than this audit's time budget covered).
-#' Split from a single "RR" tag into "RR" (raw risk ratio) vs.
-#' "log_risk_ratio" -- per user decision, 2026-08-23: `InferenceIncidGCompRiskRatio`/
+# History: split from a single "RR" tag into "RR" (raw risk ratio) vs.
+# "log_risk_ratio" per user decision, 2026-08-23. Both groups below previously
+# shared one "RR" tag.
+#' Estimand-type tag for each inference class
+#'
+#' A named list mapping each inference class name to a tag naming the scale of
+#' the treatment effect it estimates (e.g. \code{"mean_difference"} or
+#' \code{"hodges_lehmann_shift"}).
+#'
+#' @details
+#' \strong{The "RR" and "log_risk_ratio" tags.}
+#' `InferenceIncidGCompRiskRatio`/
 #' `InferenceIncidKKGCompRiskRatio` compute the raw ratio `risk1/risk0`
 #' directly (a nonlinear function of an underlying logistic model's
 #' coefficients) and only touch log space as a delta-method device to get a
@@ -893,10 +1595,10 @@ infer_inference_design_compatibility_reason_fn = function(generator) {
 #' likelihood, or a log-link binomial GLM) whose own coefficient *is*
 #' log(RR) by construction, with a directly-computed (non-delta-method)
 #' coefficient SE -- log(RR) is their natural scale, and "RR" is the derived
-#' quantity (`exp(coefficient)`). Both groups previously shared one "RR" tag,
-#' which put a log10 x-axis and null-reference line at 1 on what were
-#' actually already-log-scale estimates/CIs for the second group -- a
-#' genuine scale mismatch, not just a display nicety.
+#' quantity (`exp(coefficient)`). Giving both groups one "RR" tag would put a
+#' log10 x-axis and null-reference line at 1 on what are actually
+#' already-log-scale estimates/CIs for the second group -- a genuine scale
+#' mismatch, not just a display nicety.
 #' @keywords internal
 EDI_INFERENCE_ESTIMAND_TAGS = list(
 	InferenceAllKKMeanDiffIVWC = "mean_difference",
@@ -1003,6 +1705,15 @@ EDI_INFERENCE_ESTIMAND_TAGS = list(
 	InferenceSurvivalWeibullRegr = "log_time_ratio"
 )
 
+# Classes whose randomization statistic is affine in an additive sharp-null
+# shift for a fixed permutation set. The first four are the algebraic tier-1
+# estimators; KK OLS one-likelihood is the sole tier-2 estimator that passed
+# the fixed-permutation numerical identity audit to 1e-10.
+EDI_INFERENCE_ADDITIVE_DELTA_SHIFT_CLASSES = c(
+	"InferenceAllSimpleAverageDiff", "InferenceAllSimpleMeanDiffPooledVar",
+	"InferenceContinOLS", "InferenceContinLin", "InferenceContinKKOLSOneLik"
+)
+
 #' What treatment-effect quantity a concrete `Inference` generator's
 #' `compute_estimate()` reports (e.g. `"mean_difference"`, `"log_odds_ratio"`,
 #' `"log_hazard_ratio"`), for `InferenceSuite$run_all_inference()`'s Combined
@@ -1053,6 +1764,7 @@ infer_inference_estimand_type = function(generator, name = generator$classname) 
 infer_inference_direct_components = function(name) {
 	switch(
 		name,
+		InferenceResamplingCore = "ResamplingCore",
 		InferenceRand = "RandomizationTest",
 		InferenceRandCI = "RandomizationCI",
 		InferenceNonParamBootstrap = "NonparametricBootstrap",
@@ -1068,7 +1780,14 @@ infer_inference_direct_components = function(name) {
 		InferenceParamBootstrap = "ParametricLikelihoodBootstrap",
 		InferenceAsympLikStdModCache = "StandardModelCache",
 		InferenceAsympLikStdModCacheNoParamBootstrap = "StandardModelCache",
-			InferenceCountZeroAugmentedPoissonAbstract = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "ZeroAugmentedCountLikelihood"),
+			InferenceCountZeroAugmentedPoissonAbstract = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"ZeroAugmentedCountLikelihood"
+			),
 			# BayesianBootstrap added 2026-09-15: this hand-maintained switch had
 			# drifted out of sync with these two classes' own define_inference_
 			# class(components=...) declarations (inference_count_quasipoisson.R/
@@ -1082,80 +1801,405 @@ infer_inference_direct_components = function(name) {
 			# InferenceSurvivalGLMMWeibullFrailtyNormalOneLik, was a false
 			# positive from the audit script's own regex choking on parentheses
 			# inside a code comment, not a real discrepancy).
-			InferenceCountQuasiPoisson = c("Wald", "CountCompositeLikelihood", "BayesianBootstrap", "MarginalEstimand"),
-			InferenceCountRobustPoisson = c("Wald", "CountCompositeLikelihood", "RobustSandwich", "BayesianBootstrap"),
-			InferenceOrdinalPropOddsRegr = c(
+			InferenceCountQuasiPoisson = c(
+				"Jackknife",
+				"Wald",
+				"CountCompositeLikelihood",
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
 				"BayesianBootstrap",
+				"MarginalEstimand"
+			),
+			InferenceCountRobustPoisson = c(
+				"Jackknife",
+				"Wald",
+				"CountCompositeLikelihood",
+				"RobustSandwich",
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap"
+			),
+			InferenceOrdinalPropOddsRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
 				"ParametricLikelihoodBootstrap",
 				"OrdinalProportionalOddsLikelihood"
 			),
 			InferenceOrdinalAdjCatLogitRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
 				"BayesianBootstrap",
+				"Jackknife",
 				"ParametricLikelihoodBootstrap",
 				"OrdinalAdjacentCategoryLikelihood"
 			),
 			InferenceOrdinalCloglogRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
 				"BayesianBootstrap",
+				"Jackknife",
 				"ParametricLikelihoodBootstrap",
 				"OrdinalCloglogLikelihood"
 			),
 			InferenceOrdinalCauchitRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
 				"BayesianBootstrap",
+				"Jackknife",
 				"ParametricLikelihoodBootstrap",
 				"OrdinalCauchitLikelihood"
 			),
-			InferenceOrdinalStereotypeLogitRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "OrdinalStereotypeLikelihood"),
-			InferenceOrdinalContRatioRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "OrdinalContinuationRatioLikelihood"),
-			InferenceOrdinalOrderedProbitRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "OrdinalOrderedProbitLikelihood"),
-			InferenceIncidLogRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "IncidenceLogisticLikelihood", "MarginalEstimand"),
-			InferenceIncidProbitRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "IncidenceProbitLikelihood"),
-			InferenceIncidLogBinomial = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "IncidenceLogBinomialLikelihood"),
-			InferenceIncidModifiedPoisson = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "IncidenceModifiedPoissonLikelihood"),
-			InferenceIncidBinomialIdentityRiskDiff = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "IncidenceBinomialIdentityLikelihood", "MarginalEstimand"),
-			InferenceIncidGCompAbstract = "IncidenceGComputation",
-			InferenceSurvivalWeibullRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "SurvivalWeibullLikelihood"),
-			InferenceSurvivalDepCensTransformRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "SurvivalDepCensTransform"),
-			InferenceSurvivalKKWeibullMarginal = c("BayesianBootstrap", "Wald", "SurvivalKKWeibullMarginal"),
-			InferenceSurvivalGLMMWeibullFrailtyLoggammaIVWC = c("BayesianBootstrap", "Wald", "SurvivalGLMMWeibullFrailtyLoggammaIVWC"),
-			InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "SurvivalGLMMWeibullFrailtyLoggammaOneLik"),
-			InferenceSurvivalGLMMWeibullFrailtyNormalIVWC = c("BayesianBootstrap", "Wald", "SurvivalGLMMWeibullFrailtyNormalIVWC"),
-			InferenceSurvivalGLMMWeibullFrailtyNormalOneLik = c(
-				"BayesianBootstrap", "ParametricLikelihoodBootstrap",
-				"SurvivalGLMMWeibullFrailtyNormalOneLikLeaf", "SurvivalGLMMWeibullFrailtyNormalOneLik"
+			InferenceOrdinalStereotypeLogitRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"OrdinalStereotypeLikelihood"
 			),
-			InferenceCountPoissonKKGEE = "KKGEE",
-		InferenceIncidKKGEE = "KKGEE",
-		InferenceOrdinalKKGEE = "KKGEE",
-		InferencePropKKGEE = "KKGEE",
+			InferenceOrdinalContRatioRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"OrdinalContinuationRatioLikelihood"
+			),
+			InferenceOrdinalOrderedProbitRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"OrdinalOrderedProbitLikelihood"
+			),
+			InferenceIncidLogRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"IncidenceLogisticLikelihood",
+				"MarginalEstimand"
+			),
+			InferenceIncidProbitRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"IncidenceProbitLikelihood"
+			),
+			InferenceIncidLogBinomial = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"IncidenceLogBinomialLikelihood"
+			),
+			InferenceIncidModifiedPoisson = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"IncidenceModifiedPoissonLikelihood"
+			),
+			InferenceIncidBinomialIdentityRiskDiff = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"IncidenceBinomialIdentityLikelihood",
+				"MarginalEstimand"
+			),
+			InferenceIncidGCompAbstract = "IncidenceGComputation",
+			InferenceSurvivalWeibullRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"SurvivalWeibullLikelihood"
+			),
+			InferenceSurvivalDepCensTransformRegr = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"SurvivalDepCensTransform"
+			),
+			InferenceSurvivalKKWeibullMarginal = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"Wald",
+				"SurvivalKKWeibullMarginal"
+			),
+			InferenceSurvivalGLMMWeibullFrailtyLoggammaIVWC = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"Wald",
+				"SurvivalGLMMWeibullFrailtyLoggammaIVWC"
+			),
+			InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"SurvivalGLMMWeibullFrailtyLoggammaOneLik"
+			),
+			InferenceSurvivalGLMMWeibullFrailtyNormalIVWC = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"Wald",
+				"SurvivalGLMMWeibullFrailtyNormalIVWC"
+			),
+			InferenceSurvivalGLMMWeibullFrailtyNormalOneLik = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"BayesianBootstrap",
+				"Jackknife",
+				"ParametricLikelihoodBootstrap",
+				"SurvivalGLMMWeibullFrailtyNormalOneLikLeaf",
+				"SurvivalGLMMWeibullFrailtyNormalOneLik"
+			),
+			InferenceCountPoissonKKGEE = c(
+				"RandomizationCI",
+				"RandomizationBootstrapCI",
+				"Jackknife",
+				"KKGEE"
+			),
+		InferenceIncidKKGEE = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"Jackknife",
+			"KKGEE"
+		),
+		InferenceOrdinalKKGEE = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"Jackknife",
+			"KKGEE"
+		),
+		InferencePropKKGEE = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"Jackknife",
+			"KKGEE"
+		),
 		InferenceKKPassThroughCompound = "KKCompound",
 		InferenceKKPassThroughCompoundNoParamBootstrap = "KKCompound",
 		InferenceCustomRand = "RandomizationCI",
-		InferenceAllSimpleAverageDiff = c("BayesianBootstrap", "Wald", "SimpleMeanDifference"),
-		InferenceAllSimpleMeanDiffPooledVar = c("BayesianBootstrap", "Wald", "SimpleMeanDifferencePooledVar"),
-		InferenceAllKKMeanDiffIVWC = c("BayesianBootstrap", "Wald", "KKMeanDifferenceIVWC"),
-		InferenceIncidKKNewcombeRiskDiff = c("BayesianBootstrap", "Wald", "KKNewcombeRiskDiffIVWC"),
-		InferenceCountKKHurdlePoissonIVWC = c("BayesianBootstrap", "Wald", "CountKKHurdlePoissonIVWC"),
-		InferenceContinKKRobustRegrIVWC = c("BayesianBootstrap", "Wald", "ContinKKRobustRegrIVWC"),
-		InferenceContinKKOLSIVWC = c("BayesianBootstrap", "Wald", "ContinKKOLSIVWC"),
-		InferenceSurvivalKKRankRegrIVWC = c("BayesianBootstrap", "Wald", "SurvivalKKRankRegrIVWC"),
-		InferenceSurvivalKKLWACoxPHIVWC = c("BayesianBootstrap", "Wald", "KKLWACoxIVWCPartialLikelihood"),
-		InferenceSurvivalKKLWACoxPHOneLik = c("BayesianBootstrap", "KKLWACoxOneLikPartialLikelihood"),
-		InferenceBaiAdjustedTKK14 = c("BayesianBootstrap", "Wald", "BaiAdjustedT"),
-		InferenceSurvivalKKStratCoxPHIVWC = c("BayesianBootstrap", "Wald", "SurvivalKKStratCoxIVWC"),
-		InferenceSurvivalKKStratCoxPHOneLik = c("BayesianBootstrap", "SurvivalKKStratCoxOneLikPartialLikelihood"),
-		InferenceContinKKOLSOneLik = c("BayesianBootstrap", "ContinKKOLSOneLikLikelihood"),
-		InferenceContinKKRobustRegrOneLik = c("BayesianBootstrap", "Wald", "ContinKKRobustRegrOneLik"),
-		InferenceContinKKQuantileRegrOneLik = c("BayesianBootstrap", "Wald", "KKQuantileRegrOneLik"),
-		InferencePropKKQuantileRegrOneLik = c("BayesianBootstrap", "Wald", "KKQuantileRegrOneLik"),
-		InferenceCountKKHurdlePoissonOneLik = c("BayesianBootstrap", "CountKKHurdlePoissonOneLikLikelihood"),
-		InferenceCountKKCondPoissonOneLik = c("BayesianBootstrap", "CountKKCondPoissonOneLikLikelihood"),
-		InferenceIncidKKCondLogitOneLik = c("BayesianBootstrap", "IncidKKCondLogitOneLikLikelihood"),
-		InferenceIncidKKCondLogitIVWC = c("BayesianBootstrap", "Wald", "IncidKKCondLogitIVWC"),
-		InferenceIncidKKGCompRiskDiff = c("BayesianBootstrap", "Jackknife", "IncidenceKKGComputation"),
-		InferenceIncidKKGCompRiskRatio = c("BayesianBootstrap", "Jackknife", "IncidenceKKGComputation"),
-		InferenceContinKKQuantileRegrIVWC = c("BayesianBootstrap", "Wald", "KKQuantileRegrIVWC"),
-		InferencePropKKQuantileRegrIVWC = c("BayesianBootstrap", "Wald", "KKQuantileRegrIVWC"),
-		InferenceBaiAdjustedTKK21 = c("BayesianBootstrap", "Wald", "BaiAdjustedT"),
+		InferenceAllSimpleAverageDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"SimpleMeanDifference"
+		),
+		InferenceAllSimpleMeanDiffPooledVar = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"SimpleMeanDifferencePooledVar"
+		),
+		InferenceAllKKMeanDiffIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKMeanDifferenceIVWC"
+		),
+		InferenceIncidKKNewcombeRiskDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKNewcombeRiskDiffIVWC"
+		),
+		InferenceCountKKHurdlePoissonIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"CountKKHurdlePoissonIVWC"
+		),
+		InferenceContinKKRobustRegrIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"ContinKKRobustRegrIVWC"
+		),
+		InferenceContinKKOLSIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"ContinKKOLSIVWC"
+		),
+		InferenceSurvivalKKRankRegrIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"SurvivalKKRankRegrIVWC"
+		),
+		InferenceSurvivalKKLWACoxPHIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKLWACoxIVWCPartialLikelihood"
+		),
+		InferenceSurvivalKKLWACoxPHOneLik = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"KKLWACoxOneLikPartialLikelihood"
+		),
+		InferenceBaiAdjustedTKK14 = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"BaiAdjustedT"
+		),
+		InferenceSurvivalKKStratCoxPHIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"SurvivalKKStratCoxIVWC"
+		),
+		InferenceSurvivalKKStratCoxPHOneLik = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"SurvivalKKStratCoxOneLikPartialLikelihood"
+		),
+		InferenceContinKKOLSOneLik = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ContinKKOLSOneLikLikelihood"
+		),
+		InferenceContinKKRobustRegrOneLik = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"ContinKKRobustRegrOneLik"
+		),
+		InferenceContinKKQuantileRegrOneLik = c(
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKQuantileRegrOneLik"
+		),
+		InferencePropKKQuantileRegrOneLik = c(
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKQuantileRegrOneLik"
+		),
+		InferenceCountKKHurdlePoissonOneLik = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"CountKKHurdlePoissonOneLikLikelihood"
+		),
+		InferenceCountKKCondPoissonOneLik = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"CountKKCondPoissonOneLikLikelihood"
+		),
+		InferenceIncidKKCondLogitOneLik = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"IncidKKCondLogitOneLikLikelihood"
+		),
+		InferenceIncidKKCondLogitIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"IncidKKCondLogitIVWC"
+		),
+		InferenceIncidKKGCompRiskDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"IncidenceKKGComputation"
+		),
+		InferenceIncidKKGCompRiskRatio = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"IncidenceKKGComputation"
+		),
+		InferenceContinKKQuantileRegrIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKQuantileRegrIVWC"
+		),
+		InferencePropKKQuantileRegrIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKQuantileRegrIVWC"
+		),
+		InferenceBaiAdjustedTKK21 = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"BaiAdjustedT"
+		),
 		# 2026-08-19 (inference_suite_inspect.md audit, RandomizationBootstrapCI
 		# capability item): corrected from the stale "RandomizationBootstrap"
 		# (p-value only) -- both real factory calls compose
@@ -1164,8 +2208,20 @@ infer_inference_direct_components = function(name) {
 		# compute_rand_bootstrap_confidence_interval genuinely. Only surfaced
 		# now because RandomizationBootstrapCI previously provided no
 		# capability of its own, so this mismatch was invisible.
-		InferenceAllSimpleWilcox = c("RandomizationBootstrapCI", "Wald", "SimpleWilcox"),
-		InferenceAllKKWilcoxIVWC = c("RandomizationBootstrapCI", "Wald", "KKWilcoxIVWC"),
+		InferenceAllSimpleWilcox = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"Jackknife",
+			"Wald",
+			"SimpleWilcox"
+		),
+		InferenceAllKKWilcoxIVWC = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"Jackknife",
+			"Wald",
+			"KKWilcoxIVWC"
+		),
 		# Both Cox entries list BayesianBootstrap explicitly: their factory calls
 		# compose c("BayesianBootstrap", <cox component>) (the bootstrap layer is
 		# NOT in the Cox components' dependency chains -- see the 2026-08-17
@@ -1173,10 +2229,24 @@ infer_inference_direct_components = function(name) {
 		# so or effective/target components drift from the assembled reality.
 		# ParametricLikelihoodBootstrap added 2026-09-19 -- see the factory
 		# call's own comment in inference_survival_coxph.R.
-		InferenceSurvivalCoxPHRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "CoxPartialLikelihood"),
+		InferenceSurvivalCoxPHRegr = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"CoxPartialLikelihood"
+		),
 		# ParametricLikelihoodBootstrap added 2026-09-19 -- see the matching
 		# InferenceSurvivalCoxPHRegr comment above.
-		InferenceSurvivalStratCoxPHRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "StratifiedCoxPartialLikelihood"),
+		InferenceSurvivalStratCoxPHRegr = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"StratifiedCoxPartialLikelihood"
+		),
 		# The following classes compose components directly via their own
 		# define_inference_class(components = ...) call (no intermediate
 		# algorithmic abstract base), so their direct_components here must
@@ -1187,11 +2257,41 @@ infer_inference_direct_components = function(name) {
 		# "wald" from get_supported_testing_types()). Found investigating
 		# spurious "every design/inference combo was filtered out" simulation
 		# warnings and CMH/get_standard_error test warnings.
-		InferenceContinRobustRegr = c("BayesianBootstrap", "Wald"),
-		InferenceIncidWald = c("BayesianBootstrap", "Wald", "SimpleMeanDifference"),
-		InferencePropGCompMeanDiff = c("BayesianBootstrap", "Jackknife"),
-		InferenceSurvivalLogRank = c("BayesianBootstrap", "Wald"),
-		InferencePropQuantileRegr = c("BayesianBootstrap", "Wald"),
+		InferenceContinRobustRegr = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceIncidWald = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"SimpleMeanDifference"
+		),
+		InferencePropGCompMeanDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife"
+		),
+		InferenceSurvivalLogRank = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferencePropQuantileRegr = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
 		# Updated 2026-08-19 (fix_inference_hierarchy.md "KK And IVWC
 		# Estimators", "Migrate KK GEE and GLMM classes"): mirrors the
 		# factory reality after InferenceAbstractKKCondLogitGLMM flipped from
@@ -1206,29 +2306,118 @@ infer_inference_direct_components = function(name) {
 		# three leaves have their own direct_components entry, by design --
 		# same pattern as every other InferenceAsympLikStdModCache-style
 		# leaf).
-		InferenceAbstractKKCondLogitGLMM = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "KKPassThrough"),
-		InferenceSurvivalGehanWilcox = c("BayesianBootstrap", "Wald"),
-		InferenceIncidCMH = c("BayesianBootstrap", "Wald", "SimpleMeanDifference"),
+		InferenceAbstractKKCondLogitGLMM = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"KKPassThrough"
+		),
+		InferenceSurvivalGehanWilcox = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceIncidCMH = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"SimpleMeanDifference"
+		),
 		# Updated 2026-08-19 (fix_inference_hierarchy.md "Partial-Likelihood
 		# Estimators", "Migrate KK partial-likelihood classes"): mirrors the
 		# factory reality after flipping from `inherit = InferenceAsympLik`
 		# to `inherit = Inference` with `BayesianBootstrap`/`Wald` composed
 		# explicitly (same class of stale-switch-entry gap fixed repeatedly
 		# this stretch for the KKGLMM family).
-		InferenceOrdinalKKCondAdjCatLogitRegr = c("BayesianBootstrap", "Wald", "OrdinalConditionalLogitPartialLikelihood", "KKPassThrough"),
-		InferenceOrdinalRidit = c("BayesianBootstrap", "Wald"),
-		InferenceOrdinalGCompMeanDiff = c("BayesianBootstrap", "Wald"),
-		InferenceSurvivalRestrictedMeanDiff = c("BayesianBootstrap", "Wald"),
-		InferenceIncidExtendedRobins = c("BayesianBootstrap", "Wald", "SimpleMeanDifference"),
-		InferenceContinQuantileRegr = c("BayesianBootstrap", "Wald"),
-		InferenceOrdinalJonckheereTerpstraTest = c("BayesianBootstrap", "Wald"),
-		InferenceIncidNewcombeRiskDiff = c("BayesianBootstrap", "Wald"),
-		InferenceSurvivalKMDiff = c("BayesianBootstrap", "Wald"),
-		InferenceIncidRiskDiff = c("BayesianBootstrap", "Wald"),
-		InferenceOrdinalPartialProportionalOddsRegr = c("BayesianBootstrap", "Wald"),
+		InferenceOrdinalKKCondAdjCatLogitRegr = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"OrdinalConditionalLogitPartialLikelihood",
+			"KKPassThrough"
+		),
+		InferenceOrdinalRidit = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceOrdinalGCompMeanDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceSurvivalRestrictedMeanDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceIncidExtendedRobins = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"SimpleMeanDifference"
+		),
+		InferenceContinQuantileRegr = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceOrdinalJonckheereTerpstraTest = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceIncidNewcombeRiskDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceSurvivalKMDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceIncidRiskDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceOrdinalPartialProportionalOddsRegr = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
 		InferenceAbstractQuantileRandCI = "QuantileRandomizationCI",
-		InferenceCustomAsymp = c("Wald", "NonparametricBootstrap"),
-		InferenceCustomBoot = "NonparametricBootstrap",
+		InferenceCustomAsymp = c("Jackknife", "Wald", "RandomizationCI"),
+		InferenceCustomBoot = c("RandomizationCI", "NonparametricBootstrap"),
 		# Updated 2026-08-19 (fix_inference_hierarchy.md "Partial-Likelihood
 		# Estimators", "Migrate KK partial-likelihood classes"): mirrors the
 		# factory reality after flipping from `inherit = InferenceAsympLik`
@@ -1237,7 +2426,14 @@ infer_inference_direct_components = function(name) {
 		# (InferenceOrdinalKKCLMM/...Probit/...Cauchit/...Cloglog) via
 		# resolve_inference_components()'s parent-chain walk (none of them
 		# have their own direct_components entry, by design).
-		InferenceAbstractKKOrdinalCLMM = c("BayesianBootstrap", "Wald", "KKPassThrough"),
+		InferenceAbstractKKOrdinalCLMM = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKPassThrough"
+		),
 		# Added 2026-08-19 (fix_inference_hierarchy.md "Full-Likelihood
 		# Estimators", "ModifiedPoisson full-likelihood migration"): this
 		# class was previously plain R6 (raw-splicing InferenceMixinKKPassThrough,
@@ -1248,10 +2444,35 @@ infer_inference_direct_components = function(name) {
 		# InferenceIncidKKModifiedPoisson and InferenceIncidKKGCompAbstract
 		# (both plain-R6 descendants) via resolve_inference_components()'s
 		# parent-chain walk.
-		InferenceAbstractKKMarginalIncid = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "KKPassThrough"),
-		InferenceIncidMiettinenNurminenRiskDiff = c("BayesianBootstrap", "Wald"),
-		InferenceIncidGCompRiskDiff = c("BayesianBootstrap", "Jackknife", "IncidenceGComputation"),
-		InferenceIncidGCompRiskRatio = c("BayesianBootstrap", "Jackknife", "IncidenceGComputation"),
+		InferenceAbstractKKMarginalIncid = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKPassThrough"
+		),
+		InferenceIncidMiettinenNurminenRiskDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald"
+		),
+		InferenceIncidGCompRiskDiff = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"IncidenceGComputation"
+		),
+		InferenceIncidGCompRiskRatio = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"IncidenceGComputation"
+		),
 		# 2026-08-19 (fix_inference_hierarchy.md "KK And IVWC Estimators",
 		# "Migrate KK GEE and GLMM classes"): flipped from the hybrid
 		# `inherit = InferenceParamBootstrap` state (which reached
@@ -1259,9 +2480,30 @@ infer_inference_direct_components = function(name) {
 		# needing no entry here) to composing components directly -- must
 		# mirror the define_inference_class(components = ...) call exactly,
 		# same rationale as the direct-composition classes documented above.
-		InferenceContinKKGLMM = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "KKGLMM"),
-		InferenceCountKKGLMM = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "KKGLMM"),
-		InferenceOrdinalKKGLMM = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "KKGLMM"),
+		InferenceContinKKGLMM = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"KKGLMM"
+		),
+		InferenceCountKKGLMM = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"KKGLMM"
+		),
+		InferenceOrdinalKKGLMM = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"KKGLMM"
+		),
 		# 2026-08-20 (fix_inference_hierarchy.md "Base Deletion" / per-class
 		# migration ladders): flipped from `inherit =
 		# InferenceAsympLikStdModCacheNoParamBootstrap` (a deep algorithmic-
@@ -1269,9 +2511,32 @@ infer_inference_direct_components = function(name) {
 		# StandardModelCache component directly -- must mirror the
 		# define_inference_class(components = ...) call exactly, same
 		# rationale as every other direct-composition class documented above.
-		InferencePropFractionalLogit = c("BayesianBootstrap", "Wald", "StandardModelCache"),
-		InferencePropBetaRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "StandardModelCache", "MarginalEstimand"),
-		InferencePropZeroOneInflatedBetaRegr = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "StandardModelCache", "MarginalEstimand"),
+		InferencePropFractionalLogit = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"StandardModelCache"
+		),
+		InferencePropBetaRegr = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"StandardModelCache",
+			"MarginalEstimand"
+		),
+		InferencePropZeroOneInflatedBetaRegr = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"StandardModelCache",
+			"MarginalEstimand"
+		),
 		# 2026-08-23 (marginal_estimand_report.md TODO-5): direct component
 		# only -- ZeroAugmentedCountLikelihood/CountLikelihoodPlumbing/etc.
 		# arrive via the inherited InferenceCountZeroAugmentedPoissonAbstract
@@ -1281,16 +2546,57 @@ infer_inference_direct_components = function(name) {
 		# same convention as every other entry in this switch.
 		InferenceCountZeroInflatedPoisson = "MarginalEstimand",
 		InferenceCountHurdlePoisson = "MarginalEstimand",
-		InferenceCountPoisson = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "CountLikelihoodPlumbing", "MarginalEstimand"),
-		InferenceCountNegBin = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "CountLikelihoodPlumbing"),
-		InferenceCountHurdleNegBin = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "CountLikelihoodPlumbing"),
-		InferenceContinLin = c("BayesianBootstrap", "ParametricLikelihoodBootstrap"),
-		InferenceContinOLS = c("BayesianBootstrap", "ParametricLikelihoodBootstrap"),
+		InferenceCountPoisson = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"CountLikelihoodPlumbing",
+			"MarginalEstimand"
+		),
+		InferenceCountNegBin = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"CountLikelihoodPlumbing"
+		),
+		InferenceCountHurdleNegBin = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap",
+			"CountLikelihoodPlumbing"
+		),
+		InferenceContinLin = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap"
+		),
+		InferenceContinOLS = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"ParametricLikelihoodBootstrap"
+		),
 		# 2026-08-21: the last per-class-ladder migration -- flipped from
 		# `inherit = InferenceAsympLik, components = "KKPassThrough"` (the
 		# hybrid state) to full shallow composition; must mirror the
 		# define_inference_class(components = ...) call exactly.
-		InferenceOrdinalPairedSignTest = c("BayesianBootstrap", "Wald", "KKPassThrough"),
+		InferenceOrdinalPairedSignTest = c(
+			"RandomizationCI",
+			"RandomizationBootstrapCI",
+			"BayesianBootstrap",
+			"Jackknife",
+			"Wald",
+			"KKPassThrough"
+		),
 		character()
 	)
 }
@@ -1366,6 +2672,34 @@ validate_inference_class_metadata = function(metadata) {
 			(!is.logical(adjusts_for_covariates) || length(adjusts_for_covariates) != 1L)) {
 		stop(sprintf("Inference metadata for %s has invalid `adjusts_for_covariates`.", metadata$name), call. = FALSE)
 	}
+	likelihood_concave = metadata$likelihood_concave
+	if (!is.null(likelihood_concave) &&
+			(!is.logical(likelihood_concave) || length(likelihood_concave) != 1L)) {
+		stop(sprintf("Inference metadata for %s has invalid `likelihood_concave`.", metadata$name), call. = FALSE)
+	}
+	check_vocab = function(field, vocab) {
+		val = metadata[[field]]
+		if (is.null(val) || identical(val, NA_character_)) return(invisible(TRUE))
+		if (!is.character(val) || !all(val %in% vocab)) {
+			stop(sprintf("Inference metadata for %s has invalid `%s`: %s", metadata$name, field,
+				paste(val, collapse = ", ")), call. = FALSE)
+		}
+	}
+	check_vocab("mle_nonexistence", EDI_LIKELIHOOD_MLE_NONEXISTENCE_CAUSES)
+	check_vocab("boundary_parameters", EDI_LIKELIHOOD_BOUNDARY_PARAMETERS)
+	if (!is.null(metadata$nonregular_points) && !is.character(metadata$nonregular_points)) {
+		stop(sprintf("Inference metadata for %s has invalid `nonregular_points`.", metadata$name), call. = FALSE)
+	}
+	validate_likelihood_parameter_layout(metadata$parameter_layout, metadata$name)
+	derivatives = metadata$derivatives
+	if (!is.null(derivatives) && (!is.character(derivatives) ||
+			!identical(sort(names(derivatives)), c("information", "score")) ||
+			!all(derivatives %in% EDI_LIKELIHOOD_DERIVATIVE_SOURCES))) {
+		stop(sprintf("Inference metadata for %s has invalid `derivatives`.", metadata$name), call. = FALSE)
+	}
+	if (xor(is.null(metadata$parameter_layout), is.null(derivatives))) {
+		stop(sprintf("Inference metadata for %s must declare `parameter_layout` and `derivatives` together.", metadata$name), call. = FALSE)
+	}
 	design_compatibility_reason = metadata$design_compatibility_reason
 	if (!is.null(design_compatibility_reason) && !is.function(design_compatibility_reason)) {
 		stop(sprintf("Inference metadata for %s has invalid `design_compatibility_reason`.", metadata$name), call. = FALSE)
@@ -1390,9 +2724,11 @@ register_inference_class = function(name, parent = NULL, metadata = list(), dire
 			excluded_capabilities = character(),
 			supports_general_censoring = FALSE,
 			requires_blocking_design = FALSE,
+			requires_even_allocation = FALSE,
 			requires_kk_matching_design = FALSE,
 			estimand = NA_character_,
-			adjusts_for_covariates = NA
+			adjusts_for_covariates = NA,
+			likelihood_concave = NA
 		),
 		metadata
 	)
@@ -1505,8 +2841,14 @@ get_effective_components = function(name) {
 # The concrete sequential Bernoulli design is an exception: its assignments do
 # not depend on previous subjects. Subclasses remain restricted because they may
 # override that allocation rule.
+# The randomization bootstrap (BRT) resamples subjects as the nonparametric
+# bootstrap does, so it is excluded wherever that is (owner ruling 2026-11-12:
+# "BRT cannot run on designs where bootstrap is illegal"). Before this,
+# supports() reported randomization_bootstrap TRUE on KK21stepwise/SPBR while
+# nonparametric_bootstrap was FALSE, contradicting the contract in
+# contracts_mixins.R (randomization_bootstrap requires nonparametric_bootstrap).
 EDI_INFERENCE_DESIGN_EXCLUDED_CAPABILITIES = list(
-	DesignSeqOneByOne = "nonparametric_bootstrap"
+	DesignSeqOneByOne = c("nonparametric_bootstrap", "randomization_bootstrap", "randomization_bootstrap_ci")
 )
 
 get_design_excluded_inference_capabilities = function(des_obj) {
@@ -1581,7 +2923,10 @@ apply_inference_design_restrictions = function(self, des_obj) {
 #'   name-only caller for that class.
 #' @param des_obj Optional design object. Capabilities the design rules out
 #'   (see \code{get_design_excluded_inference_capabilities()}) are removed from
-#'   the answer. If \code{NULL} and a live inference object is available, its
+#'   the answer, as are capabilities the class refuses for the design's
+#'   response type (\code{randomization_ci} on an incidence response or on a
+#'   response whose randomization-CI shift scale differs from the estimand's
+#'   scale). If \code{NULL} and a live inference object is available, its
 #'   own design is used.
 #' @param live_obj Optional: an already-constructed inference object to use
 #'   for the live-gate refinement, separate from \code{name}. Use this (with
@@ -1593,6 +2938,8 @@ apply_inference_design_restrictions = function(self, des_obj) {
 #'   would silently look up the wrong (unregistered) key. Ignored if
 #'   \code{name} is itself a non-character object (that overload already
 #'   derives its own live_obj).
+#' @return A character vector of capability names (unique, unordered), after
+#'   the design, response-type and live-gate refinements described above.
 #' @keywords internal
 get_effective_capabilities = function(name, des_obj = NULL, live_obj = NULL) {
 	if (!is.character(name)) {
@@ -1616,6 +2963,19 @@ get_effective_capabilities = function(name, des_obj = NULL, live_obj = NULL) {
 		assign(name, capabilities, envir = EDI_INFERENCE_EFFECTIVE_CAPABILITIES_CACHE)
 	}
 	capabilities = setdiff(capabilities, get_design_excluded_inference_capabilities(des_obj))
+	# TODO-119 (2026-10-22): when the design fixes the response type, drop the
+	# capabilities this class statically refuses for it (randomization_ci on a
+	# scale-mismatched or incidence response), so $supports()/InferenceSuite/
+	# SimulationFramework never offer a CI that compute_rand_confidence_interval()
+	# would refuse. The name-only call (no des_obj) keeps the class-level union.
+	response_type = if (is.null(des_obj)) NULL else tryCatch(des_obj$get_response_type(), error = function(e) NULL)
+	if (!is.null(response_type)) {
+		capabilities = setdiff(capabilities, inference_response_type_excluded_capabilities(
+			name, response_type,
+			classes = if (is.null(live_obj)) NULL else class(live_obj),
+			capabilities = capabilities
+		))
+	}
 	if (is.null(live_obj)) return(capabilities)
 	# The live gate is authoritative for the capabilities it covers,
 	# regardless of what the static/mixin-composition set said -- it can
@@ -1636,6 +2996,17 @@ get_effective_capabilities = function(name, des_obj = NULL, live_obj = NULL) {
 		} else {
 			live_remove = c(live_remove, capability)
 		}
+	}
+	# v1.0.6-TODO-189: under a non-conditional estimand the randomization and
+	# randomization-bootstrap CIs are refused
+	# (inference_stop_rand_ci_non_conditional_estimand()), so a live object no
+	# longer advertises them; set_estimand("conditional") restores them.
+	estimand = tryCatch(
+		if (is.function(live_obj$get_estimand)) live_obj$get_estimand() else NULL,
+		error = function(e) NULL
+	)
+	if (!is.null(estimand) && !identical(estimand, "conditional")) {
+		live_remove = c(live_remove, "randomization_ci", "randomization_bootstrap_ci")
 	}
 	setdiff(union(capabilities, live_add), live_remove)
 }
@@ -2601,6 +3972,13 @@ clear_inference_class_registry = function() {
 	invisible(TRUE)
 }
 
+# The metadata and components a class was declared with by define_inference_class(), or
+# NULL for a class built another way (plain R6Class, or a generator from an older build).
+inference_class_declaration = function(generator) {
+	d = tryCatch(generator$edi_declaration, error = function(e) NULL)
+	if (is.list(d)) d else NULL
+}
+
 populate_inference_class_registry = function(ns = environment(populate_inference_class_registry)) {
 	clear_inference_class_registry()
 	all_names = sort(ls(ns))
@@ -2610,33 +3988,45 @@ populate_inference_class_registry = function(ns = environment(populate_inference
 		if (!identical(obj$classname, name)) next
 		parent_gen = obj$get_inherit()
 		parent_name = if (is.null(parent_gen)) NULL else parent_gen$classname
+		# What define_inference_class() was given wins; the name rules below are the
+		# fallback for classes not built with the factory (see inference_class_declaration()).
+		declaration = inference_class_declaration(obj)
+		declared = declaration$metadata %||% list()
 		register_inference_class(
 			name = name,
 			parent = parent_name,
-			metadata = list(
+			metadata = c(list(
 				abstract = infer_inference_abstract(name),
 				# NA sentinel: getNamespaceExports("EDI") is unreliable this early in the
 				# sourcing sequence (see get_inference_class_metadata()'s note); resolved
 				# lazily on read instead of computed here.
 				exported = NA,
-				response_types = infer_inference_response_types(name),
+				response_types = declared$response_types %||% infer_inference_response_types(name),
 				design_families = "all",
 				compatibility = always_compatible_inference_metadata,
-				likelihood_tier = infer_inference_likelihood_tier(name),
-				required_packages = character(),
-				capabilities = character(),
+				likelihood_tier = declared$likelihood_tier %||% infer_inference_likelihood_tier(name),
+				required_packages = infer_inference_required_packages(name),
+				capabilities = as.character(declared$capabilities %||% character()),
 				excluded_capabilities = unique(c(
 					EDI_INFERENCE_LEGACY_EXCLUDED_CAPABILITIES[[name]] %||% character(),
 					EDI_INFERENCE_EXCLUDED_CAPABILITIES[[name]] %||% character()
 				)),
 				supports_general_censoring = infer_inference_supports_general_censoring(obj),
 				requires_blocking_design = infer_inference_requires_blocking_design(obj),
+				requires_even_allocation = infer_inference_requires_even_allocation(obj),
 				requires_kk_matching_design = infer_inference_requires_kk_matching_design(name),
+				supports_additive_delta_shift = declared$supports_additive_delta_shift %||%
+					(name %in% EDI_INFERENCE_ADDITIVE_DELTA_SHIFT_CLASSES),
 				design_compatibility_reason = infer_inference_design_compatibility_reason_fn(obj),
 				estimand = infer_inference_estimand_type(obj, name),
-				adjusts_for_covariates = infer_inference_adjusts_for_covariates(name)
+				adjusts_for_covariates = infer_inference_adjusts_for_covariates(name),
+				likelihood_concave = infer_inference_likelihood_concave(name)
 			),
-			direct_components = infer_inference_direct_components(name)
+				# mle_nonexistence, boundary_parameters, parameter_layout, derivatives,
+				# nonregular_points (see EDI_INFERENCE_LIKELIHOOD_PROPERTIES).
+				infer_inference_likelihood_properties(name)
+			),
+			direct_components = if (is.null(declaration)) infer_inference_direct_components(name) else declaration$components
 		)
 	}
 	validate_inference_class_registry()

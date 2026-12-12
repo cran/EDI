@@ -10,6 +10,7 @@ exact_incidence_baseline_public_methods = c(
 	"approximate_randomization_distribution_beta_hat_T",
 	"approximate_subsampling_distribution_beta_hat_T",
 	"capabilities",
+	"clear_randomization_cache",
 	"clone",
 	"compute_asymp_confidence_interval",
 	"compute_asymp_two_sided_pval",
@@ -39,12 +40,19 @@ exact_incidence_baseline_public_methods = c(
 	"get_analysis_data",
 	"get_covariates",
 	"get_design_object",
+	# 2026-11-19 (v1.0.6-TODO-208 item (4)): root set_estimand() / get_estimand() /
+	# get_supported_estimands() on Inference (classed edi_estimand_not_supported error).
+	"get_estimand",
 	"get_model_formula",
 	"get_nonestimable_reason",
 	"get_nonestimable_stage",
 	"get_optimization_alg",
+	"get_procedure_validity",
 	"get_response",
 	"get_response_type",
+	# 2026-10-22: get_summary() (TODO-114) and clear_randomization_cache() now
+	# live on the Inference base class, so every generator inherits them.
+	"get_summary",
 	# 2026-08-19 (inference_suite_inspect.md audit, "Add real
 	# get_supported_*_types() accessor methods" TODO): six new public
 	# accessors added to the NonparametricBootstrap/BayesianBootstrap/
@@ -54,6 +62,7 @@ exact_incidence_baseline_public_methods = c(
 	"get_supported_bayesian_bootstrap_pval_types",
 	"get_supported_bootstrap_ci_types",
 	"get_supported_bootstrap_pval_types",
+	"get_supported_estimands",
 	"get_supported_rand_bootstrap_ci_types",
 	"get_supported_rand_bootstrap_pval_types",
 	"get_treatment",
@@ -61,6 +70,7 @@ exact_incidence_baseline_public_methods = c(
 	"is_nonestimable",
 	"select_optimal_b_subsampling",
 	"select_optimal_m_out_of_n_bootstrap",
+	"set_estimand",
 	"set_optimization_alg",
 	"set_seed",
 	"supports",
@@ -86,16 +96,17 @@ exact_incidence_baseline_public_methods = c(
 # deeper ancestor (`InferenceRandCI`'s own Zhang-exact-CI private methods,
 # `InferenceNonParamBootstrap`'s jackknife triplet) and are unaffected by
 # the `InferenceExact` deletion.
+# 2026-10-22: resolve_jackknife_unit, jackknife_block_size_gt_one_unsupported and
+# mark_jackknife_nonestimable_if_block_unsupported are no longer duplicated: the
+# Jackknife copies were removed and only the NonparametricBootstrap copies remain.
 exact_incidence_baseline_duplicate_private_owners = c(
 	"normalize_exact_inference_args",
-	"assert_exact_inference_params",
-	"resolve_jackknife_unit",
-	"jackknife_block_size_gt_one_unsupported",
-	"mark_jackknife_nonestimable_if_block_unsupported"
+	"assert_exact_inference_params"
 )
 
 exact_binomial_migrated_public_methods = c(
 	"capabilities",
+	"clear_randomization_cache",
 	"clone",
 	"compute_asymp_confidence_interval",
 	"compute_asymp_two_sided_pval",
@@ -107,15 +118,22 @@ exact_binomial_migrated_public_methods = c(
 	"get_analysis_data",
 	"get_covariates",
 	"get_design_object",
+	# 2026-11-19 (v1.0.6-TODO-208 item (4)): root set_estimand() / get_estimand() /
+	# get_supported_estimands() on Inference (classed edi_estimand_not_supported error).
+	"get_estimand",
 	"get_model_formula",
 	"get_nonestimable_reason",
 	"get_nonestimable_stage",
 	"get_optimization_alg",
+	"get_procedure_validity",
 	"get_response",
 	"get_response_type",
+	"get_summary",
+	"get_supported_estimands",
 	"get_treatment",
 	"initialize",
 	"is_nonestimable",
+	"set_estimand",
 	"set_optimization_alg",
 	"set_seed",
 	"supports"
@@ -301,6 +319,7 @@ expect_exact_incidence_current_snapshot = function(class_name, extra_duplicate_p
 }
 
 test_that("exact incidence migration baseline pins current golden outputs", {
+	skip_if_not_installed("nbpMatching")
 	InferenceIncidExactBinomialLegacy = make_exact_binomial_legacy_generator()
 	InferenceIncidExactFisherLegacy = make_exact_fisher_legacy_generator()
 	InferenceIncidExactZhangLegacy = make_exact_zhang_legacy_generator()
@@ -322,9 +341,15 @@ test_that("exact incidence migration baseline pins current golden outputs", {
 			alpha = 0.10,
 			pval_epsilon = NULL,
 			estimate = 0.385034429779156,
+			# stats::fisher.test() computes the conditional MLE via uniroot(), whose
+			# tolerance tightened in R-devel (observed drift ~2.2e-5 vs R 4.5).
+			estimate_tolerance = 1e-4,
 			pval = 1,
 			ci = c(-1.40296790485226, 2.22290783523223)
 		),
+		# Zhang CI goldens re-pinned 2026-10-11 after zhang_bisect_ci_boundary()
+		# tightened its endpoint tolerance (pval_epsilon is capped at 1e-6): the
+		# new endpoints sit on the p = alpha crossing, the old loose ones did not.
 		InferenceIncidExactZhang = list(
 			generator = EDI:::InferenceIncidExactZhang,
 			legacy_generator = InferenceIncidExactZhangLegacy,
@@ -333,7 +358,7 @@ test_that("exact incidence migration baseline pins current golden outputs", {
 			pval_epsilon = 0.01,
 			estimate = 1.80191184069207,
 			pval = 0.0648822319302868,
-			ci = c(0.235551994035931, 3.55040655323846)
+			ci = c(0.26775603739342, 3.55462197933378)
 		)
 	)
 
@@ -346,14 +371,20 @@ test_that("exact incidence migration baseline pins current golden outputs", {
 			inf$compute_exact_confidence_interval(alpha = spec$alpha, pval_epsilon = spec$pval_epsilon)
 		}
 
-		expect_equal(inf$compute_estimate(), spec$estimate, tolerance = 1e-12, info = class_name)
+		estimate_tol = if (is.null(spec$estimate_tolerance)) 1e-12 else spec$estimate_tolerance
+		expect_equal(inf$compute_estimate(), spec$estimate, tolerance = estimate_tol, info = class_name)
 		expect_equal(
 			inf$compute_exact_two_sided_pval_for_treatment_effect(delta = 0),
 			spec$pval,
 			tolerance = 1e-12,
 			info = class_name
 		)
-		expect_equal(as.numeric(ci), spec$ci, tolerance = 1e-12, info = class_name)
+		# The CI endpoints come from a pval_epsilon-bounded bisection search
+		# (here pval_epsilon = 0.01), not a closed-form/discrete-enumeration
+		# computation like estimate/pval above; 1e-12 asked for bit-for-bit
+		# reproducibility the search makes no guarantee of (observed drift
+		# ~4e-6, far inside the search's own 0.01 tolerance).
+		expect_equal(as.numeric(ci), spec$ci, tolerance = 1e-4, info = class_name)
 		if (!is.null(spec$legacy_generator)) {
 			exact_ci_args = list(alpha = spec$alpha)
 			if (!is.null(spec$pval_epsilon)) {
@@ -381,6 +412,7 @@ test_that("exact incidence migration baseline pins current golden outputs", {
 })
 
 test_that("exact Zhang migration matches legacy outputs across supported fixtures", {
+	skip_if_not_installed("nbpMatching")
 	skip_on_cran()
 	InferenceIncidExactZhangLegacy = make_exact_zhang_legacy_generator()
 	specs = list(
@@ -390,15 +422,17 @@ test_that("exact Zhang migration matches legacy outputs across supported fixture
 			pval_epsilon = 0.01,
 			estimate = 1.80191184069207,
 			pval = 0.0648822319302868,
-			ci = c(0.235551994035931, 3.55040655323846)
+			ci = c(0.26775603739342, 3.55462197933378)
 		),
 		matching = list(
 			design = make_exact_binomial_migration_design(),
 			alpha = 0.10,
 			pval_epsilon = 0.01,
-			estimate = 0,
+			# Was 0 (reservoir-only table; this fixture has no reservoir). Re-pinned
+			# 2026-11-19 to the pooled-table estimate (v1.0.6-TODO-147); p-value and CI unchanged.
+			estimate = 1.69459572077441,
 			pval = 0.625,
-			ci = c(-0.79291957713222, 3.62477520974729)
+			ci = c(-0.751658555610134, 3.62346160483959)
 		)
 	)
 
@@ -412,10 +446,13 @@ test_that("exact Zhang migration matches legacy outputs across supported fixture
 			tolerance = 1e-12,
 			info = fixture_name
 		)
+		# Same pval_epsilon-bounded-bisection rationale as the sibling test
+		# above: 1e-12 asked for bit-for-bit search reproducibility the
+		# function makes no guarantee of.
 		expect_equal(
 			as.numeric(inf$compute_exact_confidence_interval(alpha = spec$alpha, pval_epsilon = spec$pval_epsilon)),
 			spec$ci,
-			tolerance = 1e-12,
+			tolerance = 1e-4,
 			info = fixture_name
 		)
 		expect_silent(expect_inference_migration_outputs_equal(
@@ -439,6 +476,7 @@ test_that("exact Zhang migration matches legacy outputs across supported fixture
 })
 
 test_that("exact Fisher migration matches legacy outputs across supported fixtures", {
+	skip_if_not_installed("nbpMatching")
 	skip_on_cran()
 	InferenceIncidExactFisherLegacy = make_exact_fisher_legacy_generator()
 	specs = list(
@@ -468,7 +506,10 @@ test_that("exact Fisher migration matches legacy outputs across supported fixtur
 	for (fixture_name in names(specs)) {
 		spec = specs[[fixture_name]]
 		inf = EDI:::InferenceIncidExactFisher$new(spec$design, verbose = FALSE)
-		expect_equal(inf$compute_estimate(), spec$estimate, tolerance = 1e-12, info = fixture_name)
+		# stats::fisher.test() computes the conditional MLE and CI endpoints via
+		# uniroot(), whose tolerance tightened in R-devel (observed drift ~2.2e-5
+		# on estimate and ~6.5e-5 on CI vs R 4.5); legacy parity below stays 1e-12.
+		expect_equal(inf$compute_estimate(), spec$estimate, tolerance = 1e-4, info = fixture_name)
 		expect_equal(
 			inf$compute_exact_two_sided_pval_for_treatment_effect(delta = 0),
 			spec$pval,
@@ -478,7 +519,7 @@ test_that("exact Fisher migration matches legacy outputs across supported fixtur
 		expect_equal(
 			as.numeric(inf$compute_exact_confidence_interval(alpha = spec$alpha)),
 			spec$ci,
-			tolerance = 1e-12,
+			tolerance = 1e-4,
 			info = fixture_name
 		)
 		expect_silent(expect_inference_migration_outputs_equal(

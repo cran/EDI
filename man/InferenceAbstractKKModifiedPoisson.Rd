@@ -33,58 +33,33 @@ Abstract class for all-subject modified-Poisson inference in KK designs
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_bayesian_bootstrap_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_bayesian_bootstrap_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_bootstrap_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_bootstrap_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_bootstrap_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_bootstrap_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_gradient_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_gradient_confidence_interval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_gradient_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_gradient_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_jackknife_bias_estimate'><code>InferenceAbstractKKMarginalIncid$compute_jackknife_bias_estimate()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_jackknife_estimate'><code>InferenceAbstractKKMarginalIncid$compute_jackknife_estimate()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_jackknife_std_error'><code>InferenceAbstractKKMarginalIncid$compute_jackknife_std_error()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_jackknife_wald_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_jackknife_wald_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_jackknife_wald_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_jackknife_wald_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_bartlett_approx_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_bartlett_approx_confidence_interval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_bartlett_approx_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_bartlett_approx_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_bartlett_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_bartlett_confidence_interval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_bartlett_exact_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_bartlett_exact_confidence_interval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_bartlett_exact_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_bartlett_exact_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_bartlett_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_bartlett_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_bootstrap_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_bootstrap_confidence_interval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_bootstrap_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_bootstrap_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_confidence_interval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_lik_ratio_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_lik_ratio_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_m_out_of_n_bootstrap_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_m_out_of_n_bootstrap_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_m_out_of_n_bootstrap_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_m_out_of_n_bootstrap_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_param_bootstrap_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_param_bootstrap_confidence_interval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_param_bootstrap_estimate'><code>InferenceAbstractKKMarginalIncid$compute_param_bootstrap_estimate()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_param_bootstrap_pval'><code>InferenceAbstractKKMarginalIncid$compute_param_bootstrap_pval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_rand_bootstrap_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_rand_bootstrap_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_rand_bootstrap_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_rand_bootstrap_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_rand_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_rand_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_rand_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_rand_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_score_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_score_confidence_interval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_score_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_score_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_subsampling_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_subsampling_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_subsampling_sensitivity'><code>InferenceAbstractKKMarginalIncid$compute_subsampling_sensitivity()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_subsampling_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_subsampling_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_wald_confidence_interval'><code>InferenceAbstractKKMarginalIncid$compute_wald_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-compute_wald_two_sided_pval'><code>InferenceAbstractKKMarginalIncid$compute_wald_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_information_preference'><code>InferenceAbstractKKMarginalIncid$get_information_preference()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_information_source_used'><code>InferenceAbstractKKMarginalIncid$get_information_source_used()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_last_param_bootstrap_diagnostics'><code>InferenceAbstractKKMarginalIncid$get_last_param_bootstrap_diagnostics()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_last_param_bootstrap_estimate_diagnostics'><code>InferenceAbstractKKMarginalIncid$get_last_param_bootstrap_estimate_diagnostics()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_mod'><code>InferenceAbstractKKMarginalIncid$get_mod()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_summary'><code>InferenceAbstractKKMarginalIncid$get_summary()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_supported_bayesian_bootstrap_ci_types'><code>InferenceAbstractKKMarginalIncid$get_supported_bayesian_bootstrap_ci_types()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_supported_bayesian_bootstrap_pval_types'><code>InferenceAbstractKKMarginalIncid$get_supported_bayesian_bootstrap_pval_types()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_supported_bootstrap_ci_types'><code>InferenceAbstractKKMarginalIncid$get_supported_bootstrap_ci_types()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_supported_bootstrap_pval_types'><code>InferenceAbstractKKMarginalIncid$get_supported_bootstrap_pval_types()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_supported_information_preferences'><code>InferenceAbstractKKMarginalIncid$get_supported_information_preferences()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_supported_rand_bootstrap_ci_types'><code>InferenceAbstractKKMarginalIncid$get_supported_rand_bootstrap_ci_types()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_supported_rand_bootstrap_pval_types'><code>InferenceAbstractKKMarginalIncid$get_supported_rand_bootstrap_pval_types()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_supported_testing_types'><code>InferenceAbstractKKMarginalIncid$get_supported_testing_types()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-get_testing_type'><code>InferenceAbstractKKMarginalIncid$get_testing_type()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-initialize'><code>InferenceAbstractKKMarginalIncid$initialize()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-select_optimal_b_subsampling'><code>InferenceAbstractKKMarginalIncid$select_optimal_b_subsampling()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-select_optimal_m_out_of_n_bootstrap'><code>InferenceAbstractKKMarginalIncid$select_optimal_m_out_of_n_bootstrap()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-set_information_preference'><code>InferenceAbstractKKMarginalIncid$set_information_preference()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-set_testing_type'><code>InferenceAbstractKKMarginalIncid$set_testing_type()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKMarginalIncid.html#method-InferenceAbstractKKMarginalIncid-supports_rand_pval_for_incidence'><code>InferenceAbstractKKMarginalIncid$supports_rand_pval_for_incidence()</code></a></li>
 </ul>
@@ -92,20 +67,26 @@ Abstract class for all-subject modified-Poisson inference in KK designs
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -151,8 +132,10 @@ Abstract class for all-subject modified-Poisson inference in KK designs
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{subject_or_block_weights}}{Numeric vector. Row weights for bootstrap.}
-      \item{\code{estimate_only}}{Logical. If TRUE, skip variance component calculations.}
+      \item{\code{subject_or_block_weights}}{Numeric vector. Subject- or block-level
+bootstrap weights (expanded internally to row weights).}
+      \item{\code{estimate_only}}{Logical. If TRUE, skip the weighted cluster-robust
+sandwich variance calculation.}
     }
     \if{html}{\out{</div>}}
   }
@@ -196,7 +179,7 @@ Abstract class for all-subject modified-Poisson inference in KK designs
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{delta}}{Numeric. Null treatment effect value (default 0).}
+      \item{\code{delta}}{Numeric. Null value of the log risk ratio (default 0, i.e. risk ratio 1).}
     }
     \if{html}{\out{</div>}}
   }

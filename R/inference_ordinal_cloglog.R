@@ -1,6 +1,54 @@
+.cloglog_full_data_multistart = function(X, y, primary_fit, estimate_only){
+	params = as.numeric(primary_fit$params)
+	n_alpha = length(sort(unique(as.numeric(y)))) - 1L
+	j_treat = n_alpha + 1L
+	primary_nll = suppressWarnings(as.numeric(primary_fit$neg_loglik)[1L])
+	if (!length(params) || j_treat > length(params) || !is.finite(primary_nll)) return(primary_fit)
+
+	starts = list(
+		treatment_zero = replace(params, j_treat, 0),
+		treatment_reflected = replace(params, j_treat, -params[j_treat]),
+		treatment_minus_one = replace(params, j_treat, params[j_treat] - 1),
+		treatment_plus_one = replace(params, j_treat, params[j_treat] + 1)
+	)
+	best = NULL
+	best_nll = primary_nll
+	for (start in starts) {
+		candidate = tryCatch(
+			ordinal_fit_scaled(fast_ordinal_cloglog_regression_cpp, linpred_sign = 1,
+				X, y, warm_start_params = start,
+				warm_start_fisher_info = NULL,
+				smart_cold_start = FALSE, estimate_only = TRUE
+			),
+			error = function(e) NULL
+		)
+		nll = suppressWarnings(as.numeric(candidate$neg_loglik)[1L])
+		if (!is.null(candidate) && length(candidate$b) && is.finite(candidate$b[1L]) &&
+			is.finite(nll) && nll < best_nll - 1e-6) {
+			best = candidate
+			best_nll = nll
+		}
+	}
+	if (is.null(best)) return(primary_fit)
+	if (estimate_only) return(best)
+
+	refit = tryCatch(
+		ordinal_fit_scaled(fast_ordinal_cloglog_regression_with_var_cpp, linpred_sign = 1,
+			X, y, warm_start_params = best$params,
+			warm_start_fisher_info = NULL, smart_cold_start = FALSE
+		),
+		error = function(e) NULL
+	)
+	refit_nll = suppressWarnings(as.numeric(refit$neg_loglik)[1L])
+	if (!is.null(refit) && length(refit$b) && is.finite(refit$b[1L]) &&
+		is.finite(refit$ssq_b_j) && refit$ssq_b_j > 0 &&
+		is.finite(refit_nll) && refit_nll < primary_nll - 1e-6) refit else primary_fit
+}
+
 # Interim class (documentation demoted to plain comments): only consumed via
 # inference_component_source_parts() below; the composed class is documented on the
 # final define_inference_class() assignment.
+#' @inheritSection InferenceContinOLS Blocking designs
 InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 	lock_objects = FALSE,
 	inherit = InferenceAsympLikStdModCache,
@@ -78,7 +126,7 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 			}
 			n_params = ncol(X) + length(sort(unique(private$y))) - 1L
 			ws_fisher = private$get_fit_warm_start_fisher(n_params)
-			res = fast_ordinal_cloglog_regression_cpp(
+			res = ordinal_fit_scaled(fast_ordinal_cloglog_regression_cpp, linpred_sign = 1,
 				X = X, y = as.numeric(private$y),
 				warm_start_params = private$get_fit_warm_start_for_length("params", n_params),
 				warm_start_fisher_info = ws_fisher,
@@ -112,6 +160,15 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 		},
 		simulate_under_lik_null = function(spec, delta, null_fit){
 			params_null = as.numeric(null_fit$params)
+			# The cloglog kernel stores slopes with the opposite orientation from
+			# this class's public coefficients: compute_estimate() returns -b_native
+			# and constrained fits pin b_native to -delta. The shared ordinal
+			# simulator implements F(threshold - X beta), so convert the native
+			# slope block to that public/generative orientation before simulating.
+			n_alpha = length(sort(unique(as.numeric(spec$y)))) - 1L
+			if (n_alpha < 1L || length(params_null) <= n_alpha) return(NULL)
+			params_null[(n_alpha + 1L):length(params_null)] =
+				-params_null[(n_alpha + 1L):length(params_null)]
 			y_sim       = private$simulate_param_boot_ordinal_y(
 				spec$X,
 				params_null,
@@ -122,7 +179,7 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 			X_fit    = spec$X
 			j        = spec$j
 			full_res = tryCatch(
-				fast_ordinal_cloglog_regression_cpp(
+				ordinal_fit_scaled(fast_ordinal_cloglog_regression_cpp, linpred_sign = 1,
 					X_fit, y_sim,
 					smart_cold_start = private$smart_cold_start_default
 				),
@@ -137,7 +194,7 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 				fit_null = function(d, start = NULL){
 					fit_from = function(ws){
 						res = tryCatch(
-							fast_ordinal_cloglog_regression_cpp(
+							ordinal_fit_scaled(fast_ordinal_cloglog_regression_cpp, linpred_sign = 1,
 								X_fit, y_sim,
 								warm_start_params = ws,
 								fixed_idx = j, fixed_values = -d,
@@ -184,7 +241,7 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 					n_params = length(ctx$full_params)
 					fit_from = function(ws){
 						res = tryCatch(
-							fast_ordinal_cloglog_regression_cpp(
+							ordinal_fit_scaled(fast_ordinal_cloglog_regression_cpp, linpred_sign = 1,
 								X_fit, y,
 								fixed_idx = j_treat, fixed_values = -delta,
 								warm_start_params = ws,
@@ -194,7 +251,7 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 							error = function(e) NULL
 						)
 						if (is.null(res) || length(res) == 0) return(NULL)
-						list(params = as.numeric(res$params), neg_loglik = as.numeric(res$neg_loglik), fisher_information = res$fisher_information)
+						list(params = as.numeric(res$params), neg_loglik = as.numeric(res$neg_loglik), observed_information = res$observed_information)
 					}
 					# Multi-start: see simulate_under_lik_null()'s fit_null()
 					# above for the mechanism (same stale-local-optimum risk on
@@ -217,11 +274,14 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 				observed_information = function(fit){
 					-get_ordinal_cloglog_regression_hessian_cpp(X_fit, y, as.numeric(fit$params))
 				},
+				# Expected information in the solver's native orientation
+				# (eta_sign = +1, as the Hessian above; v1.0.6-TODO-201). The
+				# C++ fit returns only the observed information (v1.0.6-TODO-215).
 				fisher_information = function(fit){
-					fit$fisher_information %||% -get_ordinal_cloglog_regression_hessian_cpp(X_fit, y, as.numeric(fit$params))
+					ordinal_cumlink_expected_information(X_fit, y, fit$params, "cloglog", eta_sign = 1)
 				},
 				information = function(fit){
-					fit$information %||% fit$fisher_information %||% -get_ordinal_cloglog_regression_hessian_cpp(X_fit, y, as.numeric(fit$params))
+					fit$information %||% fit$observed_information %||% -get_ordinal_cloglog_regression_hessian_cpp(X_fit, y, as.numeric(fit$params))
 				},
 				neg_loglik = function(fit){ as.numeric(fit$neg_loglik) }
 			)
@@ -236,7 +296,7 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 					warm_start_params = private$get_fit_warm_start_for_length("params", n_params)
 					warm_fisher = private$get_fit_warm_start_fisher(n_params)
 					if (estimate_only) {
-						res = fast_ordinal_cloglog_regression_cpp(
+						res = ordinal_fit_scaled(fast_ordinal_cloglog_regression_cpp, linpred_sign = 1,
 							X_fit, private$y,
 							warm_start_params = warm_start_params,
 							warm_start_fisher_info = warm_fisher,
@@ -244,16 +304,18 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 							estimate_only = TRUE
 						)
 						if (is.null(res) || length(res) == 0) return(NULL)
-						list(b = res$b, ssq_b_j = NA_real_, params = res$params, fisher_information = warm_fisher)
+						res = .cloglog_full_data_multistart(X_fit, private$y, res, TRUE)
+						list(b = res$b, ssq_b_j = NA_real_, params = res$params, observed_information = warm_fisher)
 					} else {
-						res = fast_ordinal_cloglog_regression_with_var_cpp(
+						res = ordinal_fit_scaled(fast_ordinal_cloglog_regression_with_var_cpp, linpred_sign = 1,
 							X_fit, private$y,
 							warm_start_params = warm_start_params,
 							warm_start_fisher_info = warm_fisher,
 							smart_cold_start = private$smart_cold_start_default
 						)
 						if (is.null(res) || length(res$b) == 0 || is.na(res$b[1])) return(NULL)
-						list(b = res$b, ssq_b_j = res$ssq_b_j, params = res$params, neg_loglik = res$neg_loglik, fisher_information = res$fisher_information)
+						res = .cloglog_full_data_multistart(X_fit, private$y, res, FALSE)
+						list(b = res$b, ssq_b_j = res$ssq_b_j, params = res$params, neg_loglik = res$neg_loglik, observed_information = res$observed_information)
 					}
 				},
 				fit_ok = function(mod, X_fit, keep){
@@ -268,7 +330,7 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 				}
 			)
 			if (!is.null(attempt$fit)){
-				private$set_fit_warm_start(attempt$fit$params, "params", fisher = attempt$fit$fisher_information)
+				private$set_fit_warm_start(attempt$fit$params, "params", fisher = attempt$fit$observed_information)
 				private$best_X_colnames = setdiff(colnames(attempt$X), "treatment")
 				if (!estimate_only) {
 					n_alpha = length(attempt$fit$params) - ncol(attempt$X)
@@ -286,7 +348,7 @@ InferenceOrdinalCloglogRegr = R6::R6Class("InferenceOrdinalCloglogRegr",
 			}
 		},
 		build_design_matrix = function(){
-			X_cov = private$X
+			X_cov = private$get_X()
 			if (is.null(X_cov) || ncol(X_cov) == 0) {
 				X = matrix(private$w, ncol = 1L)
 				colnames(X) = "treatment"
@@ -314,17 +376,50 @@ OrdinalCloglogLikelihoodSource = inference_component_source_parts(InferenceOrdin
 #' and parametric-likelihood-bootstrap inference in addition to Wald/asymptotic
 #' and Bayesian-bootstrap paths.
 #'
+#' Calibration (EDI 1.0.5 null study, 500 datasets per cell, nominal 5\%): with
+#' covariates (\code{~ .}) at small n the likelihood-based tests are
+#' anti-conservative (direct likelihood ratio 12.0\%, Bartlett-corrected 10.8\%,
+#' likelihood-ratio bootstrap 8.2\%); without covariates (\code{~ 1}) they are
+#' calibrated (5.4\%, 5.6\%, 5.2\%).
+#' \code{compute_param_bootstrap_pval()} is conservative (2.8\% at \code{~ 1},
+#' 0.6\% at \code{~ .}), so it controls false positives but loses power.
+#'
 #' @references Agresti, A. (2010). \emph{Analysis of Ordinal Categorical Data}
 #'   (2nd ed.). Wiley. Ch. 3-4 (cumulative link models); McCullagh, P. (1980).
-#'   "Regression Models for Ordinal Data." \emph{JRSS-B}, 42(2), 109-142.
+#'   "Regression Models for Ordinal Data." \emph{JRSS-B}, 42(2), 109-127.
 #' @seealso \url{https://en.wikipedia.org/wiki/Ordinal_regression}
 #'
+#' @eval rd_small_sample_section("InferenceOrdinalCloglogRegr")
+#' @section Constructor:
+#' \code{InferenceOrdinalCloglogRegr$new(des_obj, model_formula = NULL, verbose = FALSE,
+#' smart_cold_start_default = NULL)}
+#' \describe{
+#'   \item{\code{des_obj}}{A completed \code{Design} object with an ordinal,
+#'     uncensored response.}
+#'   \item{\code{model_formula}}{Optional formula for covariate adjustment. If
+#'     \code{NULL} (default), the formula from the design object is used and its
+#'     pre-computed design matrix is reused. If a formula is provided, a new design
+#'     matrix is constructed from the design's imputed covariates.}
+#'   \item{\code{verbose}}{Whether to print progress messages. Default \code{FALSE}.}
+#'   \item{\code{smart_cold_start_default}}{Whether to use smart cold start values by
+#'     default for the likelihood fit. Explicit starts always override this
+#'     object-level policy. \code{NULL} (default) consults the global cold-start
+#'     dispatch policy.}
+#' }
+#' These are the only arguments. The inherited \code{Inference$new()} entry below
+#' also lists \code{harden} and \code{seed}, but this constructor does not take
+#' them (passing either is an "unused argument" error): the base class's default
+#' \code{harden = TRUE} always applies, and the seed for the resampling methods is
+#' set after construction with \code{$set_seed()}.
 #' @export
 InferenceOrdinalCloglogRegr = define_inference_class(
 	classname = "InferenceOrdinalCloglogRegr",
 	inherit = Inference,
 	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
 		"BayesianBootstrap",
+		"Jackknife",
 		"ParametricLikelihoodBootstrap",
 		"OrdinalCloglogLikelihood"
 	),
@@ -333,8 +428,7 @@ InferenceOrdinalCloglogRegr = define_inference_class(
 	),
 	metadata = list(
 		response_types = "ordinal",
-		likelihood_tier = "full",
-		capabilities = "likelihood_ratio"
+		likelihood_tier = "full"
 	),
 	overrides = list(
 		public = c(

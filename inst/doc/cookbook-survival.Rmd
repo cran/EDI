@@ -11,6 +11,9 @@ vignette: >
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
 ```
 
+This cookbook is part of EDI (Experimental Design and Inference), an R package for
+randomized experimental designs with inference matched to the design and response type.
+
 One complete, runnable script for a time-to-event outcome with
 right-censoring. Same four steps as every cookbook (see
 `vignette("cookbook-continuous")`); what changes is **how a response is
@@ -20,12 +23,12 @@ censoring interval — and the estimand, here a log hazard ratio from the
 
 ## Setup
 
-EDI is not on CRAN yet, so `install.packages("EDI")` fails — install from
-R-universe (fallback: GitHub, `subdir = "R/EDI"`). Not evaluated here.
+EDI is on [CRAN](https://CRAN.R-project.org/package=EDI). Not evaluated here: the
+vignette builds inside an already-installed package.
 
 ```{r install, eval = FALSE, purl = FALSE}
-install.packages("EDI", repos = c("https://kapelner.r-universe.dev", "https://cloud.r-project.org"))
-# or: remotes::install_github("kapelner/EDI", subdir = "R/EDI")
+install.packages("EDI")
+# or the development version: remotes::install_github("kapelner/EDI", subdir = "R/EDI")
 ```
 
 ```{r setup}
@@ -93,7 +96,7 @@ randomization p-value and the bootstrap CI are the right tools here.
 inf$set_seed(1)
 inf$compute_rand_two_sided_pval(r = 200, show_progress = FALSE)
 inf$set_seed(1)
-inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 200, show_progress = FALSE)
+inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 501, show_progress = FALSE)
 ```
 
 ## Everything at once

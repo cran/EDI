@@ -51,7 +51,7 @@ cox_partial_likelihood_informative_rows = function(strata_id, y, dead, w) {
 
 cox_partial_likelihood_fit_with_formula = function(dat, formula_str) {
 	tryCatch(
-		suppressWarnings(survival::coxph(stats::as.formula(formula_str), data = dat)),
+		suppressWarnings(survival::coxph(stats::as.formula(formula_str), data = dat, ties = "breslow")),
 		error = function(e) NULL
 	)
 }
@@ -135,6 +135,15 @@ StratifiedCoxPartialLikelihoodSource = list(
 #' log-hazard-ratio estimator units are not commensurate with the randomization
 #' CI bisection algorithm's log-time-ratio/AFT-effect null search).
 #'
+#' @section Matched designs:
+#' This class never looks at the pairing: on a matched design (for example
+#' \code{DesignFixedBinaryMatch}) it is \strong{not}
+#' \code{coxph(... + strata(pair))}, and a warning is issued at construction.
+#' Use \code{\link[EDI:InferenceSurvivalKKStratCoxPHOneLik]{InferenceSurvivalKKStratCoxPHOneLik}}
+#' for the pair-stratified Cox model.
+#'
+#' @seealso \code{\link[EDI:InferenceSurvivalKKStratCoxPHOneLik]{InferenceSurvivalKKStratCoxPHOneLik}}
+#'
 #' @examples
 #' seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'survival')
 #' for (i in 1:10) {
@@ -143,6 +152,8 @@ StratifiedCoxPartialLikelihoodSource = list(
 #' seq_des$add_all_subject_responses(runif(10))
 #' inf = InferenceSurvivalStratCoxPHRegr$new(seq_des)
 #' inf$compute_estimate()
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferenceSurvivalStratCoxPHRegr")
 #' @export
 InferenceSurvivalStratCoxPHRegr = define_inference_class(
 	classname = "InferenceSurvivalStratCoxPHRegr",
@@ -172,7 +183,14 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 	# helpers were literal NULLs, "attempt to apply non-function" on every
 	# call. Listed before StratifiedCoxPartialLikelihood, preserving the same
 	# "Cox component resolves/merges last" ordering.
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "StratifiedCoxPartialLikelihood"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"StratifiedCoxPartialLikelihood"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}. Pinned from
@@ -191,7 +209,7 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 		#'   covariates from the design object are included. Use \code{~ 1} for univariate.
 		#' @param use_rcpp Logical. If \code{TRUE} (default), enable internal Rcpp score/information helpers for likelihood inference.
 		#'   Cox optimization uses \pkg{survival::coxph.fit}.
-		#' @param optimization_alg Optimization algorithm: \code{"newton_raphson"} (default) or \code{"lbfgs"}.
+		#' @param optimization_alg Optimization algorithm: \code{"lbfgs"} (default) or \code{"newton_raphson"}.
 		#' @param verbose Whether to print progress messages.
 		#' @param smart_cold_start_default Whether to use smart cold start values.
 		initialize = function(des_obj, model_formula = NULL, use_rcpp = TRUE, optimization_alg = "lbfgs", verbose = FALSE, smart_cold_start_default = NULL) {
@@ -202,6 +220,10 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 			self$set_optimization_alg(optimization_alg, allow_irls = FALSE)
 			super$initialize(des_obj, verbose = verbose, model_formula = model_formula, smart_cold_start_default = smart_cold_start_default)
 			private$use_rcpp = use_rcpp
+			if (isTRUE(des_obj$is_a_kk_matching_capable())) {
+				warning("InferenceSurvivalStratCoxPHRegr stratifies on low-cardinality covariates and ignores the matched pairs of this design; ",
+					"it is NOT coxph(... + strata(pair)). Use InferenceSurvivalKKStratCoxPHOneLik for a pair-stratified Cox model.", call. = FALSE)
+			}
 		},
 		#' @description Computes an asymptotic confidence interval using the configured likelihood-backed test.
 		#' @param alpha Significance level 1 - \code{alpha}. Default 0.05.
@@ -213,7 +235,7 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 				}
 			}
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			switch(
 				private$testing_type,
@@ -235,7 +257,7 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 				}
 			}
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			switch(
 				private$testing_type,
@@ -273,14 +295,16 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 			private$cached_values$s_beta_hat_T = NA_real_
 			private$cached_values$beta_hat_T
 		},
-		#' @description Compute a randomization-based confidence interval for the
-		#'   stratified Cox treatment effect by inverting the class-specific
-		#'   randomization p-value. See
-		#'   \code{InferenceRandCI}.
-		#' @param alpha The significance level (default 0.05).
-		#' @param r Number of vectors to draw.
-		#' @param pval_epsilon The bisection convergence tolerance.
-		#' @param show_progress Whether to show a progress bar.
+		#' @description Not supported: randomization confidence intervals are not
+		#'   available for the stratified Cox model, and calling this method always
+		#'   signals an error. The log-hazard-ratio estimator units are not
+		#'   commensurate with the randomization CI bisection's log-time-ratio
+		#'   (AFT-effect) null search. Use \code{compute_rand_two_sided_pval()} for a
+		#'   randomization test, or an asymptotic or bootstrap interval.
+		#' @param alpha Unused (the method always errors).
+		#' @param r Unused (the method always errors).
+		#' @param pval_epsilon Unused (the method always errors).
+		#' @param show_progress Unused (the method always errors).
 		#' @param ci_search_control Unused.
 		compute_rand_confidence_interval = function(alpha = 0.05, r = 501, pval_epsilon = 0.005, show_progress = TRUE, ci_search_control = NULL){
 			stop("Randomization confidence intervals are not supported for stratified Cox PH models because the estimator units (Log-Hazard Ratio) are inconsistent with the randomization test's required transformed scale (Log-Time Ratio / AFT effect).")
@@ -292,6 +316,9 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 		strat_cox_strata_info_cache = NULL,
 		strat_cox_informative_rows_cache = NULL,
 		strat_cox_w_cache = NULL,
+		strat_cox_y_full_cache = NULL,
+		strat_cox_dead_full_cache = NULL,
+		strat_cox_X_cov_cache = NULL,
 		strat_cox_data_cache = NULL,
 		strat_cox_X_fit_cache = NULL,
 		strat_cox_y_cache = NULL,
@@ -564,11 +591,16 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 			list(beta_hat_T = beta_w, b = c(0, beta_w), ssq_b_2 = ssq_w, neg_log_lik = as.numeric(fit$neg_ll %||% fit$neg_log_lik), fisher_information = fit$fisher_information)
 		},
 		generate_mod = function(estimate_only = FALSE){
-			if (is.null(private$strat_cox_X_linear_cache) || is.null(private$strat_cox_data_cache) || !identical(private$w, private$strat_cox_w_cache)) {
-				X_full      = private$X
+			X_cov = private$get_X()
+			if (is.null(private$strat_cox_X_linear_cache) || is.null(private$strat_cox_data_cache) ||
+				!identical(private$w, private$strat_cox_w_cache) ||
+				!identical(private$y, private$strat_cox_y_full_cache) ||
+				!identical(private$dead, private$strat_cox_dead_full_cache) ||
+				!identical(X_cov, private$strat_cox_X_cov_cache)) {
+				X_full      = private$get_X()
 				private$strat_cox_strata_info_cache = private$compute_strata_info(X_full)
 				private$strat_cox_X_linear_cache = matrix(numeric(0), nrow = length(private$y), ncol = 0)
-				if (ncol(as.matrix(private$X)) > 0 && !is.null(X_full) && ncol(X_full) > 0){
+				if (ncol(as.matrix(private$get_X())) > 0 && !is.null(X_full) && ncol(X_full) > 0){
 					keep_cols = setdiff(seq_len(ncol(X_full)), private$strat_cox_strata_info_cache$selected_cols)
 					if (length(keep_cols) > 0){
 						private$strat_cox_X_linear_cache = private$reduce_covariates_preserving_treatment(X_full[, keep_cols, drop = FALSE])
@@ -604,6 +636,9 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 					private$strat_cox_data_cache = tryCatch(build_cox_data_cache_cpp(X_f, y_a, d_a), error = function(e) NULL)
 				}
 				private$strat_cox_w_cache = private$w
+				private$strat_cox_y_full_cache = private$y
+				private$strat_cox_dead_full_cache = private$dead
+				private$strat_cox_X_cov_cache = X_cov
 			}
 			
 			X_linear = private$strat_cox_X_linear_cache
@@ -842,9 +877,7 @@ InferenceSurvivalStratCoxPHRegr = define_inference_class(
 			list(b = c(NA_real_, NA_real_), ssq_b_2 = NA_real_, neg_log_lik = NA_real_)
 		}
 	),
-	# capabilities = "likelihood_ratio" added 2026-09-19: see the identical
-	# addition and its comment in InferenceSurvivalCoxPHRegr.
-	metadata = list(likelihood_tier = "partial", capabilities = "likelihood_ratio"),
+	metadata = list(likelihood_tier = "partial"),
 	overrides = list(
 		public = c(
 			"compute_estimate",

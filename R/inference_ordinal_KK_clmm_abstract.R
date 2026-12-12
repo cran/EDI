@@ -1,4 +1,65 @@
+# v1.0.6-TODO-48 (owner ruling 2026-11-24, DECISION-v1.0.6-TODO-48): every KK CLMM kernel fit uses a
+# 60-node Gauss-Hermite rule (the kernel default is 20), as the Poisson GLMM does since 2026-10-24. At a
+# fitted sigma of 2-2.6 the 20-node rule's marginal likelihood is off enough that EDI's maximizer was not
+# the MLE (cloglog, n = 60: treatment 0.8146 vs ordinal::clmm's 0.7755); with 60 nodes it lands on clmm's
+# optimum (0.7752). The kernel runs its variance multistart on a 20-node rule and refits only the winner
+# on these 60 nodes (owner 2026-11-24, v1.1.0-TODO-265 follow-up), so a fit costs 1.1-1.5x the 20-node fit, not 2.3-3x.
+KK_CLMM_N_GH = 60L
+
 #' Abstract class for ordinal CLMM-based Inference in KK designs
+#'
+#' @details
+#' The random-intercept standard deviation \eqn{\sigma_b} may be estimated at
+#' the lower boundary (\eqn{\sigma_b \to 0}, reported as a log-sigma near
+#' \eqn{-5}). That is a legitimate maximum-likelihood estimate when the
+#' likelihood decreases as \eqn{\sigma_b^2} leaves 0; the fit then equals the
+#' fixed-effects cumulative-link fit.
+#'
+#' The random intercept is integrated with a 60-node Gauss-Hermite rule. The
+#' native fit maximizes the marginal likelihood from several starts (the
+#' default start and a few values of \eqn{\log\sigma_b}) on a 20-node rule,
+#' which costs a third as much, and then refits only the start that is best
+#' under the 60-node rule on that rule, from its estimates; the reported fit is
+#' the 60-node optimum. Convergence is judged by the projected gradient: its
+#' norm must be at most \eqn{\max(10^{-4}, \epsilon_g)} (\eqn{\epsilon_g} is the
+#' kernel tolerance, \code{1e-12} here), where at the lower variance boundary the
+#' \eqn{\log\sigma_b} coordinate is left out when the score in
+#' \eqn{\sigma_b^2} points outward (a KKT point). A fit that fails that test
+#' after L-BFGS is polished (a tight L-BFGS restart, then damped Newton steps on
+#' the remaining coordinates, aiming at \eqn{10^{-5}}).
+#'
+#' A native fit is accepted only if it converged and the gradient norm is at
+#' most \eqn{10^{-4}}. Otherwise it is retried once with Newton-Raphson from the
+#' returned parameters (from that point only, unless the fit sits at the lower
+#' variance boundary with a gradient norm above \eqn{10^{-3}}, where the
+#' \eqn{\log\sigma_b} starts are rerun as well); if that also fails the gradient
+#' test, the estimate is \code{NA} with nonestimable reason
+#' \code{"kk_clmm_rcpp_not_stationary"}. With the default tolerance the retry
+#' rarely runs (only when the polish cannot bring the gradient below
+#' \eqn{10^{-4}}).
+#'
+#' \code{compute_rand_two_sided_pval(type = "score")} is an opt-in
+#' randomization statistic for large \eqn{n}. The default statistic refits the
+#' CLMM on every redraw (about a second per redraw at \eqn{n = 1000}). The
+#' score statistic fits the CLMM once with the treatment coefficient fixed at
+#' 0 and takes, for each subject, the posterior mean over its pair's random
+#' intercept of \eqn{\partial \log p(y_i \mid \eta_i) / \partial \eta_i}; the
+#' statistic is \eqn{T(w) = \sum_i w_i r_i}, the score for the treatment
+#' coefficient, so each redraw is one inner product (a p-value with 501 draws
+#' takes well under a second at \eqn{n = 1000}). It uses the same draws, tail
+#' counting, tie rule and \eqn{(1 + b)/(1 + B)} p-value as the default. Like any
+#' randomization test it is exact under the sharp null of no effect, but it is
+#' a different statistic, so its p-values and power differ (simulated, KK14,
+#' \eqn{n = 50}, a 50\%-power effect: rejection rate 0.43 against 0.37 for the
+#' default). It tests only \eqn{\delta = 0}. These classes do not offer a
+#' randomization confidence interval.
+#'
+#' The \pkg{ordinal} package's \code{clmm()} (used by the weighted
+#' Bayesian-bootstrap refits and by \code{use_rcpp = FALSE}) fits the log-log
+#' model when asked for \code{link = "cloglog"} and vice versa (observed in
+#' \pkg{ordinal} 2026.7.26; \code{clm()} is correct). EDI detects this once per
+#' session with a small probe and passes \code{clmm()} the link name that fits
+#' the complementary log-log model.
 #'
 #' @keywords internal
 InferenceAbstractKKOrdinalCLMM = define_inference_class(
@@ -16,12 +77,15 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 	# this abstract base as plain R6::R6Class -- none call `super$...()`
 	# anywhere in their own bodies (verified by grep), so migrating this one
 	# definition fixes all four at once, same as the KKCondLogitGLMM family.
-	components = c("BayesianBootstrap", "Wald", "KKPassThrough"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"KKPassThrough"
+	),
 	public = list(
-		# Pinned from InferenceRandCI (confirmed via the pre-migration R6
-		# ancestor walk, same verification step and same resolution as
-		# InferenceOrdinalKKCondAdjCatLogitRegr's identical pin above).
-		compute_rand_two_sided_pval = InferenceRandCI$public_methods$compute_rand_two_sided_pval,
 		#' @description Initialize KK cumulative-link mixed-model inference for
 		#'   ordinal responses, validate the matched design, and prepare the ordinal
 		#'   likelihood used by \code{\link[EDI:InferenceAbstractKKOrdinalCLMM]{InferenceAbstractKKOrdinalCLMM}}.
@@ -59,7 +123,8 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 		},
 		#' @description Recomputes the KK ordinal CLMM treatment estimate under
 		#'   Bayesian-bootstrap weights.
-		#' @param subject_or_block_weights Numeric vector. Row weights for bootstrap.
+		#' @param subject_or_block_weights Numeric vector. Subject- or block-level
+		#'   bootstrap weights (expanded internally to row weights).
 		#' @param estimate_only Logical. If TRUE, skip variance component calculations.
 		compute_estimate_with_bootstrap_weights = function(subject_or_block_weights, estimate_only = FALSE){
 			row_weights = private$expand_subject_or_block_weights_to_row_weights(subject_or_block_weights)
@@ -84,7 +149,7 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 		#' @param alpha Numeric. Significance level (default 0.05).
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -92,10 +157,12 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 		#' @description Compute the ordinal CLMM asymptotic two-sided p-value for the
 		#'   treatment coefficient using the fitted-model standard error. See
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
-		#' @param delta Numeric. Null treatment effect value (default 0).
+		#' @param delta Numeric. Null treatment effect value (default 0); only 0 is
+		#'   supported, and a nonzero value returns \code{NA} (or errors when
+		#'   assertions are enabled).
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared()
 			if (delta == 0){
@@ -106,14 +173,181 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 				}
 				NA_real_
 			}
+		},
+		#' @description Randomization p-value for the treatment effect. With
+		#'   \code{type = NULL} (the default) it is the shared randomization test
+		#'   (\code{InferenceRandCI$compute_rand_two_sided_pval()}): every redraw refits the
+		#'   CLMM and the statistic is the treatment estimate. \code{type = "score"} uses the
+		#'   score statistic at the null fit instead: the CLMM is fit once with the treatment
+		#'   coefficient fixed at 0, and each redraw costs one inner product (see the class
+		#'   details). Both are exact randomization tests of the sharp null of no effect; they
+		#'   use different statistics, so their p-values and power differ.
+		#' @param r Number of randomization draws (default 501).
+		#' @param delta Null treatment effect (default 0). Only 0 is supported, for both the default
+		#'   statistic and \code{type = "score"}; any other value errors: no sharp null exists on the latent
+		#'   log-odds scale, and shifting the ordinal levels by \code{delta} would test a different hypothesis.
+		#' @param transform_responses Response transform for the default statistic (see
+		#'   \code{InferenceRand$compute_rand_two_sided_pval()}); must be \code{"none"} with
+		#'   \code{type = "score"}.
+		#' @param na.rm Drop non-finite draws (they are always dropped; see
+		#'   \code{InferenceRand$compute_rand_two_sided_pval()}).
+		#' @param show_progress Whether to show progress (default statistic only).
+		#' @param permutations Optional pre-generated assignment draws: a list with element
+		#'   \code{w_mat} (an \eqn{n \times r}{n x r} 0/1 matrix, one column per draw), as for
+		#'   \code{InferenceRand$compute_rand_two_sided_pval()}. \code{NULL} draws them from the
+		#'   design; both statistics then use the same draws.
+		#' @param type \code{NULL} (default) or \code{"score"}. \code{"score"} selects the
+		#'   score-at-the-null-fit statistic, offered only by the KK CLMM classes; other
+		#'   values are rejected. The randomization confidence interval does not use it (and
+		#'   is not offered by these classes).
+		#' @param args_for_type Must be \code{NULL}.
+		#' @param zero_one_logit_clamp Passed to the default statistic; unused with
+		#'   \code{type = "score"}.
+		#' @param alternative \code{"two.sided"} (default), \code{"greater"} or \code{"less"},
+		#'   with the same tail counts, tie rule and \eqn{(1 + b)/(1 + B)} counting as the
+		#'   default statistic.
+		#' @return A p-value.
+		compute_rand_two_sided_pval = function(r = 501, delta = 0, transform_responses = "none", na.rm = TRUE, show_progress = TRUE, permutations = NULL, type = NULL, args_for_type = NULL, zero_one_logit_clamp = .Machine$double.eps, alternative = "two.sided"){
+			# Same delta check as the shared method, before either refusal below, so an NA, non-finite or
+			# non-scalar delta gets checkmate's error rather than the delta = 0 refusal.
+			if (should_run_asserts()) assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
+			# v1.1.0-TODO-267 (owner 2026-11-24, DECISION-v1.1.0-TODO-267 (a)): opt-in score statistic.
+			if (identical(type, "score")) {
+				return(private$compute_clmm_score_rand_pval(r = r, delta = delta, transform_responses = transform_responses,
+					permutations = permutations, args_for_type = args_for_type, alternative = alternative))
+			}
+			# v1.1.0-TODO-267 (owner 2026-11-24, DECISION-v1.1.0-TODO-267b (d)): the default statistic tests only
+			# delta = 0. The shared delta-shift adds delta to the treated subjects' integer levels (1..K become
+			# 1, 1 + delta, ...), which is not the null "latent log-odds coefficient = delta" that this estimand
+			# needs, and no sharp null exists on that scale; so refuse instead of testing the wrong hypothesis.
+			if (!isTRUE(all.equal(as.numeric(delta), 0))) {
+				stop("compute_rand_two_sided_pval() for the KK CLMM classes tests only delta = 0: there is no sharp ",
+					"null on the latent log-odds scale, and shifting the ordinal levels by delta would test a ",
+					"different hypothesis.", call. = FALSE)
+			}
+			# Otherwise the shared InferenceRandCI method, as pinned before (it rejects any other type).
+			core_fn = InferenceRandCI$public_methods$compute_rand_two_sided_pval
+			environment(core_fn) = environment()
+			core_fn(r = r, delta = delta, transform_responses = transform_responses, na.rm = na.rm,
+				show_progress = show_progress, permutations = permutations, type = type, args_for_type = args_for_type,
+				zero_one_logit_clamp = zero_one_logit_clamp, alternative = alternative)
 		}
 	),
 	private = list(
 		is_a_kk_ordinal_clmm = function() TRUE,
+		# v1.1.0-TODO-267: score statistic for beta_T at the null fit. The CLMM is fit once with the
+		# treatment coefficient fixed at 0 (fixed_idx); r_i is the posterior mean, over unit i's group
+		# random intercept (the kernel's KK_CLMM_N_GH-node Gauss-Hermite rule), of d log p(y_i | eta_i) / d eta_i.
+		# The score is T(w) = sum_i w_i r_i: w enters eta only through beta_T, which is 0, so r does not
+		# depend on w and each redraw is one inner product. Returns NULL when the null fit fails.
+		clmm_score_residuals = function(){
+			if (!is.null(private$cached_values$clmm_score_residuals)) return(private$cached_values$clmm_score_residuals)
+			X_fit = private$clmm_X_for_rcpp()
+			gid = as.integer(private$clmm_group_id())
+			y_levels = sort(unique(private$y))
+			K = length(y_levels)
+			if (K < 2L || K > 20L) return(NULL)
+			y = as.integer(match(private$y, y_levels))
+			n_alpha = K - 1L
+			start_nt = private$clmm_warm_start(X_fit[, -1L, drop = FALSE], y, n_alpha)
+			if (is.null(start_nt)) return(NULL)
+			start = c(start_nt[seq_len(n_alpha)], 0, start_nt[-seq_len(n_alpha)])
+			call_args = list(X = X_fit, y = y, group_id = gid, K = K, j_T = 0L, link = private$clmm_link(),
+				estimate_only = TRUE, warm_start_params = start, eps_g = private$clmm_eps_g, n_gh = KK_CLMM_N_GH,
+				fixed_idx = as.integer(n_alpha + 1L), fixed_values = 0)
+			fit = tryCatch(do.call(fast_ordinal_clmm_cpp, call_args), error = function(e) NULL)
+			fit = private$clmm_accept_fit(fit, call_args)$fit
+			if (is.null(fit)) return(NULL)
+			F = switch(private$clmm_link(),
+				logit = stats::plogis, probit = stats::pnorm,
+				cauchit = function(z) 0.5 + atan(z) / pi,
+				cloglog = function(z) ifelse(z > 100, 1, ifelse(z < -700, 0, -expm1(-exp(pmin(z, 700))))))
+			f = switch(private$clmm_link(),
+				logit = stats::dlogis, probit = stats::dnorm,
+				cauchit = function(z) 1 / (pi * (1 + z * z)),
+				cloglog = function(z) ifelse(abs(z) > 700, 0, exp(pmin(z, 700) - exp(pmin(z, 700)))))
+			alpha = cumsum(c(fit$alpha[1L], exp(fit$alpha[-1L])))
+			eta0 = drop(X_fit %*% fit$b)
+			# Gauss-Hermite rule exactly as glmm::gauss_hermite_rule(): nodes x_k, weights w_k / sqrt(pi).
+			n_gh = KK_CLMM_N_GH
+			J = matrix(0, n_gh, n_gh)
+			for (k in seq_len(n_gh - 1L)) { v = sqrt(k / 2); J[k, k + 1L] = v; J[k + 1L, k] = v }
+			es = eigen(J, symmetric = TRUE)
+			log_w = log(sqrt(pi) * es$vectors[1L, ]^2) - 0.5 * log(pi)
+			E = outer(eta0, sqrt(2) * exp(fit$log_sigma) * es$values, "+")
+			a_up = c(alpha, Inf)[y]; a_lo = c(-Inf, alpha)[y]
+			F_up = F(a_up - E); F_up[y == K, ] = 1
+			F_lo = F(a_lo - E); F_lo[y == 1L, ] = 0
+			prob = pmax(F_up - F_lo, 1e-15)
+			g_up = f(a_up - E); g_up[y == K, ] = 0
+			g_lo = f(a_lo - E); g_lo[y == 1L, ] = 0
+			d_eta = -(g_up - g_lo) / prob
+			grp = match(gid, unique(gid))
+			lt = sweep(rowsum(log(prob), grp, reorder = FALSE), 2L, log_w, "+")
+			post = exp(lt - apply(lt, 1L, max))
+			post = post / rowSums(post)
+			res = rowSums(post[grp, , drop = FALSE] * d_eta)
+			if (!all(is.finite(res))) return(NULL)
+			private$cached_values$clmm_score_residuals = res
+			res
+		},
+		compute_clmm_score_rand_pval = function(r, delta, transform_responses, permutations, args_for_type, alternative){
+			if (should_run_asserts()) {
+				private$assert_design_supports_randomization_draw("Randomization inference")
+				assertCount(r, positive = TRUE)
+				assertChoice(alternative, c("two.sided", "greater", "less"))
+			}
+			if (!isTRUE(all.equal(as.numeric(delta), 0)) || length(delta) != 1L)
+				stop("compute_rand_two_sided_pval(type = \"score\") tests only delta = 0 (the score is taken at the null fit).", call. = FALSE)
+			if (!identical(transform_responses, "none"))
+				stop("compute_rand_two_sided_pval(type = \"score\") requires transform_responses = \"none\".", call. = FALSE)
+			if (!is.null(args_for_type))
+				stop("args_for_type is not used with type = \"score\".", call. = FALSE)
+			if (is.null(permutations)) permutations = private$generate_permutations(r)
+			w_mat = if (!is.null(permutations$w_mat)) permutations$w_mat else
+				vapply(permutations, function(p) as.numeric(if (is.list(p) && !is.null(p$w)) p$w else p), numeric(private$n))
+			w_mat = w_mat[, seq_len(min(as.integer(r), ncol(w_mat))), drop = FALSE]
+			# Cached under a key that includes the statistic, so it never shares draws with the default.
+			cache_key = paste0("type=score|", private$build_randomization_distribution_cache_key(r, 0, "none", list(w_mat = w_mat)))
+			private$ensure_resampling_distribution_cache("rand")
+			res = private$clmm_score_residuals()
+			if (is.null(res)) {
+				if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "kk_clmm_score_null_fit_unavailable", "estimate")
+				edi_warn_procedure_na(self, private, procedure = "randomization p-value (type = \"score\")",
+					reason = "kk_clmm_score_null_fit_unavailable",
+					detail = "The CLMM fit with the treatment coefficient fixed at 0 failed or was not stationary.")
+				return(NA_real_)
+			}
+			t0s = private$get_cached_resampling_distribution("rand", cache_key)
+			if (is.null(t0s)) {
+				t0s = as.numeric(crossprod(w_mat, res))
+				private$set_cached_resampling_distribution("rand", cache_key, t0s)
+			}
+			t = sum(as.numeric(private$w) * res)
+			private$compute_two_sided_randomization_pval_from_t0s(t0s, t, alternative)
+		},
 		compute_basic_match_data = function() private$compute_basic_kk_match_data_impl(),
 		supports_likelihood_tests = function() FALSE,
 		use_rcpp = TRUE,
 		max_abs_reasonable_coef = 1e4,
+		# LBFGS gradient tolerance for fast_ordinal_clmm_cpp (observed fit and randomization refits).
+		# 1e-3 reported converged = TRUE with a treatment error vs ordinal::clmm of median 0.05-0.07
+		# log-odds (max 0.5); 1e-6 gives ~2e-4 (bug_fix_plans/v1_0_5/optimize_likelihood_newton_false_nonconvergence.md,
+		# Survey 2, "CLMM tolerance").  Overridable by subclasses.
+		# 2026-10-22 (v1.0.5 TODO-31, G6 #45 (iii)(a); bug_fix_plans/
+		# v1_0_5/clmm_sigma_collapse_false_convergence.md TODO-3, E6): 1e-6 -> 1e-12. The kernel's
+		# L-BFGS stops on LBFGSpp's relative-f test (delta = eps_g) and reports converged = TRUE
+		# through `niter < maxit`, so at 1e-6 every fit stopped with gradient norm median 1e-2
+		# and treatment up to 6.4e-3 (median 2e-4) from the stationary point. At 1e-12 the
+		# gradient norm is median 7e-6 (max 4.8e-5) and the treatment is within 2.4e-6 of a
+		# Newton-polished optimum, at ~3x kernel time.
+		clmm_eps_g = 1e-12,
+		# Stationarity acceptance (TODO-4): a native fit is used only if its gradient norm is
+		# <= this; otherwise one Newton retry, then NA (kk_clmm_rcpp_not_stationary).
+		clmm_gradient_accept = 1e-4,
+		# v1.1.0-TODO-265: the Newton retry keeps the kernel's variance multistart only for a
+		# boundary (log sigma <= -4.5) L-BFGS fit whose gradient norm exceeds this.
+		clmm_retry_multistart_gradient = 1e-3,
 		best_X_colnames = NULL,
 		compute_treatment_estimate_during_randomization_inference = function(estimate_only = TRUE){
 			if (private$use_rcpp) {
@@ -149,72 +383,88 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 			y_levels = sort(unique(private$y))
 			K = length(y_levels)
 			y = as.integer(match(private$y, y_levels))
-			fit = tryCatch(
-				fast_ordinal_clmm_cpp(
-					X          = X_fit,
-					y          = y,
-					group_id   = as.integer(group_id),
-					K          = K,
-					j_T        = 0L,
-					link       = private$clmm_link(),
-					estimate_only = TRUE,
-					eps_g      = 1e-3
-				),
-				error = function(e) NULL
+			call_args = list(
+				X          = X_fit,
+				y          = y,
+				group_id   = as.integer(group_id),
+				K          = K,
+				j_T        = 0L,
+				link       = private$clmm_link(),
+				estimate_only = TRUE,
+				eps_g      = private$clmm_eps_g,
+				n_gh       = KK_CLMM_N_GH
 			)
-			if (is.null(fit) || !isTRUE(fit$converged)) return(NA_real_)
+			fit = tryCatch(do.call(fast_ordinal_clmm_cpp, call_args), error = function(e) NULL)
+			fit = private$clmm_accept_fit(fit, call_args)$fit
+			if (is.null(fit)) return(NA_real_)
 			as.numeric(fit$b[1L])
+		},
+		# v1.0.5 TODO-31 TODO-4 (bug_fix_plans/v1_0_5/clmm_sigma_collapse_false_convergence.md):
+		# the kernel's `converged` is LBFGSpp's lenient flag (relative-f stop counts as
+		# converged), so accept a native fit only if it is also stationary: converged and
+		# gradient_norm <= clmm_gradient_accept. Otherwise retry once with Newton from the
+		# returned parameters, keeping the retry only if it does not worsen the objective
+		# and passes the same test. A lower-boundary (sigma -> 0) fit passes only when it is
+		# a KKT point: the soft variance penalty has a stationary point near log sigma = -5
+		# only when the tau-score is positive. Returns list(fit, reason); fit is NULL when
+		# rejected, with reason kk_clmm_rcpp_failed (no usable fit) or
+		# kk_clmm_rcpp_not_stationary (a converged fit that is not stationary).
+		clmm_accept_fit = function(fit, call_args){
+			gradient_ok = function(f) !is.null(f) && all(is.finite(c(f$alpha, f$b, f$log_sigma))) &&
+				isTRUE(is.finite(f$gradient_norm) && f$gradient_norm <= private$clmm_gradient_accept)
+			if (isTRUE(fit$converged) && gradient_ok(fit)) return(list(fit = fit, reason = NULL))
+			reason = if (!is.null(fit) && isTRUE(fit$converged)) "kk_clmm_rcpp_not_stationary" else "kk_clmm_rcpp_failed"
+			start = if (is.null(fit)) NULL else as.numeric(c(fit$alpha, fit$b, fit$log_sigma))
+			if (is.null(start) || !length(start) || !all(is.finite(start))) return(list(fit = NULL, reason = reason))
+			retry_args = call_args
+			retry_args$warm_start_params = start
+			retry_args$warm_start_fisher_info = NULL
+			retry_args$optimization_alg = "newton_raphson"
+			# v1.1.0-TODO-265 (owner 2026-11-23, DECISION-v1.1.0-TODO-265 (b)): polish from the
+			# L-BFGS point only. The kernel's four extra log-sigma starts, rerun with Newton, were
+			# ~95% of the retry (6-9 s of a 7-10 s redraw at n = 1000) and never changed its
+			# result, except when the L-BFGS winner sits at the sigma -> 0 boundary far from
+			# stationary: there single-start Newton can stay on the flat boundary while another
+			# start reaches the interior MLE (test-ordinal-kk-clmm-stationary-fit-kkt.R), so that
+			# case keeps the multistart.
+			retry_args$variance_multistart = isTRUE(fit$log_sigma <= -4.5) &&
+				isTRUE(fit$gradient_norm > private$clmm_retry_multistart_gradient)
+			# Same eps_g as the fit (1e-12 in production), but never looser than 1e-6 so the
+			# retry can reach the acceptance threshold when a subclass loosens clmm_eps_g.
+			retry_args$eps_g = min(call_args$eps_g %||% 1e-6, 1e-6)
+			retry =tryCatch(do.call(fast_ordinal_clmm_cpp, retry_args), error = function(e) NULL)
+			no_worse = !is.null(retry) && isTRUE(is.finite(retry$neg_loglik)) &&
+				(!isTRUE(is.finite(fit$neg_loglik)) || retry$neg_loglik <= fit$neg_loglik + 1e-10)
+			# The retry is judged by its gradient alone: Newton's own `converged` is the strict
+			# `gnorm < eps_g`, which a 1e-12 tolerance usually misses (numerical-Hessian floor
+			# ~1e-10..1e-6) even at a stationary point. The kernel computes the SE only for a
+			# `converged` fit, so when an SE is wanted and missing, re-evaluate once from the
+			# retry's optimum with Newton at eps_g = clmm_gradient_accept (met at the start).
+			if (!(no_worse && gradient_ok(retry))) return(list(fit = NULL, reason = reason))
+			if (!isTRUE(call_args$estimate_only) && !isTRUE(is.finite(retry$ssq_b_T))) {
+				se_args = retry_args
+				se_args$warm_start_params = as.numeric(c(retry$alpha, retry$b, retry$log_sigma))
+				se_args$eps_g = private$clmm_gradient_accept
+				se_fit = tryCatch(do.call(fast_ordinal_clmm_cpp, se_args), error = function(e) NULL)
+				if (gradient_ok(se_fit) && isTRUE(se_fit$neg_loglik <= retry$neg_loglik + 1e-10)) retry = se_fit
+			}
+			retry$kernel_converged = retry$converged
+			retry$converged = TRUE
+			retry$clmm_newton_retry = TRUE
+			list(fit = retry, reason = NULL)
 		},
 		clmm_link = function() stop(class(self)[1], " must implement clmm_link()"),
 		compute_weighted_clmm_estimate = function(row_weights, estimate_only = FALSE){
-			X_fit = private$clmm_X_for_rcpp()
-			link_method = switch(
-				private$clmm_link(),
-				logit = "logistic",
-				probit = "probit",
-				cauchit = "cauchit",
-				cloglog = "cloglog",
-				"logistic"
-			)
-			if (identical(link_method, "logistic")) {
-				ok = is.finite(row_weights) & row_weights > 0 & is.finite(as.numeric(private$y))
-				if (any(ok)) {
-					X_w = X_fit[ok, , drop = FALSE]
-					y_w = as.numeric(private$y[ok])
-					w_w = as.numeric(row_weights[ok])
-					start_len = ncol(X_w) + length(sort(unique(y_w))) - 1L
-					fit_fast = tryCatch(
-						fast_ordinal_regression_weighted_cpp(
-							X = X_w,
-							y = y_w,
-							weights = w_w,
-							warm_start_params = private$get_fit_warm_start_for_length("params", start_len),
-							warm_start_fisher_info = private$get_fit_warm_start_fisher(start_len)
-						),
-						error = function(e) NULL
-					)
-					if (!is.null(fit_fast) && length(fit_fast$b) >= 1L && is.finite(fit_fast$b[1L])) {
-						# Fixed 2026-09-07: fast_ordinal_regression_weighted_cpp
-						# already computes ssq_b_j (the variance of b[1], the
-						# treatment coefficient -- see
-						# fast_ordinal_regression.cpp's ssq_b_j = vcov_full(n_alpha,
-						# n_alpha)) whenever estimate_only = FALSE; it was being
-						# discarded here, starving the Bayesian-bootstrap
-						# studentized/BCa variants of a per-replicate SE for the
-						# logit-link CLMM family (base InferenceOrdinalKKGLMM and
-						# InferenceOrdinalKKCLMM* subclasses using this link).
-						return(list(beta_hat_T = as.numeric(fit_fast$b[1L]), ssq_b_j = fit_fast$ssq_b_j))
-					}
-				}
-			}
-			sur = weighted_ordinal_bootstrap_surrogate_fit(
-				X = X_fit,
+			fit = weighted_ordinal_random_intercept_fit(
 				y = private$y,
+				predictors_df = private$clmm_predictors_df(),
+				group_id = private$clmm_group_id(),
 				row_weights = row_weights,
-				method = link_method
+				link = private$clmm_link(),
+				nAGQ = 20L,
+				estimate_only = estimate_only
 			)
-			if (is.null(sur)) return(list(beta_hat_T = NA_real_, ssq_b_j = NA_real_))
-			list(beta_hat_T = as.numeric(sur$beta_hat), ssq_b_j = NA_real_)
+			list(beta_hat_T = fit$beta, ssq_b_j = fit$variance)
 		},
 		clmm_predictors_df = function(){
 			full_X = private$create_design_matrix()
@@ -264,7 +514,7 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 						alpha_par[k] = if (diff_k > 0) log(diff_k) else 0.0
 					}
 				}
-				c(alpha_par, beta_nore, -3.0)
+				c(alpha_par, beta_nore, 0.0)
 			}, error = function(e) NULL)
 		},
 		shared = function(estimate_only = FALSE){
@@ -294,25 +544,29 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 			n_alpha  = K - 1L
 			j_T      = 0L  # treatment is always first column of X_fit
 			start = private$clmm_warm_start(X_fit, y, n_alpha)
-			fit = tryCatch(
-				fast_ordinal_clmm_cpp(
-					X             = X_fit,
-					y         = y,
-					group_id      = as.integer(group_id),
-					K             = K,
-					j_T           = j_T,
-					link          = private$clmm_link(),
-					estimate_only = estimate_only,
-					warm_start_params = start,
-					warm_start_fisher_info = private$get_fit_warm_start_fisher(n_alpha + ncol(X_fit) + 1L),
-					eps_g         = 1e-3
-				),
-				error = function(e) NULL
+			call_args = list(
+				X             = X_fit,
+				y         = y,
+				group_id      = as.integer(group_id),
+				K             = K,
+				j_T           = j_T,
+				link          = private$clmm_link(),
+				estimate_only = estimate_only,
+				warm_start_params = start,
+				warm_start_fisher_info = private$get_fit_warm_start_fisher(n_alpha + ncol(X_fit) + 1L),
+				eps_g         = private$clmm_eps_g,
+				n_gh          = KK_CLMM_N_GH
 			)
-			if (is.null(fit) || !isTRUE(fit$converged)) {
-				private$cache_nonestimable_estimate("kk_clmm_rcpp_failed")
+			fit = tryCatch(do.call(fast_ordinal_clmm_cpp, call_args), error = function(e) NULL)
+			accepted = private$clmm_accept_fit(fit, call_args)
+			fit = accepted$fit
+			if (is.null(fit)) {
+				private$cache_nonestimable_estimate(accepted$reason)
 				return(invisible(NULL))
 			}
+			# Diagnostic (TODO-31): the variance sits at the lower boundary (sigma -> 0). With
+			# the stationarity acceptance above this is a certified KKT point, not a failure.
+			private$cached_values$clmm_variance_boundary = isTRUE(fit$log_sigma <= -4.5)
 			beta_hat_T = as.numeric(fit$b[j_T + 1L])
 			if (!is.finite(beta_hat_T) || abs(beta_hat_T) > private$max_abs_reasonable_coef) {
 				private$cache_nonestimable_estimate("kk_clmm_rcpp_nonestimable")
@@ -397,12 +651,20 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 			)
 			fixed_terms = setdiff(colnames(dat), c("y", "group_id"))
 			clmm_formula = stats::as.formula(paste("y ~", paste(c(fixed_terms, "(1 | group_id)"), collapse = " + ")))
+			# v1.0.5 TODO-31 (G6 #45 (ii)(a)): ordinal::clmm's cloglog/loglog names are
+			# swapped upstream; ask clmm for the name that fits EDI's link. NA (probe
+			# undecided) -> refuse; the caller then falls back to fit_clm_fallback().
+			clmm_link_name = ordinal_clmm_link_name(private$clmm_link())
+			if (is.na(clmm_link_name)) {
+				warn_ordinal_clmm_link_unverified(private$clmm_link())
+				return(NULL)
+			}
 			tryCatch({
 				utils::capture.output(mod <- suppressMessages(suppressWarnings(
 					ordinal::clmm(
 						clmm_formula,
 						data = dat,
-						link = private$clmm_link()
+						link = clmm_link_name
 					)
 				)))
 				mod
@@ -478,6 +740,7 @@ InferenceAbstractKKOrdinalCLMM = define_inference_class(
 #' inf = InferenceOrdinalKKCLMM$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceOrdinalKKCLMM")
 #' @export
 InferenceOrdinalKKCLMM = R6::R6Class("InferenceOrdinalKKCLMM",
 	lock_objects = FALSE,
@@ -523,6 +786,7 @@ InferenceOrdinalKKCLMM = R6::R6Class("InferenceOrdinalKKCLMM",
 #' inf = InferenceOrdinalKKCLMMProbit$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceOrdinalKKCLMMProbit")
 #' @export
 InferenceOrdinalKKCLMMProbit = R6::R6Class("InferenceOrdinalKKCLMMProbit",
 	lock_objects = FALSE,
@@ -568,6 +832,7 @@ InferenceOrdinalKKCLMMProbit = R6::R6Class("InferenceOrdinalKKCLMMProbit",
 #' inf = InferenceOrdinalKKCLMMCauchit$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceOrdinalKKCLMMCauchit")
 #' @export
 InferenceOrdinalKKCLMMCauchit = R6::R6Class("InferenceOrdinalKKCLMMCauchit",
 	lock_objects = FALSE,
@@ -613,6 +878,7 @@ InferenceOrdinalKKCLMMCauchit = R6::R6Class("InferenceOrdinalKKCLMMCauchit",
 #' inf = InferenceOrdinalKKCLMMCloglog$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceOrdinalKKCLMMCloglog")
 #' @export
 InferenceOrdinalKKCLMMCloglog = R6::R6Class("InferenceOrdinalKKCLMMCloglog",
 	lock_objects = FALSE,

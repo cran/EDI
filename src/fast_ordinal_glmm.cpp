@@ -274,6 +274,8 @@ edi::ResultMap fast_ordinal_glmm_internal(
 		throw std::invalid_argument("ordinal GLMM numerical controls must be finite and positive");
 	const int n_alpha = K - 1;
 	const int total = n_alpha + p + 1; // cutpoint params + betas + log_sigma
+	if (warm_start_beta.has_value() && warm_start_beta->size() != p && warm_start_beta->size() != total)
+		throw std::invalid_argument("warm_start_beta must have length ncol(X) or number of model parameters");
 	FixedParamSpec fixed_spec = make_fixed_param_spec(total, fixed_idx, fixed_values);
 
 	// Convert Eigen/R vectors to std::vector for OrdinalGLMMData
@@ -291,14 +293,11 @@ edi::ResultMap fast_ordinal_glmm_internal(
 	Eigen::VectorXd par(total);
 	if (warm_start_params.has_value()) {
 		const Eigen::VectorXd& sv = *warm_start_params;
-		if (sv.size() == total) {
-			for (int i = 0; i < total; ++i) par[i] = sv[i];
-		} else {
-			// Fallback: zero-initialize
-			par.head(n_alpha).setZero();
-			par.segment(n_alpha, p).setZero();
-			par[total - 1] = -3.0;
-		}
+		if (sv.size() != total)
+			throw std::invalid_argument("warm_start_params must have length (K - 1) + ncol(X) + 1");
+		if (!sv.allFinite())
+			throw std::invalid_argument("warm_start_params must contain only finite values");
+		par = sv;
 	} else if (warm_start_beta.has_value()) {
 		const VectorXd& sb = *warm_start_beta;
 		if (sb.size() == total) {
@@ -331,6 +330,10 @@ edi::ResultMap fast_ordinal_glmm_internal(
 	const Eigen::MatrixXd* info_start_ptr = nullptr;
 	if (warm_start_fisher_info.has_value()) {
 		info_start = *warm_start_fisher_info;
+		if (info_start.rows() != total || info_start.cols() != total)
+			throw std::invalid_argument("warm_start_fisher_info must be square with (K - 1) + ncol(X) + 1 rows");
+		if (!info_start.allFinite())
+			throw std::invalid_argument("warm_start_fisher_info must contain only finite values");
 		info_start_ptr = &info_start;
 	}
 
@@ -728,9 +731,9 @@ double get_ordinal_glmm_neg_loglik_cpp(
 //' @param maxit Maximum number of optimizer iterations.
 //' @param eps_g Gradient-norm convergence tolerance.
 //' @param warm_start_params Optional starting values for the full reparameterized vector
-//'   \eqn{[\alpha_1, \log\text{-diffs}, \beta, \log\sigma]}; if its length doesn't match, falls
-//'   back to zero cutpoints/\eqn{\beta} and \code{log_sigma = -3}. Takes precedence over
-//'   \code{warm_start_beta} and \code{smart_cold_start}.
+//'   \eqn{[\alpha_1, \log\text{-diffs}, \beta, \log\sigma]}. Its length must be
+//'   \code{(K - 1) + ncol(X) + 1} and its values finite; otherwise an error is thrown. Takes
+//'   precedence over \code{warm_start_beta} and \code{smart_cold_start}.
 //' @param warm_start_beta Optional starting values either for the full parameter vector (same
 //'   length as \code{warm_start_params} above) or for \eqn{\beta} alone (length \code{p}, with
 //'   cutpoints zeroed and \code{log_sigma = -3}); ignored if \code{warm_start_params} is supplied.
@@ -750,7 +753,7 @@ double get_ordinal_glmm_neg_loglik_cpp(
 //'   \code{newton_polish_iterations} (diagnostics for the conditional
 //'   damped-Newton fallback), and \code{variance_boundary_hit} (\code{TRUE}/\code{FALSE}, or \code{NA} if the optimizer
 //'   itself threw an exception, in which case \code{converged = FALSE} and all other quantities
-//'   besides \code{b}/\code{alpha}/\code{log_sigma} are \code{NA}).
+//'   besides \code{b}/\code{alpha}/\code{params}/\code{log_sigma}/\code{num_iter} and the flag fields are \code{NA}).
 //' @export
 //' @keywords internal
 // [[Rcpp::export]]

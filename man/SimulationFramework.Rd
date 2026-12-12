@@ -11,7 +11,7 @@ point estimates, confidence intervals, and p-values. Raw and aggregated
 results are available through \code{SimulationFrameworkReport}.
 }
 \details{
-Covariates are drawn independently from \eqn{\mathrm{Uniform}(0, 1)}.
+Covariates are drawn independently using \code{cov_draw_method} (default \code{stats::rnorm}).
 \itemize{
   \item \code{cond_exp_func_model = "linear"}: the base continuous signal is
     \eqn{y = X\beta} where \eqn{\beta} is evenly spaced from 1 to \eqn{-1}.
@@ -44,16 +44,22 @@ Reported summary metrics include:
     with a finite point estimate.
   \item \strong{coverage}: proportion of reps where \eqn{\beta_T} lies
     inside the CI (\code{NA} when no CI is available for that inference type).
-  \item \strong{power}: proportion of p-values \eqn{< \alpha}; equals the
-    empirical type-I error rate when \code{betaT = 0}.
+  \item \strong{power}: proportion of p-values \eqn{< \alpha} when
+    \code{betaT != 0}; reported as \code{NA} when \code{betaT = 0}.
+  \item \strong{size}: when \code{betaT = 0}, the same proportion of
+    p-values \eqn{< \alpha} (the empirical type-I error rate), with
+    \code{size_pval}, an exact binomial test of true size \eqn{= \alpha}.
+    For a custom simulation mode, null vs. alternative is decided by the true
+    estimand rather than \code{betaT}.
 }
 }
 \examples{
-\donttest{
 # Simple simulation with two designs and two inference methods.
 # n/Nrep_W/num_boot/B_boot/r_rand are kept small so this example runs in a
 # few seconds; a real simulation would use much larger values (this
 # class's defaults, or larger still) for adequately precise estimates.
+# Percentile bootstrap CIs and p-values are requested because the default BCa
+# interval needs a larger B_boot than is used here.
 sim = SimulationFramework$new(
   response_type = "continuous",
   design_classes_and_params = list(
@@ -64,10 +70,18 @@ sim = SimulationFramework$new(
     InferenceContinOLS = list(),
     InferenceContinKKOLSIVWC = list()
   ),
+  inference_types_and_params = list(
+    asymp_ci = list(),
+    asymp_pval = list(),
+    boot_ci = list(type = "percentile"),
+    boot_pval = list(type = "percentile"),
+    rand_pval = list()
+  ),
   n = 20, p = 3, Nrep_W = 2L, betaT = 1, B_boot = 50L, r_rand = 101L,
   results_filename = tempfile(fileext = ".csv.bz2"),
   continue_from_last_result_row = FALSE
 )
+\donttest{
 sim$run()
 report = SimulationFrameworkReport$new(sim)
 report$summarize()
@@ -166,7 +180,9 @@ outcome variable.  One of \code{"continuous"}, \code{"incidence"},
   Designs requiring \code{strata_cols}, \code{cluster_col}, or
   \code{factors} have sensible defaults auto-injected (first covariate
   column; second for \code{cluster_col}; \code{list(treatment=2)} for
-  \code{factors}) when not supplied in the parameter list.
+  \code{factors}) when not supplied in the parameter list, and
+  \code{DesignFixedRerandomization} gets \code{prop_acceptable = 0.1} when
+  neither acceptance rule is given.
   Example:
   \preformatted{design_classes_and_params = list(
   DesignSeqOneByOneKK21 = list(lambda = 0.5, t_0_pct = 0.1),
@@ -225,8 +241,8 @@ same \code{(X, w)}.  The effective total number of replications recorded is
 outcome draw per allocation-vector draw).}
       \item{\code{betaT}}{Numeric scalar or vector.  True treatment effect added to treated
 subjects' outcomes.  The scale is response-type specific: additive for
-\code{continuous}, \code{proportion}, and \code{ordinal}; on the logit
-scale for \code{incidence}; log-multiplicative for \code{count} and
+\code{continuous} and \code{ordinal}; on the logit scale for
+\code{incidence} and \code{proportion}; log-multiplicative for \code{count} and
 \code{survival}.  Default \code{1}.  Set \code{betaT = 0} to check
 type-I error.}
       \item{\code{alpha}}{Numeric in \eqn{(0,1)}.  Significance level used for all
@@ -247,12 +263,20 @@ Gaussian noise added to each subject's outcome.  Default \code{1}.}
 base responses to avoid 0 and 1. Default \code{1e-6}.}
       \item{\code{phi_proportion}}{Positive numeric scalar. Precision parameter for
 beta-distributed observed proportion outcomes. The beta mean is
-\code{y_linear_model[i] + betaT * w[i]}. Default \code{100}.}
+\code{plogis(y_linear_model[i] + betaT * w[i])}, clamped to
+\code{[proportion_clamp, 1 - proportion_clamp]}. Default \code{100}.}
       \item{\code{k_survival}}{Positive numeric scalar. Scale parameter passed to
 the Weibull draw for observed survival outcomes. Default \code{2}.}
       \item{\code{incidence_clamp}}{Numeric scalar in \eqn{(0, 0.5)}. Clamp applied
 to the Bernoulli probability for observed incidence outcomes.
-Default \code{1e-9}.}
+Default \code{1e-9}.
+For \code{response_type = "incidence"}, \code{y_linear_model} (the
+latent signal passed to the custom hooks and to the function built by
+\code{make_estimand_fn}) is on the logit scale: subject \code{i} is a
+Bernoulli draw with success probability
+\code{plogis(y_linear_model[i] + betaT * w[i])}, clamped to
+\code{[incidence_clamp, 1 - incidence_clamp]}; \code{sd_noise} is not
+used.}
       \item{\code{proportion_clamp}}{Numeric scalar in \eqn{(0, 0.5)}. Clamp applied
 to the beta mean for observed proportion outcomes. Default \code{1e-9}.}
       \item{\code{count_clamp}}{Positive numeric scalar. Minimum Poisson mean for
@@ -269,8 +293,9 @@ zero-centering for base responses. Default \code{0}.}
 Euclidean norm of the latent linear coefficient vector \eqn{\beta}.
 The generated vector is scaled to match this norm. Default \code{1}.}
       \item{\code{X_mat}}{Numeric matrix of dimensions \code{n x p}, or \code{NULL} (default).
-If provided, these fixed covariates are used for every replication.
-In this case, \code{cov_draw_method} must be \code{NULL}.}
+If provided, these fixed covariates are used for every replication,
+and \code{cov_draw_method} and \code{cov_draw_method_args} are ignored
+(you do not need to set \code{cov_draw_method = NULL}).}
       \item{\code{num_cores}}{Positive integer.  Number of worker processes for
   parallel execution of Monte Carlo replications.  Note that when
   \code{num_cores > 1}, parallelization *within* individual inference
@@ -295,6 +320,15 @@ In this case, \code{cov_draw_method} must be \code{NULL}.}
   cores.  Cell state is pushed to the daemons once at \code{run()}
   start rather than re-serialized per dispatch.  If \pkg{mirai} is not
   installed, execution falls back to serial with a warning.
+
+  On \pkg{mirai}, \code{run()} stops the daemons and fails with an error
+  if no work unit or cache job finishes for six hours, because a worker
+  that has stopped responding would otherwise hang it forever.  Healthy
+  work is stopped too if nothing finishes in that time, so if a single
+  unit can run longer, raise the limit first with
+  \code{options(EDI.mirai_stall_timeout_secs = <seconds>)} (or the
+  \code{EDI_MIRAI_STALL_TIMEOUT_SECS} environment variable); \code{Inf}
+  turns it off.  The limit does not apply to the fork cluster.
   Default \code{1}.}
       \item{\code{seed}}{Integer or \code{NULL} (default).  Random seed for the
 entire simulation run.}
@@ -302,7 +336,7 @@ entire simulation run.}
 values for every replication. The function must accept the total number
 of values as its first argument, followed by arguments in
 \code{cov_draw_method_args}.  Default \code{stats::rnorm}.
-Must be \code{NULL} when \code{X_mat} is supplied.}
+Ignored when \code{X_mat} is supplied.}
       \item{\code{cov_draw_method_args}}{Named list of additional arguments forwarded to
 \code{cov_draw_method} beyond the sample-size first argument. Default is
 \code{list(mean = 0, sd = 1)}.}
@@ -365,6 +399,8 @@ skipped due to an error.  Default \code{TRUE}.}
 saves the instantiated design and inference objects for every replication.
 These can be retrieved after the run using \code{$get_all_intermediate_data()}.
 Warning: this can consume a lot of memory for many replications.
+Not available with \code{num_cores > 1} or \code{Nrep_Y_w > 1}: the
+constructor stops with an error for either combination.
 Default \code{FALSE}.}
       \item{\code{turn_off_asserts_for_speed}}{Logical. If \code{TRUE} (default),
 all \pkg{checkmate} assertions across the package are globally
@@ -401,9 +437,12 @@ restarts.}
       \item{\code{stop_on_error}}{Logical. If \code{TRUE} (default), any error raised
 during a simulation path aborts the run immediately. If \code{FALSE},
 the framework records the error, skips the failing path, and continues
-with the remaining replications / design / inference combinations. Use
-\code{$get_errors()} after \code{$run()} to inspect the captured
-errors.}
+with the remaining replications / design / inference combinations.
+\code{SimulationFramework} itself has no method that returns the
+captured errors: after \code{$run()}, build a report with
+\code{SimulationFrameworkReport$new(sim)} and call its
+\code{$get_errors()}, which returns one list per captured error (cell,
+replication, design / inference path, stage and message).}
       \item{\code{save_to_disk_every_n_rep}}{Positive integer. Results are flushed to
 the on-disk staging file only once every this many replications, and
 always after the final replication. Larger values reduce disk I/O
@@ -434,16 +473,19 @@ Default \code{TRUE}.}
 \if{latex}{\out{\hypertarget{method-SimulationFramework-run}{}}}
 \subsection{\code{SimulationFramework$run()}}{
   Execute the configured simulation replications, run each
-  requested design and inference method, collect estimates/p-values/CIs and
-  errors, and return a
-  \code{\link[EDI:SimulationFrameworkReport]{SimulationFrameworkReport}}.
+  requested design and inference method, and collect estimates/p-values/CIs
+  and errors inside this object. It does not return a report: pass the
+  object to
+  \code{\link[EDI:SimulationFrameworkReport]{SimulationFrameworkReport}}\code{$new()}
+  to summarize the results or read the errors.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{SimulationFramework$run()}
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    The \code{SimulationFramework} object itself (invisibly).
+    The \code{SimulationFramework} object itself (invisibly), not a
+  \code{SimulationFrameworkReport}.
   }
 }
 

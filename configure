@@ -14,6 +14,23 @@ r_cmd_config() {
   esac
 }
 
+# For Makeconf variables `R CMD config` does not expose (it rejects
+# SHLIB_OPENMP_CXXFLAGS with "no information for variable"), read R's own
+# Makeconf directly. Empty there means R was built without OpenMP.
+makeconf_var() {
+  makeconf="${R_HOME}/etc${R_ARCH:-}/Makeconf"
+  if [ ! -f "$makeconf" ]; then
+    printf '%s' "unavailable"
+    return
+  fi
+  out="$(sed -n "s/^$1[[:space:]]*=[[:space:]]*//p" "$makeconf" | sed -n '1p')"
+  if [ -z "$out" ]; then
+    printf '%s' "none (R built without OpenMP)"
+  else
+    printf '%s' "$out"
+  fi
+}
+
 env_or_default() {
   var_name="$1"
   default_value="$2"
@@ -25,21 +42,14 @@ env_or_default() {
   fi
 }
 
-# EDI_PORTABLE default: 0 (tuned, machine-specific build) -- except on
-# r-universe builders, which export MY_UNIVERSE=https://<owner>.r-universe.dev
-# and run R CMD check on every build: the tuned build's -march=native/
-# CXXFLAGS-override Makevars trips their checks' "non-portable compilation
-# flags" and "GNU extensions in Makefiles" WARNINGs on all 13 platform
-# targets (confirmed 2026-08-31, r-universe/kapelner run 33407674433), so
-# default to the portable, warning-free build there. An explicit
-# EDI_PORTABLE in the environment always wins, on r-universe too.
-if [ -n "${EDI_PORTABLE:-}" ]; then
-  edi_portable="$EDI_PORTABLE"
-elif [ -n "${MY_UNIVERSE:-}" ]; then
-  edi_portable=1
-else
-  edi_portable=1
-fi
+# EDI_PORTABLE default: 1 (portable, standard build) everywhere -- GitHub
+# source installs, CRAN, r-universe and CI all compile with the same flags, so
+# results match across all of them (decision D1 in
+# R/package_metadata/new_feature_plans/v1_1_0/cross_platform_reproducibility.md,
+# 2026-10-14). The tuned, machine-specific build (-march=native, -O3, the
+# CXXFLAGS override) is opt-in: set EDI_PORTABLE=0 and compile yourself. An
+# explicit EDI_PORTABLE in the environment always wins.
+edi_portable="$(env_or_default EDI_PORTABLE 1)"
 edi_disable_vectorization="$(env_or_default EDI_DISABLE_VECTORIZATION 0)"
 edi_native_speed="$(env_or_default EDI_NATIVE_SPEED 1)"
 edi_native_lto="$(env_or_default EDI_NATIVE_LTO 0)"
@@ -63,9 +73,18 @@ edi_unity="$(env_or_default EDI_UNITY 1)"
 # written below are plain, unconditional variable assignments -- no GNU Make
 # extensions (ifeq/endif, +=, :=), and no non-portable flags (-march=native,
 # -mtune=native, -fno-lto, -Wno-ignored-attributes, or a CXXFLAGS override)
-# unless EDI_PORTABLE=0 (the default) explicitly opts into the tuned build.
-# CRAN/CI-style checks should set EDI_PORTABLE=1 to get a fully portable,
-# warning-free Makevars.
+# unless EDI_PORTABLE=0 explicitly opts into the tuned build; the default
+# (EDI_PORTABLE=1) is the fully portable Makevars that CRAN/CI checks need.
+#
+# Consequence worth knowing: the portable build compiles Eigen with GCC's
+# default -Wignored-attributes enabled, which floods the log with "ignoring
+# attributes on template argument '__m128d'" (and '__m256d' whenever R's own
+# CXXFLAGS carry -march=native). Do NOT fix that here: R CMD check treats
+# every -W* in PKG_CXXFLAGS as non-portable (tools:::.check_make_vars) and
+# reports diagnostic-suppressing pragmas (tools:::.check_pragmas). Quiet it
+# from the user side instead -- `CXXFLAGS += -Wno-ignored-attributes` (plus
+# CXX17FLAGS/CXX20FLAGS, which R's Makeconf defines literally) in
+# ~/.R/Makevars; .devcontainer/Dockerfile does exactly this.
 
 pkg_cppflags=""
 pkg_cxxflags="\$(SHLIB_OPENMP_CXXFLAGS) -DNDEBUG -DEIGEN_NO_DEBUG"
@@ -141,7 +160,9 @@ write_makevars() {
       # switches back to compiling them directly) but are not independently
       # built while this is in effect.
       #
-      # KNOWN LIMITATION: editing a member .cpp file changes that file's own
+      # KNOWN LIMITATION (now closed by drop_stale_unity_objects, which runs
+      # right after generate_unity_wrappers; kept for the history and the
+      # -MMD warning below): editing a member .cpp file changes that file's own
       # mtime but not its unity_NN.cpp wrapper's (the wrapper's content, a
       # fixed #include list, is unaffected by what's inside the file it
       # #includes) -- so a plain incremental `make`/`R CMD INSTALL` in this
@@ -181,7 +202,7 @@ write_makevars() {
 #
 # Sets $pkg_objects as a side effect (package-global, read by
 # write_makevars): the space-separated "unity_01.o unity_02.o ... .o
-# RcppExports.o" list, or "" if $edi_unity != 1 (in which case any leftover
+# build_info.o RcppExports.o" list, or "" if $edi_unity != 1 (in which case any leftover
 # unity_NN.cpp from a previous run are removed and R's own default
 # per-file OBJECTS discovery is left in effect).
 #
@@ -200,7 +221,11 @@ generate_unity_wrappers() {
     pkg_objects=""
     return
   fi
-  member_list="$(cd src && ls -1 *.cpp 2>/dev/null | grep -v '^RcppExports\.cpp$' | grep -v '^unity_' | LC_ALL=C sort)"
+  # build_info.cpp also stays its own translation unit: configure deletes
+  # build_info.o on every run so the build metadata is never stale (see the
+  # end of this script), and inside a unity group that would recompile the
+  # whole group on every install.
+  member_list="$(cd src && ls -1 *.cpp 2>/dev/null | grep -v '^RcppExports\.cpp$' | grep -v '^build_info\.cpp$' | grep -v '^unity_' | LC_ALL=C sort)"
   if [ -z "$member_list" ]; then
     rm -f src/unity_*.cpp
     pkg_objects=""
@@ -214,7 +239,7 @@ generate_unity_wrappers() {
         print "// Generated by EDI/configure (EDI_UNITY=1) -- do not edit by hand." > fn
         print "// Merges several kernel .cpp files into one translation unit to" >> fn
         print "// amortize RcppEigen header-parsing cost across them; see" >> fn
-        print "// package_metadata/finished_features/unity_build_collision_audit.md" >> fn
+        print "// package_metadata/finished_features/v1_0_0/unity_build_collision_audit.md" >> fn
         print "// and release_v1_0_0.md. Re-run configure (or reinstall) after adding," >> fn
         print "// removing, or renaming a src/*.cpp kernel file." >> fn
         print "#include \"_helper_functions.h\"" >> fn
@@ -240,7 +265,7 @@ generate_unity_wrappers() {
     pkg_objects="$pkg_objects unity_${num}.o"
     i=$((i + 1))
   done
-  pkg_objects="${pkg_objects# } RcppExports.o"
+  pkg_objects="${pkg_objects# } build_info.o RcppExports.o"
   rm -rf "$scratch_dir"
   # Remove any wrapper left over from a run with a larger $ngroups than this
   # one (only relevant if that constant is ever deliberately changed).
@@ -261,7 +286,38 @@ mkdir -p src
 # bounded. Not read from an env var: changing it is a source-level decision
 # (re-validate against that audit's method first), not a per-build tuning
 # knob like EDI_PORTABLE/EDI_NATIVE_SPEED above.
+# Closes the KNOWN LIMITATION described in write_makevars above: a wrapper only
+# #includes its members, so editing a member .cpp (or a shared header) leaves
+# the wrapper's mtime alone and an unclean incremental install relinks a stale
+# unity_NN.o into EDI.so. configure runs on every source-directory install, so
+# deleting any unity_NN.o older than one of its sources here makes `make`
+# recompile exactly those groups. Fresh builds (no .o yet) are unaffected.
+# `find -newer` rather than `test -nt`: the latter is not POSIX.
+drop_stale_unity_objects() {
+  for wrapper in src/unity_*.cpp; do
+    [ -f "$wrapper" ] || continue
+    obj="${wrapper%.cpp}.o"
+    [ -f "$obj" ] || continue
+    stale=""
+    for source in $(sed -n 's/^#include "\(.*\)"$/\1/p' "$wrapper") $(cd src && ls -1 *.h *.hpp 2>/dev/null); do
+      [ -f "src/$source" ] || continue
+      # Regenerated below on every configure run; only build_info.cpp (its own
+      # TU, never in a unity group) includes it.
+      [ "$source" = "edi_build_flags.h" ] && continue
+      if [ -n "$(find "src/$source" -newer "$obj" 2>/dev/null)" ]; then
+        stale=1
+        break
+      fi
+    done
+    if [ -n "$stale" ]; then
+      echo "configure: $obj is older than $source -- removing it so that unity group recompiles"
+      rm -f "$obj"
+    fi
+  done
+}
+
 generate_unity_wrappers 10
+drop_stale_unity_objects
 write_makevars src/Makevars
 write_makevars src/Makevars.win
 
@@ -277,7 +333,7 @@ write_makevars src/Makevars.win
   echo "#define EDI_BUILD_R_CXX20 \"$(c_escape "$(r_cmd_config CXX20)")\""
   echo "#define EDI_BUILD_R_CXX20STD \"$(c_escape "$(r_cmd_config CXX20STD)")\""
   echo "#define EDI_BUILD_R_CXX20FLAGS \"$(c_escape "$(r_cmd_config CXX20FLAGS)")\""
-  echo "#define EDI_BUILD_R_SHLIB_OPENMP_CXXFLAGS \"$(c_escape "$(r_cmd_config SHLIB_OPENMP_CXXFLAGS)")\""
+  echo "#define EDI_BUILD_R_SHLIB_OPENMP_CXXFLAGS \"$(c_escape "$(makeconf_var SHLIB_OPENMP_CXXFLAGS)")\""
   echo "#define EDI_BUILD_ENV_EDI_PORTABLE \"$(c_escape "$edi_portable")\""
   echo "#define EDI_BUILD_ENV_EDI_DISABLE_VECTORIZATION \"$(c_escape "$edi_disable_vectorization")\""
   echo "#define EDI_BUILD_ENV_EDI_NATIVE_SPEED \"$(c_escape "$edi_native_speed")\""
@@ -289,3 +345,13 @@ write_makevars src/Makevars.win
   echo ""
   echo "#endif"
 } > src/edi_build_flags.h
+
+# make tracks .cpp -> .o by mtime only, never the headers a .cpp includes,
+# so build_info.o (the only consumer of edi_build_flags.h) would otherwise
+# survive every incremental install and keep reporting the build that first
+# compiled it -- edi_build_info_cpp() then shows stale flags/timestamp for a
+# .so whose other objects were rebuilt since. Deleting it forces exactly one
+# small recompile (build_info.cpp includes only Rcpp.h) per install. In
+# unity mode build_info.cpp is kept out of the unity groups for the same
+# reason (see generate_unity_wrappers), so this never forces a whole group.
+rm -f src/build_info.o

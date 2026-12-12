@@ -10,13 +10,34 @@
 #'
 #' The treatment coefficient \eqn{\beta_T} is on the response's natural
 #' (untransformed) scale — a mean difference, not a ratio or log-scale
-#' effect. \code{likelihood_tier = "full"}: likelihood-ratio, score, and
-#' Wald tests are all available when the model converges (see
-#' \code{$get_likelihood_test_spec()} inherited from the shared count/GLMM
-#' likelihood plumbing). Validity requires the random-intercept-per-pair
+#' effect. \code{likelihood_tier = "full"}: with \code{use_rcpp = TRUE},
+#' likelihood-ratio, score, and Wald tests are all available when the model
+#' converges (this class overrides \code{$get_likelihood_test_spec()} to
+#' supply the Rcpp likelihood); with the \pkg{glmmTMB} fallback
+#' (\code{use_rcpp = FALSE}) only the Wald test is available. Validity requires the random-intercept-per-pair
 #' structure to correctly capture the design's matching dependence and the
 #' usual linear mixed model assumptions (conditional normality of responses
 #' and pair effects, correctly specified fixed-effects formula).
+#'
+#' \strong{Wald standard error.} With \code{use_rcpp = TRUE} the Wald standard
+#' error is from the inverse of the full observed information (the analytic
+#' negative Hessian of the marginal log-likelihood in \eqn{(\beta, \log\sigma_e,
+#' \log\sigma_b)} at the MLE), including the \eqn{\beta}-by-variance-parameter
+#' terms. It can be larger than the \code{lme4::lmer(REML = FALSE)} value, which
+#' conditions on the variance parameters (\eqn{(X^\top V^{-1} X)^{-1}}); the two
+#' agree when \eqn{\hat\sigma_b} is away from 0 and differed by about 5\% in a
+#' fit with \eqn{\hat\sigma_b} near 0. The score test uses the
+#' block-diagonal (expected) information instead. With the \pkg{glmmTMB}
+#' fallback the standard error is \pkg{glmmTMB}'s. The same standard error is
+#' used by every Wald interval and p-value (\code{compute_asymp_*()} and
+#' \code{compute_wald_*()}) and by \code{InferenceSuite}'s \code{se} column.
+#'
+#' \strong{Small samples.} With covariate adjustment at n = 50, the Wald test
+#' can reject a true null up to about 8.5\% of the time at a nominal 5\% level
+#' (intervals can cover as little as about 91.5\%), since its normal reference
+#' is only an asymptotic approximation. The excess shrinks as n grows and is
+#' close to nominal by n = 200. With samples this small, use a larger sample
+#' or a randomization or bootstrap test.
 #'
 #' @seealso Comparable Python API: \href{https://www.statsmodels.org/stable/mixed_linear.html}{statsmodels MixedLM}.
 #'   See also: \href{https://en.wikipedia.org/wiki/Mixed_model}{Mixed model} (Wikipedia).
@@ -31,6 +52,7 @@
 #' inf = InferenceContinKKGLMM$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceContinKKGLMM")
 #' @export
 InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 	inherit = Inference,
@@ -40,11 +62,15 @@ InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 	# R6-inheriting BayesianBootstrap/ParametricLikelihoodBootstrap instead of
 	# composing them) -- same hybrid-state fix as InferenceOrdinalPropOddsRegr/
 	# InferenceOrdinalAdjCatLogitRegr earlier this stretch.
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "KKGLMM"),
-	# capabilities = "likelihood_ratio" is required explicitly -- same
-	# rationale as every class composing ParametricLikelihoodBootstrap
-	# directly (bypassing StandardModelCache) this stretch.
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"KKGLMM"
+	),
+	metadata = list(likelihood_tier = "full"),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as
 		# every other continuous KK migration this stretch.
@@ -63,17 +89,17 @@ InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 		#'   the formula from the design object is used and its pre-computed design matrix is
 		#'   reused. If a formula is provided, a new design matrix is constructed from the
 		#'   design's imputed covariates.
-		#' @param use_rcpp Logical. If \code{TRUE} (default), use the optimised Rcpp
+		#' @param use_rcpp Logical. If \code{TRUE} (default), use the optimized Rcpp
 		#'   Gaussian LMM implementation (no external package required). If \code{FALSE},
 		#'   use \pkg{glmmTMB}.
 		#' @param use_gls_fast_path Logical. If \code{TRUE} (default), use a fast GLS
-		#'   estimator (no optimisation) for \code{estimate_only} calls during
+		#'   estimator (no optimization) for \code{estimate_only} calls during
 		#'   randomisation inference once variance components are cached from a prior
 		#'   full fit.  Statistically exact: fixing VC at the null-fit MLE and
 		#'   permuting only the treatment assignment gives a valid permutation test by
 		#'   exchangeability.  Set \code{FALSE} to always run full L-BFGS.
 		#' @param use_gls_fast_path_bootstrap Logical. If \code{TRUE}, also use the
-		#'   fast GLS estimator for non-studentised bootstrap draws
+		#'   fast GLS estimator for non-studentized bootstrap draws
 		#'   (\code{estimate_only = TRUE} weighted calls).  Asymptotically valid by
 		#'   the plug-in principle (VC orthogonal to beta_T in the Fisher information),
 		#'   but not exact in finite samples.  Default \code{FALSE}.
@@ -124,8 +150,9 @@ InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 		#'   \code{private$expand_subject_or_block_weights_to_row_weights()}),
 		#'   and returns the reweighted estimate \eqn{\hat\beta_T^{(w)}}. When
 		#'   weights are effectively constant, this collapses to the unweighted
-		#'   \code{compute_estimate()} call (returns \code{df = Inf} to signal a
-		#'   degenerate/skipped bootstrap replicate rather than refitting). When
+		#'   \code{compute_estimate()} call and returns the unweighted estimate
+		#'   without refitting (the cached \code{df} is set to \code{Inf} and the
+		#'   cached summary table is cleared). When
 		#'   \code{use_rcpp = TRUE}, a weighted Rcpp fast path is tried first via
 		#'   \code{private$weighted_rcpp_estimate()}; otherwise
 		#'   \code{private$compute_weighted_glmm_bootstrap_estimate()} refits via
@@ -173,24 +200,51 @@ InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 			private$cached_values$summary_table = NULL
 			private$cached_values$beta_hat_T
 		},
-		#' @description Computes a \eqn{1-\alpha} Wald confidence interval for
-		#'   \eqn{\beta_T} from the fitted-model standard error, using a normal
-		#'   or \eqn{t} critical value depending on the resolved degrees of
-		#'   freedom (see \code{private$compute_z_or_t_ci_from_s_and_df}).
+		#' @description Computes a \eqn{1-\alpha} confidence interval for
+		#'   \eqn{\beta_T} using the active testing type (see
+		#'   \code{set_testing_type()}). Under the default Wald type it uses the
+		#'   fitted-model standard error with a normal or \eqn{t} critical value
+		#'   depending on the resolved degrees of freedom; the score, gradient,
+		#'   likelihood-ratio and Bartlett-corrected types invert the matching test.
 		#' @param alpha The confidence level of the interval is \eqn{1 -
 		#'   \code{alpha}}. Default \code{0.05}.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
-			private$shared(estimate_only = FALSE)
-			private$compute_z_or_t_ci_from_s_and_df(alpha)
+			# TODO-121: dispatch on the testing type (was: always Wald).
+			switch(
+				private$testing_type,
+				wald = {
+					private$shared(estimate_only = FALSE)
+					private$compute_z_or_t_ci_from_s_and_df(alpha)
+				},
+				score = private$compute_score_confidence_interval_impl(alpha),
+				gradient = private$compute_gradient_confidence_interval_impl(alpha),
+				lik_ratio = private$compute_lik_ratio_confidence_interval_impl(alpha),
+				lik_ratio_bartlett_approx = private$compute_lik_ratio_bartlett_approx_confidence_interval_impl(alpha),
+				lik_ratio_bartlett_exact = private$compute_lik_ratio_bartlett_exact_confidence_interval_impl(alpha),
+				stop("Unsupported testing_type: ", private$testing_type)
+			)
 		},
-		#' @description Computes a two-sided Wald p-value for
-		#'   \eqn{H_0: \beta_T = \code{delta}} using the fitted-model estimate
-		#'   and standard error (same statistic that
-		#'   \code{$compute_asymp_confidence_interval()} inverts).
+		#' @description Computes a two-sided p-value for
+		#'   \eqn{H_0: \beta_T = \code{delta}} using the active testing type (Wald
+		#'   by default; score, gradient, likelihood-ratio and Bartlett-corrected
+		#'   types are also supported), the same test that
+		#'   \code{$compute_asymp_confidence_interval()} inverts.
 		#' @param delta The null treatment-effect value. Default \code{0}.
 		compute_asymp_two_sided_pval = function(delta = 0){
-			private$shared(estimate_only = FALSE)
-			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
+			# TODO-121: dispatch on the testing type (was: always Wald).
+			switch(
+				private$testing_type,
+				wald = {
+					private$shared(estimate_only = FALSE)
+					private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
+				},
+				score = private$compute_score_two_sided_pval_impl(delta),
+				gradient = private$compute_gradient_two_sided_pval_impl(delta),
+				lik_ratio = private$compute_lik_ratio_two_sided_pval_impl(delta),
+				lik_ratio_bartlett_approx = private$compute_lik_ratio_bartlett_approx_two_sided_pval_impl(delta),
+				lik_ratio_bartlett_exact = private$compute_lik_ratio_bartlett_exact_two_sided_pval_impl(delta),
+				stop("Unsupported testing_type: ", private$testing_type)
+			)
 		}
 	),
 	private = list(
@@ -317,6 +371,22 @@ InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 			y = as.numeric(ctx$y)
 			group_id = as.integer(ctx$group_id)
 			j_treat = as.integer(ctx$j_treat)
+			# TODO-167: the observed Hessian at a null-restricted fit has non-zero
+			# beta x variance-parameter cross terms (residuals correlate with w),
+			# which made it indefinite and sent ~68% of score tests to the ridge
+			# fallback with a too-small effective information (score size 0.19).
+			# The Gaussian LMM's expected information is exactly block-diagonal
+			# between beta and (log_sigma_e, log_sigma_b), so zero those blocks.
+			block_diag_information = function(fit){
+				info = as.matrix(get_gaussian_lmm_fisher_cpp(X_fit, y, group_id, as.numeric(fit$b)))
+				k = ncol(X_fit)
+				if (nrow(info) > k) {
+					vc_idx = (k + 1L):nrow(info)
+					info[seq_len(k), vc_idx] = 0
+					info[vc_idx, seq_len(k)] = 0
+				}
+				info
+			}
 			list(
 				X = X_fit,
 				y = y,
@@ -324,19 +394,35 @@ InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 				j = j_treat,
 				full_fit = private$cached_mod,
 				fit_null = function(delta, start = NULL){
-					warm_start_params = start %||% private$get_fit_warm_start_for_length("params", length(ctx$start)) %||% ctx$start
-					fast_gaussian_lmm_cpp(
-						X = X_fit,
-						y = y,
-						group_id = group_id,
-						warm_start_params = warm_start_params,
-						estimate_only = FALSE,
-						maxit = 300L,
-						eps_g = 1e-6,
-						fixed_idx = j_treat,
-						fixed_values = delta,
-						optimization_alg = private$optimization_alg
-					)
+					run_fit = function(warm_start_params){
+						fast_gaussian_lmm_cpp(
+							X = X_fit,
+							y = y,
+							group_id = group_id,
+							warm_start_params = warm_start_params,
+							estimate_only = FALSE,
+							maxit = 300L,
+							eps_g = 1e-6,
+							fixed_idx = j_treat,
+							fixed_values = delta,
+							optimization_alg = private$optimization_alg
+						)
+					}
+					fit = run_fit(start %||% private$get_fit_warm_start_for_length("params", length(ctx$start)) %||% ctx$start)
+					if (is.null(start)) return(fit)
+					# TODO-167: a warm start from another null fit can sit at
+					# log_sigma_b near the sigma_b = 0 boundary, where the log-scale
+					# gradient vanishes and L-BFGS reports convergence at a
+					# non-optimum (LR p 0.018 at a CI endpoint). Also fit from the
+					# full-fit params with beta_T = delta and keep the lower nll. Switch
+					# only on a real improvement (> 1e-4): the two starts otherwise
+					# differ by optimizer noise (~1e-5), which makes p(delta) jitter
+					# and stalls lrt_ci_nr_cpp's Newton steps (tol_p = 1e-7).
+					full_start = as.numeric(ctx$start)
+					full_start[j_treat] = delta
+					fit2 = tryCatch(run_fit(full_start), error = function(e) NULL)
+					nll = function(f) if (is.null(f)) Inf else as.numeric(f$neg_loglik %||% f$neg_ll %||% Inf)[1L]
+					if (isTRUE(nll(fit2) < nll(fit) - 1e-4)) fit2 else fit
 				},
 				extract_start = function(fit){
 					as.numeric(fit$b)
@@ -345,13 +431,13 @@ InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 					as.numeric(get_gaussian_lmm_score_cpp(X_fit, y, group_id, as.numeric(fit$b)))
 				},
 				observed_information = function(fit){
-					as.matrix(get_gaussian_lmm_fisher_cpp(X_fit, y, group_id, as.numeric(fit$b)))
+					block_diag_information(fit)
 				},
 				fisher_information = function(fit){
-					as.matrix(get_gaussian_lmm_fisher_cpp(X_fit, y, group_id, as.numeric(fit$b)))
+					block_diag_information(fit)
 				},
 				information = function(fit){
-					as.matrix(get_gaussian_lmm_fisher_cpp(X_fit, y, group_id, as.numeric(fit$b)))
+					block_diag_information(fit)
 				},
 				neg_loglik = function(fit){
 					as.numeric(fit$neg_loglik %||% fit$neg_ll)
@@ -374,7 +460,7 @@ InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 			j_T_r = which(colnames(X_fit) == "w")
 			if (length(j_T_r) == 0L) j_T_r = 2L
 
-			# GLS fast path for non-studentised bootstrap (opt-in, default FALSE).
+			# GLS fast path for non-studentized bootstrap (opt-in, default FALSE).
 			# Asymptotically valid via plug-in principle; not exact in finite samples.
 			if (estimate_only && isTRUE(private$use_gls_fast_path_bootstrap) && !is.null(private$cached_vc_params)) {
 				gls_b = tryCatch(
@@ -424,13 +510,14 @@ InferenceContinKKGLMM = define_inference_class("InferenceContinKKGLMM",
 		},
 		supports_lik_ratio_param_bootstrap = function() isTRUE(private$use_rcpp),
 		simulate_under_lik_null = function(spec, delta, null_fit){
-			# fast_gaussian_lmm_cpp bundles all params in $b: c(betas, log_sigma, log_tau)
+			# fast_gaussian_lmm_cpp bundles all params in $b: c(betas, log_sigma_e, log_sigma_b)
+			# (residual SD first, then pair SD; v1.0.6-TODO-291 fixed a swap here)
 			p      = ncol(spec$X)
 			b_all  = as.numeric(null_fit$b)
 			if (length(b_all) < p + 2L) return(NULL)
 			b_null    = b_all[seq_len(p)]
-			sigma_u   = exp(b_all[p + 1L])
-			sigma_e   = exp(b_all[p + 2L])
+			sigma_e   = exp(b_all[p + 1L])
+			sigma_u   = exp(b_all[p + 2L])
 			X = spec$X
 			group_id = spec$group_id
 			n = nrow(X)

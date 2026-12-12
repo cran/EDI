@@ -25,7 +25,7 @@
 #' computing bootstrap or randomization distributions.
 #'
 #' \strong{Variance fallback cascade.} If the primary analytic-gradient/sandwich-covariance
-#' variance is non-finite (e.g. near-boundary fitted probabilities), up to eight
+#' variance is non-finite (e.g. near-boundary fitted probabilities), up to seven
 #' progressively more conservative fallback strategies are tried in order (see
 #' the \code{variance_fallback_methods} constructor argument for the full list
 #' and their individual definitions): stabilized (PSD-projected) sandwich
@@ -45,11 +45,18 @@
 #' inf = InferencePropGCompMeanDiff$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferencePropGCompMeanDiff")
 #' @export
 InferencePropGCompMeanDiff = define_inference_class(
 	classname = "InferencePropGCompMeanDiff",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Jackknife"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -125,7 +132,9 @@ InferencePropGCompMeanDiff = define_inference_class(
 			}
 			if (should_run_asserts()) {
 				assertNumber(prob_clip_eps, lower = 0, upper = 0.5)
+				if (prob_clip_eps >= 0.5) stop("prob_clip_eps must be in [0, 0.5): at 0.5 every fitted probability is clipped to 0.5.", call. = FALSE)
 				assertNumber(prob_clip_strong_eps, lower = 0, upper = 0.5)
+				if (prob_clip_strong_eps >= 0.5) stop("prob_clip_strong_eps must be in [0, 0.5): at 0.5 every fitted probability is clipped to 0.5.", call. = FALSE)
 			}
 			if (should_run_asserts()) {
 				assertSubset(variance_fallback_methods, choices = c(
@@ -185,13 +194,19 @@ InferencePropGCompMeanDiff = define_inference_class(
 			private$cached_values$full_coefficients = effects$full_coefficients
 			private$cached_values$full_vcov = NULL
 			private$cached_values$beta_hat_T = effects$md
+			# v1.0.6-TODO-134: the Bayesian-bootstrap studentized path reads this
+			# draw's SE (via last_weighted_refit$s_beta_hat_T); it was never set,
+			# so every studentized Bayesian replicate was NA.
+			private$cached_values$s_beta_hat_T = if (isTRUE(estimate_only)) NA_real_ else
+				private$weighted_gcomp_se_md(effects$fit, row_weights)
 			private$cached_values$beta_hat_T
 		},
 		#' @description Computes a 1 - \code{alpha} confidence interval.
 		#' @param alpha The confidence level in the computed confidence interval is 1 - \code{alpha}.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			tryCatch({
 				private$shared(estimate_only = FALSE)
@@ -205,8 +220,9 @@ InferencePropGCompMeanDiff = define_inference_class(
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
 		#' @param delta The null mean difference. Defaults to 0.
 		compute_asymp_two_sided_pval = function(delta = 0){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(delta, len = 1)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			tryCatch({
 				private$shared(estimate_only = FALSE)
@@ -219,8 +235,9 @@ InferencePropGCompMeanDiff = define_inference_class(
 		#' @description Computes a Wald two-sided p-value for the treatment effect.
 		#' @param delta The null mean difference. Defaults to 0.
 		compute_wald_two_sided_pval = function(delta = 0){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(delta, len = 1)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared(estimate_only = FALSE)
 			private$compute_effect_pvalue(delta)
@@ -228,8 +245,9 @@ InferencePropGCompMeanDiff = define_inference_class(
 		#' @description Computes a Wald confidence interval for the treatment effect.
 		#' @param alpha The significance level. Default 0.05.
 		compute_wald_confidence_interval = function(alpha = 0.05){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared(estimate_only = FALSE)
 			private$compute_effect_confidence_interval(alpha)
@@ -237,7 +255,9 @@ InferencePropGCompMeanDiff = define_inference_class(
 		#' @description Computes a bootstrap two-sided p-value for the treatment effect.
 		#' @param delta The null mean difference. Defaults to 0.
 		#' @param B Number of bootstrap samples.
-		#' @param na.rm Whether to remove non-finite bootstrap replicates.
+		#' @param na.rm Whether to remove non-finite bootstrap replicates. Default
+		#'   \code{FALSE}: any non-finite replicate makes the p-value \code{NA}, with a
+		#'   once-per-object warning of class \code{edi_bootstrap_nonfinite_na_warning}.
 		#' @param boundary_tol Resample screening threshold for boundary mass near 0/1.
 		#' @param max_boundary_mass Reject a resample when at least this fraction is near the boundary.
 		#' @param sep_tol Separation tolerance used to reject nearly perfectly separated resamples.
@@ -245,11 +265,14 @@ InferencePropGCompMeanDiff = define_inference_class(
 		#' @param type Bootstrap p-value type. See \code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.
 		#' @param show_progress Whether to show a progress bar.
 		#' @param min_number_usable_samples Minimum number of finite bootstrap samples required.
+		#' @param min_fraction_usable_samples Minimum fraction of the \code{B} replicates that must be
+		#'   finite (and pass the screening above) when \code{na.rm = TRUE}. Default 0.95. See
+		#'   \code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.
 		compute_bootstrap_two_sided_pval = function(delta = 0, B = 501, type = "symmetric", na.rm = FALSE,
 			boundary_tol = 0.02, max_boundary_mass = 0.95, sep_tol = 0.02, min_group_n = 5L,
-			show_progress = TRUE, min_number_usable_samples = 5L){
+			show_progress = TRUE, min_number_usable_samples = 5L, min_fraction_usable_samples = 0.95){
 			if (should_run_asserts()) {
-				assertNumeric(delta, len = 1)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			old_bootstrap_screening = private$bootstrap_screening_control
 			private$bootstrap_screening_control = list(
@@ -259,7 +282,7 @@ InferencePropGCompMeanDiff = define_inference_class(
 				min_group_n = as.integer(min_group_n)
 			)
 			on.exit({private$bootstrap_screening_control = old_bootstrap_screening}, add = TRUE)
-			self$compute_bootstrap_two_sided_pval_generic(delta = delta, B = B, type = type, na.rm = na.rm, show_progress = show_progress, min_number_usable_samples = min_number_usable_samples)
+			self$compute_bootstrap_two_sided_pval_generic(delta = delta, B = B, type = type, na.rm = na.rm, show_progress = show_progress, min_number_usable_samples = min_number_usable_samples, min_fraction_usable_samples = min_fraction_usable_samples)
 		},
 		#' @description Generic (non-screening-modified) bootstrap two-sided
 		#'   p-value, aliased directly from `InferenceNonParamBootstrap` so
@@ -321,7 +344,7 @@ InferencePropGCompMeanDiff = define_inference_class(
 			if (should_run_asserts()) {
 				assertNumber(boundary_tol, lower = 0, upper = 0.5)
 				assertNumber(max_boundary_mass, lower = 0, upper = 1)
-				assertNumber(sep_tol, lower = 0)
+				assertNumber(sep_tol, lower = 0, finite = TRUE)
 			}
 			if (should_run_asserts()) {
 				assertCount(min_group_n, positive = TRUE)
@@ -335,10 +358,33 @@ InferencePropGCompMeanDiff = define_inference_class(
 				min_group_n = as.integer(min_group_n)
 			)
 			on.exit({private$bootstrap_screening_control = old_bootstrap_screening}, add = TRUE)
-			draw_one = function(worker_state){
+			# v1.0.5 TODO-129 sweep: honour set_seed() like the base class's
+			# approximate_bootstrap_distribution_beta_hat_T() (same
+			# save/set.seed/restore block). Before, the serial and debug paths
+			# drew from the caller's global RNG stream.
+			if (!is.null(private$seed)) {
+				had_seed = exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+				if (had_seed) old_seed = get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+				on.exit(
+					if (had_seed) assign(".Random.seed", old_seed, envir = .GlobalEnv) else rm(".Random.seed", envir = .GlobalEnv),
+					add = TRUE
+				)
+				set.seed(private$seed)
+			}
+			# v1.0.6-TODO-22: every replicate's random numbers are fixed here,
+			# serially, before any work is split across workers, so replicate b
+			# sees the same resamples at any core count and chunking. Its first
+			# resample is drawn up front (as the base class does for all of
+			# them); a resample rejected by the screening is redrawn from b's own
+			# seed, drawn up front too. Before, each worker chunk drew from its
+			# own RNG stream, so the seeded distribution changed with
+			# set_num_cores(). With no redraws the draws equal the old serial ones.
+			first_draws = lapply(seq_len(B), function(b) private$bootstrap_sample_indices(private$n))
+			redraw_seeds = sample.int(.Machine$integer.max, B)
+			draw_one = function(worker_state, b){
+				boot_draw = first_draws[[b]]
 				attempt = 1L
 				repeat {
-					boot_draw = private$bootstrap_sample_indices(private$n)
 					load_res = private$load_bootstrap_sample_into_worker(worker_state, boot_draw$i_b)
 					if (isTRUE(load_res$sample_usable)) {
 						return(worker_state$worker_priv$bootstrap_effect_from_sample(
@@ -348,6 +394,18 @@ InferencePropGCompMeanDiff = define_inference_class(
 					}
 					attempt = attempt + 1L
 					if (attempt > max_resample_attempts) return(NA_real_)
+					if (attempt == 2L) {
+						# Switch to replicate b's own stream for its redraws,
+						# leaving the caller's (or worker's) stream as it was.
+						had_rng = exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+						if (had_rng) saved_rng = get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+						on.exit(
+							if (had_rng) assign(".Random.seed", saved_rng, envir = .GlobalEnv) else rm(".Random.seed", envir = .GlobalEnv),
+							add = TRUE
+						)
+						set.seed(redraw_seeds[[b]])
+					}
+					boot_draw = private$bootstrap_sample_indices(private$n)
 				}
 			}
 			if (isTRUE(debug)) {
@@ -356,7 +414,7 @@ InferencePropGCompMeanDiff = define_inference_class(
 				for (b in seq_len(B)) {
 					iter_warns = character(0)
 					iter_val = withCallingHandlers(
-						tryCatch(draw_one(worker_state), error = function(e) list(val = NA_real_, error = conditionMessage(e))),
+						tryCatch(draw_one(worker_state, b), error = function(e) list(val = NA_real_, error = conditionMessage(e))),
 						warning = function(wrn) { iter_warns <<- c(iter_warns, conditionMessage(wrn)); invokeRestart("muffleWarning") }
 					)
 					debug_results[[b]] = list(
@@ -394,7 +452,7 @@ InferencePropGCompMeanDiff = define_inference_class(
 			run_chunk = function(idxs){
 				worker_state = private$create_bootstrap_worker_state()
 				out = numeric(length(idxs))
-				for (k in seq_along(idxs)) out[k] = draw_one(worker_state)
+				for (k in seq_along(idxs)) out[k] = draw_one(worker_state, idxs[[k]])
 				out
 			}
 			if (actual_cores <= 1L) {
@@ -433,7 +491,12 @@ InferencePropGCompMeanDiff = define_inference_class(
 		},
 		load_bootstrap_sample_into_worker = function(worker_state, indices){
 			private$load_bootstrap_sample_into_design_backed_worker(worker_state, indices)
-			indices = as.integer(indices)
+			# Blocked/matched draws (jackknife leave-one-block-out, KK/blocking
+			# bootstraps) arrive as list(i_b = row indices, m_vec_b = multiplicities);
+			# as.integer() on that list is NA, so every such replicate was NA
+			# (v1.0.6-TODO-127). Unwrap the row indices the way the design-backed
+			# loader above does.
+			indices = if (is.list(indices)) as.integer(indices$i_b) else as.integer(indices)
 			w_b = worker_state$worker_priv$w
 			y_b = worker_state$worker_priv$y
 			ctrl = worker_state$screening
@@ -455,12 +518,36 @@ InferencePropGCompMeanDiff = define_inference_class(
 			worker_state$runtime$sample_usable = usable
 			list(sample_usable = usable, X_full = X_full_b, y = y_b)
 		},
+		# Fits on the worker's CURRENT (w, y), not the snapshot that
+		# load_bootstrap_sample_into_worker() took. The bootstrap randomization
+		# test (rand_bootstrap contract) reuses this estimator, and its loader
+		# replaces the worker's w with a fresh design draw and y with the
+		# sharp-null responses after the row snapshot was taken. Reading the
+		# snapshot fit the observed treatment column and observed y, so every
+		# BRT "null" draw was an ordinary bootstrap replicate centered at the
+		# estimate (p ~ 0.9 at z ~ 4; v1.0.6-TODO-150). On the plain bootstrap
+		# path the current (w, y) equal the snapshot, so results are unchanged.
 		compute_bootstrap_worker_estimate = function(worker_state){
-			if (!isTRUE(worker_state$runtime$sample_usable)) return(NA_real_)
-			worker_state$worker_priv$bootstrap_effect_from_sample(
-				worker_state$runtime$current_X_full,
-				worker_state$runtime$current_y
-			)
+			X_full_b = worker_state$runtime$current_X_full
+			if (is.null(X_full_b)) return(NA_real_)
+			w_b = as.numeric(worker_state$worker_priv$w)
+			y_b = as.numeric(worker_state$worker_priv$y)
+			if (length(w_b) != nrow(X_full_b) || length(y_b) != nrow(X_full_b)) return(NA_real_)
+			usable = isTRUE(worker_state$runtime$sample_usable)
+			if (!identical(y_b, as.numeric(worker_state$runtime$current_y)) ||
+			    !identical(w_b, as.numeric(X_full_b[, 2L]))) {
+				X_full_b[, 2L] = w_b
+				ctrl = worker_state$screening
+				usable = if (!is.null(ctrl)) {
+					private$bootstrap_sample_is_usable(w_b, y_b,
+						boundary_tol = ctrl$boundary_tol, max_boundary_mass = ctrl$max_boundary_mass,
+						sep_tol = ctrl$sep_tol, min_group_n = ctrl$min_group_n)
+				} else {
+					private$bootstrap_sample_is_usable(w_b, y_b)
+				}
+			}
+			if (!isTRUE(usable)) return(NA_real_)
+			worker_state$worker_priv$bootstrap_effect_from_sample(X_full_b, y_b)
 		},
 		# The generic default (inference_all_abstract_rand.R's
 		# compute_randomization_worker_estimate()) delegates to
@@ -889,7 +976,29 @@ InferencePropGCompMeanDiff = define_inference_class(
 				if (is.null(fit)) return(NULL)
 				effects = private$compute_standardized_effects_r(fit)
 				if (!private$effects_are_usable(effects, estimate_only = TRUE)) return(NULL)
+				effects$fit = fit
 				effects
+			},
+			# Delta-method SE of the weighted mean difference: the weighted HC0
+			# sandwich of the working model through the same standardization
+			# gradient as the unweighted fit. Only the cascade's robust-sandwich
+			# entries apply (the model-based ones are unweighted), so at unit
+			# weights this equals the unweighted se_md (v1.0.6-TODO-134).
+			weighted_gcomp_se_md = function(fit, row_weights){
+				if (is.null(fit)) return(NA_real_)
+				vcov_w = gcomp_weighted_logistic_sandwich_vcov(fit$X, private$y, fit$coefficients, row_weights)
+				if (is.null(vcov_w)) return(NA_real_)
+				robust_methods = intersect(private$variance_fallback_methods,
+					c("robust", "stabilized_robust", "stabilized_robust_fd", "stabilized_robust_strong_clip"))
+				if (length(robust_methods) == 0L) return(NA_real_)
+				old_methods = private$variance_fallback_methods
+				private$variance_fallback_methods = robust_methods
+				on.exit(private$variance_fallback_methods <- old_methods, add = TRUE)
+				fit$vcov = vcov_w
+				fit$estimate_only = FALSE
+				se = tryCatch(private$compute_standardized_effects_r(fit)$se_md, error = function(e) NA_real_)
+				se = suppressWarnings(as.numeric(se)[1L])
+				if (length(se) == 1L && is.finite(se) && se > 0) se else NA_real_
 			},
 			bootstrap_fit_from_sample = function(X_b_full, y_b){
 				X_curr = X_b_full
@@ -980,14 +1089,19 @@ InferencePropGCompMeanDiff = define_inference_class(
 				private$gcomp_design_j_treat = 2L
 			}
 			effects = if (!is.null(fit)) private$compute_standardized_effects(fit) else NULL
+			treatment_only_fallback = FALSE
 			if (private$harden && (is.null(fit) || is.null(effects) || !private$effects_are_usable(effects, estimate_only)) && ncol(X_full) > 2L){
 				fit = private$fit_fractional_logit_with_sandwich(X_full[, 1:2, drop = FALSE], estimate_only = estimate_only)
+				treatment_only_fallback = TRUE
 				effects = if (!is.null(fit)) private$compute_standardized_effects(fit) else NULL
 			}
 			if (is.null(fit) || is.null(effects) || !private$effects_are_usable(effects, estimate_only)){
 				private$set_failed_fit_cache()
 				return(invisible(NULL))
 			}
+			# v1.0.6-TODO-138: the treatment-only fallback drops every covariate; say so
+			# (drops inside the hardened QR fit warn from fit_with_hardened_qr_column_dropping()).
+			if (treatment_only_fallback) edi_warn_covariate_dropped_once(self, private, setdiff(colnames(X_full), colnames(fit$X)), "treatment_only_fallback")
 			private$cached_values$summary_table = effects$summary_table
 			private$cached_values$full_coefficients = effects$full_coefficients
 			private$cached_values$full_vcov = effects$full_vcov
@@ -995,6 +1109,15 @@ InferencePropGCompMeanDiff = define_inference_class(
 			private$cached_values$mean0 = effects$mean0
 			private$cached_values$md = effects$md
 			private$cached_values$se_md = effects$se_md
+			# v1.0.6-TODO-134: the generic studentized bootstrap (replicate SEs and
+			# the original SE) reads s_beta_hat_T; mirror se_md into it as
+			# InferenceOrdinalGCompMeanDiff does. Full fits only: an estimate-only
+			# fit has no SE. beta_hat_T too: the studentized rand-bootstrap's reused
+			# worker reads the (t0, se0) pair from beta_hat_T/s_beta_hat_T.
+			if (!estimate_only) {
+				private$cached_values$beta_hat_T = effects$md
+				private$cached_values$s_beta_hat_T = effects$se_md
+			}
 		}
 	),
 	overrides = list(

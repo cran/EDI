@@ -17,15 +17,16 @@ InferenceAbstractKKModifiedPoisson = R6::R6Class("InferenceAbstractKKModifiedPoi
 		},
 		#' @description Recomputes the KK marginal incidence estimate under
 		#'   Bayesian-bootstrap weights.
-		#' @param subject_or_block_weights Numeric vector. Row weights for bootstrap.
-		#' @param estimate_only Logical. If TRUE, skip variance component calculations.
+		#' @param subject_or_block_weights Numeric vector. Subject- or block-level
+		#'   bootstrap weights (expanded internally to row weights).
+		#' @param estimate_only Logical. If TRUE, skip the weighted cluster-robust
+		#'   sandwich variance calculation.
 		compute_estimate_with_bootstrap_weights = function(subject_or_block_weights, estimate_only = FALSE){
 			row_weights = private$expand_subject_or_block_weights_to_row_weights(subject_or_block_weights)
 			if (weights_are_effectively_constant(row_weights)) {
-				beta_hat_T = as.numeric(self$compute_estimate(estimate_only = TRUE))[1L]
+				beta_hat_T = as.numeric(self$compute_estimate(estimate_only = estimate_only))[1L]
 				if (is.finite(beta_hat_T)) {
 					private$cached_values$beta_hat_T = beta_hat_T
-					private$cached_values$s_beta_hat_T = NA_real_
 					return(private$cached_values$beta_hat_T)
 				}
 			}
@@ -52,6 +53,30 @@ InferenceAbstractKKModifiedPoisson = R6::R6Class("InferenceAbstractKKModifiedPoi
 			beta_hat_T = if (is.null(mod) || length(mod$b) < 2L) NA_real_ else as.numeric(mod$b[2L])
 			private$cached_values$beta_hat_T = beta_hat_T
 			private$cached_values$s_beta_hat_T = NA_real_
+			if (!estimate_only && is.finite(beta_hat_T)) {
+				coef_hat = as.numeric(mod$b)
+				mu_hat = as.numeric(exp(X_fit %*% coef_hat))
+				cluster_id = as.integer(private$get_cluster_ids()[ok])
+				# Row scaling lets the existing cluster-sandwich kernel use the
+				# weighted bread X' diag(w * mu) X and cluster scores scaled by
+				# sqrt(w), matching the package's weighted-HC0 convention.
+				X_weighted = X_fit * sqrt(w_fit)
+				post_fit = tryCatch(
+					glm_cluster_sandwich_post_fit_cpp(
+						X_fit = X_weighted,
+						y = y_fit,
+						coef_hat = coef_hat,
+						mu_hat = mu_hat,
+						working_weights = mu_hat,
+						cluster_id = cluster_id,
+						j_treat = 2L
+					),
+					error = function(e) NULL
+				)
+				if (!is.null(post_fit) && is.finite(post_fit$se) && post_fit$se > 0) {
+					private$cached_values$s_beta_hat_T = as.numeric(post_fit$se)
+				}
+			}
 			private$cached_values$beta_hat_T
 		},
 		#' @description Compute the KK marginal incidence asymptotic confidence
@@ -60,7 +85,7 @@ InferenceAbstractKKModifiedPoisson = R6::R6Class("InferenceAbstractKKModifiedPoi
 		#' @param alpha Numeric. Significance level (default 0.05).
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared(estimate_only = FALSE)
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -68,10 +93,10 @@ InferenceAbstractKKModifiedPoisson = R6::R6Class("InferenceAbstractKKModifiedPoi
 		#' @description Compute the KK marginal incidence asymptotic two-sided
 		#'   p-value using the cached marginal effect and design-aware standard
 		#'   error. See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
-		#' @param delta Numeric. Null treatment effect value (default 0).
+		#' @param delta Numeric. Null value of the log risk ratio (default 0, i.e. risk ratio 1).
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared(estimate_only = FALSE)
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
@@ -202,87 +227,13 @@ InferenceAbstractKKModifiedPoisson = R6::R6Class("InferenceAbstractKKModifiedPoi
 			private$cached_values$df %||% Inf
 		},
 		supports_likelihood_tests = function(){
-			TRUE
+			FALSE
 		},
 		supports_lik_ratio_param_bootstrap = function(){
-			TRUE
+			FALSE
 		},
-		simulate_under_lik_null = function(spec, delta, null_fit){
-			b_null     = as.numeric(null_fit$b)
-			mu         = pmax(exp(as.numeric(spec$X %*% b_null)), 0)
-			y_sim      = as.numeric(rpois(length(mu), mu))
-			X_fit      = spec$X
-			j          = spec$j
-			full_fit_b = tryCatch(
-				fast_poisson_regression_cpp(
-					X = X_fit, y = y_sim,
-					smart_cold_start = private$smart_cold_start_default
-				),
-				error = function(e) NULL
-			)
-			if (is.null(full_fit_b) || length(full_fit_b$b) < j || !is.finite(full_fit_b$b[j])) return(NULL)
-			list(
-				full_fit = full_fit_b,
-				fit_null = function(d, start = NULL){
-					tryCatch(
-						fast_poisson_regression_with_var_cpp(
-							X = X_fit, y = y_sim, j = j,
-							warm_start_beta = start %||% full_fit_b$b,
-							fixed_idx = j, fixed_values = d,
-							smart_cold_start = TRUE
-						),
-						error = function(e) NULL
-					)
-				},
-				neg_loglik = function(fit){
-					eta_f = as.numeric(X_fit %*% as.numeric(fit$b))
-					-sum(y_sim * eta_f - exp(eta_f) - lgamma(y_sim + 1))
-				}
-			)
-		},
-		get_likelihood_test_spec = function(){
-			private$shared(estimate_only = FALSE)
-			ctx = private$cached_values$likelihood_test_context
-			if (is.null(ctx) || is.null(private$cached_mod)) return(NULL)
-			X_fit = ctx$X
-			y = as.numeric(private$y)
-			j_treat = as.integer(ctx$j_treat)
-			list(
-				X = X_fit,
-				y = y,
-				j = j_treat,
-				full_fit = private$cached_mod,
-				fit_null = function(delta, start = NULL){
-					fast_poisson_regression_with_var_cpp(
-						X = X_fit,
-						y = y,
-						j = j_treat,
-						warm_start_beta = start %||% private$get_fit_warm_start_for_length("beta", ncol(X_fit)),
-						fixed_idx = j_treat,
-						fixed_values = delta,
-						smart_cold_start = private$smart_cold_start_default
-					)
-				},
-				extract_start = function(fit){
-					as.numeric(fit$b)
-				},
-				score = function(fit){
-					as.numeric(fit$score %||% get_poisson_regression_score_cpp(X_fit, y, as.numeric(fit$b)))
-				},
-				observed_information = function(fit){
-					-get_poisson_regression_hessian_cpp(X_fit, as.numeric(fit$b))
-				},
-				fisher_information = function(fit){
-					-get_poisson_regression_hessian_cpp(X_fit, as.numeric(fit$b))
-				},
-				information = function(fit){
-					-get_poisson_regression_hessian_cpp(X_fit, as.numeric(fit$b))
-				},
-				neg_loglik = function(fit){
-					eta = as.numeric(X_fit %*% as.numeric(fit$b))
-					-sum(y * eta - exp(eta) - lgamma(y + 1))
-				}
-			)
+		get_supported_testing_types_impl = function(){
+			"wald"
 		},
 		shared = function(estimate_only = FALSE){
 			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
@@ -321,7 +272,7 @@ InferenceAbstractKKModifiedPoisson = R6::R6Class("InferenceAbstractKKModifiedPoi
 			# Save warm start
 			private$set_fit_warm_start(private$cached_mod$b, "beta", fisher = private$cached_mod$fisher_information)
 			
-			private$cached_values$likelihood_test_context = list(
+			private$cached_values$fit_context = list(
 				X = X_fit,
 				j_treat = j_treat
 			)
@@ -355,32 +306,52 @@ InferenceAbstractKKModifiedPoisson = R6::R6Class("InferenceAbstractKKModifiedPoi
 #' the model and returns \eqn{\hat\theta} on the risk-difference (probability)
 #' scale; \code{compute_estimate_with_bootstrap_weights()} refits under
 #' Bayesian-bootstrap subject weights for \code{compute_bayesian_bootstrap_confidence_interval()}.
+#' Those weights affect the working-model fit only: the resulting predictions
+#' are still averaged equally over the retained empirical covariate rows, so
+#' every g-computation implementation in EDI targets the same
+#' sample-conditional standardized estimand.
 #' Jackknife deletes one cluster (matched pair or singleton reservoir subject) at
 #' a time. If the working model fails to converge or the design has no
 #' treatment-arm variation, the estimate is marked non-estimable via
 #' \code{is_nonestimable()}.
 #'
+#' \strong{Separation.} When the logistic working model's fitted probabilities
+#' are numerically 0 or 1 (the data look (quasi-)completely separated) the
+#' working-model MLE does not exist and the fitted risks sit where the fitter
+#' stopped. The class then raises one warning of class
+#' \code{edi_logistic_separation_warning} per object (silent inside resampling);
+#' the returned values are unchanged. A randomization test or an exact incidence
+#' method is safer there.
+#'
 #' @references Robins, J. (1986). A new approach to causal inference in
-#'   mortality studies with a sustained exposure period. \emph{Mathematical
+#'   mortality studies with a sustained exposure period—application to control
+#'   of the healthy worker survivor effect. \emph{Mathematical
 #'   Modelling}, 7(9-12), 1393-1512. \doi{10.1016/0270-0255(86)90088-6}
 #' @seealso \code{\link[EDI:InferenceIncidKKGCompRiskRatio]{InferenceIncidKKGCompRiskRatio}}
 #'   for the risk-ratio analog on the same standardization machinery.
 #'
 #' @examples
+#' seq_des = DesignSeqOneByOneKK14$new(n = 30, response_type = 'incidence')
 #' \donttest{
-#' seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'incidence')
-#' for (i in 1:10) {
+#' for (i in 1:30) {
 #'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1), x2 = rnorm(1)))
 #' }
-#' seq_des$add_all_subject_responses(rbinom(10, 1, 0.5))
+#' seq_des$add_all_subject_responses(rbinom(30, 1, 0.5))
 #' inf = InferenceIncidKKGCompRiskDiff$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceIncidKKGCompRiskDiff")
 #' @export
 InferenceIncidKKGCompRiskDiff = define_inference_class(
 	classname = "InferenceIncidKKGCompRiskDiff",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Jackknife", "IncidenceKKGComputation"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"IncidenceKKGComputation"
+	),
 	private = list(
 		build_design_matrix = function(){
 			private$create_design_matrix()
@@ -447,8 +418,84 @@ NULL
 #' standardized risk is zero (undefined ratio), the estimate is marked
 #' non-estimable via \code{is_nonestimable()}.
 #'
+#' \strong{Bayesian-bootstrap intervals.} The \code{type = "studentized"}
+#' (\code{"bootstrap-t"}) interval of
+#' \code{$compute_bayesian_bootstrap_confidence_interval()} is studentized on the
+#' raw risk-ratio scale and undercovers in small samples: in a simulation with a
+#' logistic outcome model, two covariates and a true risk ratio of about 1.4, a nominal
+#' 95\% interval covered about 89\% of the time at \eqn{n = 60} and about 93\% at
+#' \eqn{n = 200}. Large replicate estimates come with large replicate standard
+#' errors, which compresses the upper tail of the pivot, so the interval misses
+#' mostly on one side (the true ratio falls below the lower bound). For small
+#' samples prefer \code{type = "symmetric-percentile-t"}, a symmetric studentized
+#' interval built on the log risk-ratio scale and back-transformed (about 93\% in
+#' the same simulation), or the log-scale \code{type = "wald"} or
+#' \code{type = "basic"} intervals or \code{type = "percentile"} (about 94\%).
+#' \code{"symmetric-percentile-t"} is available only for the risk-ratio classes.
+#'
+#' \strong{Separation.} When the logistic working model's fitted probabilities
+#' are numerically 0 or 1 (the data look (quasi-)completely separated) the
+#' working-model MLE does not exist and the fitted risks sit where the fitter
+#' stopped. The class then raises one warning of class
+#' \code{edi_logistic_separation_warning} per object (silent inside resampling);
+#' the returned values are unchanged. A randomization test or an exact incidence
+#' method is safer there.
+#'
+#' \strong{Subsampling and m-out-of-n.} The subsampling and m-out-of-n bootstrap
+#' p-values and intervals use the log-scale pivot \eqn{\sqrt{b}(\log\widehat{RR}^* -
+#' \log\widehat{RR})}. At the default size \eqn{b = m = \lfloor n^{0.7} \rfloor} (21 at
+#' \eqn{n = 80}) a draw has only a few events per arm, so with non-negligible probability
+#' it is \emph{degenerate}: (i) an arm of the draw has no events or only events, (ii) the
+#' logistic fit reports that it did not converge, or (iii) the fit is (quasi-)separated, i.e.
+#' some fitted probability is numerically 0 or 1 (\eqn{|x_i^\top\hat\beta| \ge
+#' \mathrm{logit}(1 - 10^{-8})}, the criterion of the separation warning). A degenerate
+#' draw's log risk ratio is about \eqn{\pm 20}, where the fitter stopped. Subsampling
+#' estimates the sampling law of the estimator at size \eqn{b} and relies on it being close
+#' to the law at size \eqn{n} (Politis, Romano and Wolf 1999, Theorem 2.2.1; 2001); at small
+#' \eqn{b} that law puts a few percent of its mass on these atoms, which land in the tail the
+#' test uses and put a floor of about twice their fraction under the p-value. Kept, they made
+#' the tests almost never reject (null size 0.005 for subsampling and 0.000 for m-out-of-n at
+#' \eqn{n = 80}, nominal 0.05). Degenerate draws are therefore unusable: the
+#' \code{approximate_subsampling_distribution_beta_hat_T()} and
+#' \code{approximate_m_out_of_n_bootstrap_distribution_beta_hat_T()} replicates are
+#' \code{NaN} for them. If fewer than \code{min_fraction_usable_samples} (default 0.8) of
+#' the \code{B} draws are usable (not degenerate and not failed), the p-value or interval is
+#' \code{NA}, the reason (\code{"subsampling_too_few_usable_draws_fraction"} or
+#' \code{"m_out_of_n_too_few_usable_draws_fraction"}) is recorded and one warning of class
+#' \code{edi_procedure_na_warning} is raised (silent inside resampling); otherwise the
+#' usable draws are used. In a null simulation at \eqn{n = 80} (200 data sets, event rate
+#' about 0.41, \code{B = 199}) dropping the degenerate draws alone gave null sizes of 0.040
+#' (subsampling) and 0.030 (m-out-of-n). The default cap is 0.8 rather than the 0.95 of the
+#' ordinary bootstrap's \code{na.rm = TRUE} rule because degenerate draws pile up in the data sets
+#' where \eqn{\log\widehat{RR}} is extreme, which are the ones a test should reject: in the same
+#' simulation a cap of 0.95 returned \code{NA} for 9\% (subsampling) and 29\% (m-out-of-n) of the
+#' null data sets, including 7 and 9 of the 11 where the Wald test rejects, and the size among the
+#' rest fell to 0.016 and 0.000 (0.90: \code{NA} for 2\% and 5\%, size 0.031 and 0.011); at 0.8
+#' no data set was \code{NA} and the sizes stayed 0.040 and 0.030. Set
+#' \code{min_fraction_usable_samples} higher to return \code{NA} sooner, or lower (down to 0) to use
+#' whatever usable draws there are.
+#' \strong{The p-value is symmetric} (since v1.0.6-TODO-230): with the pivot draws
+#' \eqn{T^*_j = \sqrt{b}(\log\widehat{RR}^*_j - \log\widehat{RR})} (\eqn{\sqrt{m}} for m-out-of-n) and
+#' \eqn{t = \sqrt{n}(\log\widehat{RR} - \log\delta)}, it is the share of usable draws with
+#' \eqn{|T^*_j| \ge |t|} (at least \eqn{1/B}), not the equal-tailed
+#' \eqn{2\min\{P(T^* \le t), P(T^* \ge t)\}}. At small \eqn{b} the law of \eqn{\log\widehat{RR}^*} is
+#' skewed toward the observed effect: in a data set with an extreme estimate one arm has few events,
+#' so the draws have a heavy tail on the side of \eqn{t} and almost none on the other side, and the
+#' equal-tailed rule doubles that heavy tail. Null size at \eqn{n = 80} (200 data sets, \code{B = 199},
+#' nominal 0.05, Wald 0.055 / 0.050): \code{InferenceIncidGCompRiskRatio} subsampling 0.040 to 0.055 and
+#' m-out-of-n 0.030 to 0.035; \code{InferenceIncidKKGCompRiskRatio} 0.015 to 0.045 and 0.010 to 0.015
+#' (its m-out-of-n pivot is about 15\% wider than the Wald scale, so it stays conservative). The
+#' confidence intervals are unchanged (basic, equal-tailed quantiles of the same pivot), so a
+#' p-value and an interval can disagree at the boundary.
+#' For the risk ratio the ordinary bootstrap
+#' (\code{compute_bootstrap_two_sided_pval()}, \code{compute_bootstrap_confidence_interval()})
+#' is the recommended resampling method: the estimator is smooth, the \eqn{n}-out-of-\eqn{n}
+#' bootstrap is consistent, and resampling fewer than \eqn{n} units only adds these
+#' small-sample failures. Firth-penalized fits inside the draws are planned as an option.
+#'
 #' @references Robins, J. (1986). A new approach to causal inference in
-#'   mortality studies with a sustained exposure period. \emph{Mathematical
+#'   mortality studies with a sustained exposure period—application to control
+#'   of the healthy worker survivor effect. \emph{Mathematical
 #'   Modelling}, 7(9-12), 1393-1512. \doi{10.1016/0270-0255(86)90088-6}
 #'
 #' @examples
@@ -461,16 +508,25 @@ NULL
 #' inf = InferenceIncidKKGCompRiskRatio$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceIncidKKGCompRiskRatio")
 #' @export
 InferenceIncidKKGCompRiskRatio = define_inference_class(
 	classname = "InferenceIncidKKGCompRiskRatio",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Jackknife", "IncidenceKKGComputation"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"IncidenceKKGComputation"
+	),
 	private = list(
 		build_design_matrix = function(){
 			private$create_design_matrix()
 		},
-		get_estimand_type = function() "RR"
+		get_estimand_type = function() "RR",
+		# v1.0.6-TODO-168 (a): adds the log(RR) symmetric studentized interval.
+		bayesian_bootstrap_ci_types = c("percentile", "basic", "wald", "studentized", "bootstrap-t", "bca", "symmetric-percentile-t")
 	),
 	overrides = list(
 		public = c(
@@ -498,7 +554,8 @@ InferenceIncidKKGCompRiskRatio = define_inference_class(
 			"load_bootstrap_sample_into_worker", "compute_bootstrap_worker_estimate",
 			"compute_rr_resampling_pivot",
 			"compute_rr_subsampling_two_sided_pval", "compute_rr_subsampling_confidence_interval",
-			"compute_rr_m_out_of_n_bootstrap_two_sided_pval", "compute_rr_m_out_of_n_bootstrap_confidence_interval"
+			"compute_rr_m_out_of_n_bootstrap_two_sided_pval", "compute_rr_m_out_of_n_bootstrap_confidence_interval",
+			"bayesian_bootstrap_ci_types"
 		)
 	),
 	metadata = list(likelihood_tier = "none")
@@ -555,6 +612,7 @@ NULL
 #' inf = InferenceIncidKKModifiedPoisson$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceIncidKKModifiedPoisson")
 #' @export
 InferenceIncidKKModifiedPoisson = R6::R6Class("InferenceIncidKKModifiedPoisson",
 	lock_objects = FALSE,

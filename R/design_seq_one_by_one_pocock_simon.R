@@ -23,10 +23,10 @@
 #' @details
 #' \strong{Level bookkeeping.} \code{private$ensure_factor_metadata()} maintains a
 #' mapping from each observed level of each \code{strata_cols} column to a row index
-#' in \code{private$counts} (an (total levels across all covariates) x 2 matrix of
+#' in \code{private$counts} (a (total levels across all covariates) x 2 matrix of
 #' running treated/control counts), growing both the level map and \code{counts} as
 #' new levels are encountered; missing values are treated as their own level
-#' (\code{"NA"}).
+#' (distinct from a literal category named \code{"NA"}).
 #'
 #' \strong{Non-resampling bootstrap.} \code{draw_bootstrap_indices()} always performs a
 #' plain i.i.d. nonparametric bootstrap over subjects (\code{sample_int_replace_cpp()}),
@@ -37,7 +37,7 @@
 #' @references Pocock, S. J., and Simon, R. (1975). "Sequential treatment assignment
 #'   with balancing for prognostic factors in the controlled clinical trial."
 #'   \emph{Biometrics}, 31(1), 103-115, \doi{10.2307/2529712}. See also
-#'   \href{https://en.wikipedia.org/wiki/Minimisation_(clinical_trials)}{minimisation
+#'   \href{https://en.wikipedia.org/wiki/Minimisation_(clinical_trials)}{minimization
 #'   (clinical trials)} for orientation.
 #' @examples
 #' seq_des = DesignSeqOneByOnePocockSimon$new(strata_cols = 'x1', n = 6, response_type = 'continuous')
@@ -51,6 +51,8 @@ DesignSeqOneByOnePocockSimon = define_design_class(
 		#' @description Initialize a Pocock and Simon (1975) minimization sequential
 		#'   experimental design (see class documentation for the exact imbalance
 		#'   criterion and assignment rule).
+		#'   There is no \code{prob_T} argument: allocation is always 1:1
+		#'   (\code{prob_T = 0.5}) because the imbalance score targets equal arms.
 		#'
 		#' @param strata_cols     The names of the covariates to be used for minimization. These
 		#'   must be factor or categorical variables.
@@ -64,8 +66,6 @@ DesignSeqOneByOnePocockSimon = define_design_class(
 		#'   biased coin favoring the balancing arm, rather than a fully deterministic
 		#'   minimization rule).
 		#' @param response_type 	The data type of response values.
-		#' @param prob_T  The probability of the treatment assignment used only when
-		#'   the two arms' imbalance is exactly tied (see class documentation).
 		#' @param include_is_missing_as_a_new_feature  Flag for missingness indicators.
 		#' @param n  		The sample size.
 		#' @param verbose  Flag for verbosity.
@@ -80,7 +80,6 @@ DesignSeqOneByOnePocockSimon = define_design_class(
 				weights = NULL,
 				p_best = 0.8,
 				response_type,
-				prob_T = 0.5,
 				include_is_missing_as_a_new_feature = TRUE,
 				n = NULL,
 
@@ -89,21 +88,32 @@ DesignSeqOneByOnePocockSimon = define_design_class(
 				design_formula = ~ .,
 				seed = NULL
 			) {
-			if (should_run_asserts()) {
-				assertCharacter(strata_cols, min.len = 1)
-				assertNumeric(p_best, lower = 0.5, upper = 1)
+			# Always enforced (v1.0.6-TODO-100): with asserts off, an NA p_best
+			# silently assigns every subject to the same arm and an NA weight
+			# silently changes the imbalance criterion -- wrong designs, not errors.
+			if (length(p_best) > 0L && anyNA(p_best)){
+				stop("p_best may not be NA.", call. = FALSE)
 			}
-			super$initialize(response_type, prob_T, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)
+			if (!is.null(weights) && anyNA(weights)){
+				stop("weights may not contain NA.", call. = FALSE)
+			}
+			if (should_run_asserts()) {
+				assertCharacter(strata_cols, min.len = 1, any.missing = FALSE)
+				assertNumeric(p_best, len = 1, lower = 0.5, upper = 1, any.missing = FALSE)
+			}
+			super$initialize(response_type, 0.5, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)
 			
 			private$strata_cols = strata_cols
 			private$p_best = p_best
 			private$uses_covariates = TRUE
+			private$assignment_rule_reads_model_matrix = FALSE
+			private$preallocate_Xraw = TRUE
 			
 			if (is.null(weights)){
 				private$weights = rep(1, length(strata_cols))
 			} else {
 				if (should_run_asserts()) {
-					assertNumeric(weights, len = length(strata_cols), lower = 0)
+					assertNumeric(weights, len = length(strata_cols), lower = 0, finite = TRUE, any.missing = FALSE)
 				}
 				private$weights = weights
 			}
@@ -116,13 +126,17 @@ DesignSeqOneByOnePocockSimon = define_design_class(
 		#'
 		#' @return 	The treatment assignment (0 or 1) for the next subject.
 		assign_wt = function(){
-			private$ensure_factor_metadata()
-			subject_levels_idx = private$get_subject_levels_idx(private$Xraw[private$t, ])
+			subject_levels_idx = private$ensure_factor_metadata()
 			
 			if (is.null(private$counts)){
 				private$counts = matrix(0, nrow = private$num_levels_total, ncol = 2)
 			}
 			
+			# v1.0.6-TODO-350: the Rcpp function updates counts in place, and R6's
+			# clone(deep = TRUE) and the v1.0.6-TODO-316 rollback snapshot hold the same
+			# matrix by reference, so a copy's assignments changed the original's counts.
+			# Give this design its own copy first (a levels x 2 matrix, so cheap).
+			private$counts = private$counts + 0
 			# Call Rcpp function that assigns and updates counts in-place
 			pocock_simon_assign_and_update_cpp(
 				private$counts, 
@@ -136,10 +150,13 @@ DesignSeqOneByOnePocockSimon = define_design_class(
 	private = list(
 		draw_ws_raw = function(r = 100){
 			private$ensure_factor_metadata()
-			n = self$get_n()
+			# v1.0.6-TODO-183: replay the enrolled subjects only. Looping over all n
+			# preallocated rows errored mid-trial (the unfilled rows have no stratum), and
+			# each subject's draw depends only on the subjects before it.
+			n = private$t
 			x_levels_matrix = matrix(NA_integer_, nrow = n, ncol = length(private$strata_cols))
-			for (i in 1 : n){
-				x_levels_matrix[i, ] = private$get_subject_levels_idx(private$Xraw[i, ])
+			for (i in seq_len(n)){
+				x_levels_matrix[i, ] = private$get_subject_levels_idx(i)
 			}
 			generate_permutations_pocock_simon_cpp(
 				x_levels_matrix,
@@ -155,30 +172,60 @@ DesignSeqOneByOnePocockSimon = define_design_class(
 		counts = NULL,
 		num_levels_total = NULL,
 		strata_level_rows = NULL,
+		# Named-vector maps need a reversible key: using the display string "NA"
+		# for both a missing value and the literal category "NA" merges two strata
+		# and changes the assignment rule.  The private map therefore records a
+		# type tag and character count for non-missing values.
+		stratum_level_key = function(value){
+			value = as.character(value)
+			key = paste0("\001V", nchar(value, type = "chars"), ":", value)
+			key[is.na(value)] = "\001N"
+			key
+		},
 		draw_bootstrap_indices = function(bootstrap_type = NULL) {
 			list(i_b = sample_int_replace_cpp(private$t, private$t), m_vec_b = NULL)
 		},
 		ensure_factor_metadata = function(){
-			if (is.null(private$strata_level_rows)) private$strata_level_rows = vector("list", length(private$strata_cols))
-			if (length(private$strata_level_rows) != length(private$strata_cols)) {
+			full_scan = is.null(private$strata_level_rows) || length(private$strata_level_rows) != length(private$strata_cols)
+			if (full_scan) {
 				private$strata_level_rows = vector("list", length(private$strata_cols))
 			}
 			names(private$strata_level_rows) = private$strata_cols
-			used_rows = unlist(private$strata_level_rows, use.names = FALSE)
-			next_row = if (length(used_rows) > 0L) max(used_rows) + 1L else 1L
-			for (col in private$strata_cols) {
+			next_row = if (full_scan) 1L else private$num_levels_total + 1L
+			rows_to_register = if (full_scan) seq_len(private$t) else private$t
+			subject_levels_idx = integer(length(private$strata_cols))
+			names(subject_levels_idx) = private$strata_cols
+			for (j in seq_along(private$strata_cols)) {
+				col = private$strata_cols[[j]]
 				row_map = private$strata_level_rows[[col]]
 				if (is.null(row_map)) row_map = integer(0)
-				col_vals = private$Xraw[[col]]
-				col_keys = ifelse(is.na(col_vals), "NA", as.character(col_vals))
-				new_levels = setdiff(unique(col_keys), names(row_map))
-				if (length(new_levels) > 0L) {
-					new_rows = seq.int(next_row, length.out = length(new_levels))
-					names(new_rows) = new_levels
-					row_map = c(row_map, new_rows)
-					next_row = next_row + length(new_levels)
+				if (full_scan) {
+					col_vals = private$Xraw[[col]][rows_to_register]
+					col_keys = private$stratum_level_key(col_vals)
+					new_levels = setdiff(unique(col_keys), names(row_map))
+					if (length(new_levels) > 0L) {
+						new_rows = seq.int(next_row, length.out = length(new_levels))
+						names(new_rows) = new_levels
+						row_map = c(row_map, new_rows)
+						next_row = next_row + length(new_levels)
+					}
+				} else {
+					value = private$Xraw[[col]][private$t]
+					key = private$stratum_level_key(value)
+					pos = match(key, names(row_map), nomatch = 0L)
+					if (pos == 0L) {
+						row_map[[key]] = next_row
+						next_row = next_row + 1L
+					}
 				}
 				private$strata_level_rows[[col]] = row_map
+				if (full_scan) {
+					current_value = private$Xraw[[col]][private$t]
+					current_key = private$stratum_level_key(current_value)
+				} else {
+					current_key = key
+				}
+				subject_levels_idx[[j]] = row_map[[current_key]]
 			}
 			private$num_levels_total = max(0L, next_row - 1L)
 			if (!is.null(private$counts) && nrow(private$counts) < private$num_levels_total) {
@@ -186,15 +233,22 @@ DesignSeqOneByOnePocockSimon = define_design_class(
 				expanded[seq_len(nrow(private$counts)), ] = private$counts
 				private$counts = expanded
 			}
+			subject_levels_idx
 		},
-		get_subject_levels_idx = function(x_row){
-			private$ensure_factor_metadata()
+		get_subject_levels_idx = function(i){
+			x_row = if (is.numeric(i) && length(i) == 1L) NULL else i
+			if (!is.null(x_row)) private$ensure_factor_metadata()
 			vapply(private$strata_cols, function(col) {
-				key = if (is.na(x_row[[col]])) "NA" else as.character(x_row[[col]])
+				value = if (is.null(x_row)) private$Xraw[[col]][i] else x_row[[col]]
+				key = private$stratum_level_key(value)
 				row_idx = unname(private$strata_level_rows[[col]][key])
 				if (should_run_asserts()) {
 					if (length(row_idx) != 1L || is.na(row_idx)) {
-						stop("Unknown strata level encountered for Pocock-Simon column ", col, ": ", key)
+						# Report the user's raw level, not the internal
+						# stratum_level_key() encoding ("\001V2:zz"), which is
+						# unreadable in an error message.
+						stop("Unknown strata level encountered for Pocock-Simon column ", col, ": ",
+							if (is.na(value)) "NA" else as.character(value))
 					}
 				}
 				as.integer(row_idx)

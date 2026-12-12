@@ -27,6 +27,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <stdexcept>
 
 #ifndef EDI_CORE_ONLY
 using namespace Rcpp;
@@ -34,43 +35,9 @@ using namespace Rcpp;
 
 namespace {
 
-struct GHRuleHP {
-	Eigen::VectorXd nodes;
-	Eigen::VectorXd log_norm_weights;
-};
-
-GHRuleHP gauss_hermite_rule_hp(int n) {
-	Eigen::MatrixXd J = Eigen::MatrixXd::Zero(n, n);
-	for (int i = 0; i < n - 1; ++i) {
-		const double v = std::sqrt((i + 1.0) / 2.0);
-		J(i, i + 1) = v;
-		J(i + 1, i) = v;
-	}
-	Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(J);
-	GHRuleHP rule;
-	rule.nodes = es.eigenvalues();
-	rule.log_norm_weights = (std::sqrt(M_PI) * es.eigenvectors().row(0).array().square()).log()
-		                    - 0.5 * std::log(M_PI);
-	return rule;
-}
-
-inline double soft_barrier_hp(double log_sigma, double center = 5.0, double scale = 10.0) {
-	const double d = std::abs(log_sigma) - center;
-	if (d <= 0.0) return 0.0;
-	return scale * d * d;
-}
-
-inline double soft_barrier_hp_grad(double log_sigma, double center = 5.0, double scale = 10.0) {
-	const double d = std::abs(log_sigma) - center;
-	if (d <= 0.0) return 0.0;
-	return 2.0 * scale * d * (log_sigma > 0 ? 1.0 : -1.0);
-}
-
-inline double soft_barrier_hp_hessian(double log_sigma, double center = 5.0, double scale = 10.0) {
-	const double d = std::abs(log_sigma) - center;
-	if (d <= 0.0) return 0.0;
-	return 2.0 * scale;
-}
+// The Gauss-Hermite rule and the soft log_sigma barrier are the shared
+// glmm:: versions from _glmm_engine.h (v1.0.6-TODO-193).
+using GHRuleHP = glmm::GHRule;
 
 inline double log_one_minus_exp_neg_hp(double lam, double eneg, double eta) {
 	if (lam < 1e-10) return eta;
@@ -141,7 +108,7 @@ struct HurdlePoissonGLMMData {
 		const std::vector<int>& group_id,
 		int n_gh,
 		const Eigen::VectorXd* row_weights = nullptr
-	) : n((int)X.rows()), p((int)X.cols()), gh(gauss_hermite_rule_hp(n_gh)) {
+	) : n((int)X.rows()), p((int)X.cols()), gh(glmm::gauss_hermite_rule(n_gh)) {
 
 		std::vector<int> ord(n);
 		std::iota(ord.begin(), ord.end(), 0);
@@ -233,7 +200,7 @@ public:
 		// Precompute exp(b_vals[k]) once per optimizer step (K exps amortized over G groups).
 		for (int k = 0; k < K; ++k) m_exp_bvals[k] = std::exp(m_b_vals[k]);
 
-		double total_nll = soft_barrier_hp(log_sigma);
+		double total_nll = glmm::soft_barrier(log_sigma);
 		grad.setZero();
 		const double d = std::abs(log_sigma) - 5.0;
 		if (d > 0.0) grad[p] += 20.0 * d * (log_sigma > 0 ? 1.0 : -1.0);
@@ -327,7 +294,7 @@ public:
 		for (int k = 0; k < K; ++k) m_exp_bvals[k] = std::exp(m_b_vals[k]);
 
 		Eigen::MatrixXd H = Eigen::MatrixXd::Zero(total, total);
-		H(dat.p, dat.p) = soft_barrier_hp_hessian(log_sigma);
+		H(dat.p, dat.p) = glmm::soft_barrier_hessian(log_sigma);
 
 		for (int gi = 0; gi < dat.G; gi++) {
 			const double group_weight = dat.grp_weight[gi];
@@ -487,6 +454,10 @@ edi::ResultMap fast_hurdle_poisson_glmm_internal(
 
     Eigen::VectorXd par(total);
     if (warm_start_params.has_value()) {
+        if (warm_start_params->size() != total)
+            throw std::invalid_argument("warm_start_params must have length ncol(X) + 1");
+        if (!warm_start_params->allFinite())
+            throw std::invalid_argument("warm_start_params must contain only finite values");
         par = *warm_start_params;
     } else if (smart_cold_start) {
         par.setZero();
@@ -508,6 +479,10 @@ edi::ResultMap fast_hurdle_poisson_glmm_internal(
     Eigen::MatrixXd* info_start_ptr = nullptr;
     if (warm_start_fisher_info.has_value()) {
         info_start = *warm_start_fisher_info;
+        if (info_start.rows() != total || info_start.cols() != total)
+            throw std::invalid_argument("warm_start_fisher_info must be square with ncol(X) + 1 rows");
+        if (!info_start.allFinite())
+            throw std::invalid_argument("warm_start_fisher_info must contain only finite values");
         info_start_ptr = &info_start;
     }
 
@@ -541,7 +516,7 @@ edi::ResultMap fast_hurdle_poisson_glmm_internal(
     }
     const bool variance_boundary_hit = glmm::glmm_variance_boundary_hit(par[total - 1]);
 
-    const double pen         = soft_barrier_hp(par[total - 1]);
+    const double pen         = glmm::soft_barrier(par[total - 1]);
     const double true_neg_ll = neg_ll - pen;
 
     // Early return: skip score/Hessian computation when only point estimates are needed.
@@ -565,10 +540,10 @@ edi::ResultMap fast_hurdle_poisson_glmm_internal(
 
     Eigen::VectorXd score(total);
     obj(par, score);
-    score[total - 1] -= soft_barrier_hp_grad(par[total - 1]);
+    score[total - 1] -= glmm::soft_barrier_grad(par[total - 1]);
     score = -score;
     Eigen::MatrixXd information = obj.hessian(par);
-    information(total - 1, total - 1) -= soft_barrier_hp_hessian(par[total - 1]);
+    information(total - 1, total - 1) -= glmm::soft_barrier_hessian(par[total - 1]);
 
     double ssq_b_T = std::numeric_limits<double>::quiet_NaN();
     Eigen::MatrixXd vcov = Eigen::MatrixXd::Constant(total, total, std::numeric_limits<double>::quiet_NaN());
@@ -603,6 +578,34 @@ edi::ResultMap fast_hurdle_poisson_glmm_internal(
 }
 
 #ifndef EDI_CORE_ONLY
+namespace {
+// v1.0.6-TODO-195 (4), 2026-11-19: argument checks for the exported fit.
+// Without them a y of length 0, a group_id shorter than y or an out-of-range
+// j_T read out of bounds (the derivative/likelihood exports already check their
+// dimensions). Named hpg_* because a unity build puts several kernels'
+// anonymous namespaces in one translation unit.
+inline void hpg_check_kernel_inputs(SEXP y, Eigen::Index n_X, Eigen::Index p_X, Eigen::Index n_group, int j_T) {
+	if (Rf_isNull(y)) {
+		Rcpp::stop("fast_hurdle_poisson_glmm_cpp: y must be a numeric vector with one entry per row of X (got NULL)");
+	}
+	if (!Rf_isNumeric(y) && !Rf_isLogical(y)) {
+		Rcpp::stop("fast_hurdle_poisson_glmm_cpp: y must be a numeric vector");
+	}
+	const R_xlen_t n_y = Rf_xlength(y);
+	if (n_y == 0 || n_X == 0) {
+		Rcpp::stop("fast_hurdle_poisson_glmm_cpp: y and X must have at least one row (y has %d entries, X has %d rows)", (int)n_y, (int)n_X);
+	}
+	if (n_y != (R_xlen_t)n_X || n_group != n_X) {
+		Rcpp::stop("fast_hurdle_poisson_glmm_cpp: X has %d rows, y has %d entries and group_id has %d entries; they must agree",
+		           (int)n_X, (int)n_y, (int)n_group);
+	}
+	if (j_T < 0 || j_T >= p_X) {
+		Rcpp::stop("fast_hurdle_poisson_glmm_cpp: j_T is a 0-based column index and must be between 0 and ncol(X) - 1 = %d (got %d)",
+		           (int)p_X - 1, j_T);
+	}
+}
+} // namespace
+
 // [[Rcpp::export]]
 Eigen::VectorXd get_hurdle_poisson_glmm_score_cpp(const Eigen::Map<Eigen::MatrixXd>& X_r, SEXP y_r, const Eigen::Map<Eigen::VectorXi>& group_id_r, const Eigen::Map<Eigen::VectorXd>& params, int n_gh = 7) {
 	NumericVector y_r_r_coerced(y_r); Eigen::Map<const Eigen::VectorXd> y_r_vec_coerced(y_r_r_coerced.begin(), y_r_r_coerced.size());
@@ -632,7 +635,7 @@ Eigen::VectorXd get_hurdle_poisson_glmm_score_cpp(const Eigen::Map<Eigen::Matrix
 	HurdlePoissonGLMMObjective obj(dat);
 	Eigen::VectorXd grad(params.size());
 	obj(params, grad);
-	grad[X_r.cols()] -= soft_barrier_hp_grad(params[X_r.cols()]);
+	grad[X_r.cols()] -= glmm::soft_barrier_grad(params[X_r.cols()]);
 	return -grad;
 }
 
@@ -668,7 +671,7 @@ Eigen::VectorXd get_hurdle_poisson_glmm_weighted_score_cpp(const Eigen::Map<Eige
 	HurdlePoissonGLMMObjective obj(dat);
 	Eigen::VectorXd grad(params.size());
 	obj(params, grad);
-	grad[X_r.cols()] -= soft_barrier_hp_grad(params[X_r.cols()]);
+	grad[X_r.cols()] -= glmm::soft_barrier_grad(params[X_r.cols()]);
 	return -grad;
 }
 
@@ -700,7 +703,7 @@ Eigen::MatrixXd get_hurdle_poisson_glmm_hessian_cpp(const Eigen::Map<Eigen::Matr
 	HurdlePoissonGLMMData dat(X_pos, y_pos, gid_pos, n_gh);
 	HurdlePoissonGLMMObjective obj(dat);
 	Eigen::MatrixXd information = obj.hessian(params);
-	information(X_r.cols(), X_r.cols()) -= soft_barrier_hp_hessian(params[X_r.cols()]);
+	information(X_r.cols(), X_r.cols()) -= glmm::soft_barrier_hessian(params[X_r.cols()]);
 	return -information;
 }
 
@@ -735,7 +738,7 @@ Eigen::MatrixXd get_hurdle_poisson_glmm_weighted_hessian_cpp(const Eigen::Map<Ei
 	HurdlePoissonGLMMData dat(X_pos, y_pos, gid_pos, n_gh, &weights_pos);
 	HurdlePoissonGLMMObjective obj(dat);
 	Eigen::MatrixXd information = obj.hessian(params);
-	information(X_r.cols(), X_r.cols()) -= soft_barrier_hp_hessian(params[X_r.cols()]);
+	information(X_r.cols(), X_r.cols()) -= glmm::soft_barrier_hessian(params[X_r.cols()]);
 	return -information;
 }
 
@@ -766,7 +769,7 @@ double get_hurdle_poisson_glmm_neg_loglik_cpp(const Eigen::Map<Eigen::MatrixXd>&
 	}
 	HurdlePoissonGLMMData dat(X_pos, y_pos, gid_pos, n_gh);
 	HurdlePoissonGLMMObjective obj(dat);
-	return likelihood_value(obj, params) - soft_barrier_hp(params[X_r.cols()]);
+	return likelihood_value(obj, params) - glmm::soft_barrier(params[X_r.cols()]);
 }
 
 // [[Rcpp::export]]
@@ -799,7 +802,7 @@ double get_hurdle_poisson_glmm_weighted_neg_loglik_cpp(const Eigen::Map<Eigen::M
 	}
 	HurdlePoissonGLMMData dat(X_pos, y_pos, gid_pos, n_gh, &weights_pos);
 	HurdlePoissonGLMMObjective obj(dat);
-	return likelihood_value(obj, params) - soft_barrier_hp(params[X_r.cols()]);
+	return likelihood_value(obj, params) - glmm::soft_barrier(params[X_r.cols()]);
 }
 
 // [[Rcpp::export]]
@@ -818,6 +821,7 @@ List fast_hurdle_poisson_glmm_cpp( const Eigen::Map<Eigen::MatrixXd>& X_r,
 		Rcpp::Nullable<Rcpp::NumericVector> fixed_values = R_NilValue,
 		Rcpp::Nullable<Rcpp::NumericMatrix> warm_start_fisher_info = R_NilValue) {
 
+	hpg_check_kernel_inputs(y_r, X_r.rows(), X_r.cols(), group_id_r.size(), j_T);
 	// See fast_logistic_regression_with_var_cpp for why y_r is coerced here
 	// rather than taken as a direct Eigen::Map.
 	NumericVector y_vec(y_r);

@@ -1,4 +1,7 @@
 # Internal fitters for dependent-censoring/Weibull-AFT and Cox-related simulation machinery.
+# `jitter_seed` (G6 #50, 2026-10-23): the calling object's seed (inference seed,
+# else design seed; NULL when unseeded), passed through to
+# robust_survreg_with_surv_object() so its restart jitter is seeded from it.
 
 .weibull_aft_margin_terms = function(y, eta, sigma){
 	y = pmax(as.numeric(y), .Machine$double.xmin)
@@ -18,10 +21,13 @@
 	m + log(inner)
 }
 
-.extract_survreg_start = function(y, dead, X){
+.extract_survreg_start = function(y, dead, X, jitter_seed = NULL){
 	full_names = c("(Intercept)", colnames(X))
 	warm_start_beta = stats::setNames(rep(0, length(full_names)), full_names)
 	start_log_sigma = 0
+	# With zero events the Weibull MLE does not exist; a (jittered) fit can still
+	# report convergence at a degenerate point, so return the zero start (TODO-129).
+	if (sum(as.numeric(dead) > 0, na.rm = TRUE) == 0L) return(list(beta = warm_start_beta, log_sigma = start_log_sigma))
 
 	mod_fast = tryCatch(fast_weibull_regression(y, dead, X), error = function(e) NULL)
 	if (!is.null(mod_fast) && !is.null(mod_fast$coefficients)){
@@ -33,7 +39,7 @@
 		return(list(beta = warm_start_beta, log_sigma = start_log_sigma))
 	}
 
-	mod = robust_survreg_with_surv_object(survival::Surv(y, dead), X)
+	mod = robust_survreg_with_surv_object(survival::Surv(y, dead), X, jitter_seed = jitter_seed)
 	if (is.null(mod)) return(list(beta = warm_start_beta, log_sigma = start_log_sigma))
 
 	mod_coef = c(mod$coefficients, "log(scale)" = log(mod$scale))
@@ -45,7 +51,7 @@
 	list(beta = warm_start_beta, log_sigma = start_log_sigma)
 }
 
-.fit_standard_weibull_aft_from_matrix = function(y, dead, X, estimate_only = FALSE, starts = NULL, warm_start_fisher_info = NULL){
+.fit_standard_weibull_aft_from_matrix = function(y, dead, X, estimate_only = FALSE, starts = NULL, warm_start_fisher_info = NULL, jitter_seed = NULL){
 	if (length(y) == 0L || sum(dead) == 0L) return(NULL)
 	mod_fast = tryCatch(
 		fast_weibull_regression(
@@ -68,7 +74,7 @@
 		}
 	}
 
-	mod = robust_survreg_with_surv_object(survival::Surv(y, dead), X)
+	mod = robust_survreg_with_surv_object(survival::Surv(y, dead), X, jitter_seed = jitter_seed)
 	if (is.null(mod) || is.null(mod$coefficients) || is.null(mod$var)) return(NULL)
 
 	mod_coef = c(mod$coefficients, "log(scale)" = log(mod$scale))
@@ -83,15 +89,20 @@
 	list(beta = beta, ssq = ssq)
 }
 
-.extract_lognormal_start = function(y, dead, X, event_indicator){
+.extract_lognormal_start = function(y, dead, X, event_indicator, jitter_seed = NULL){
 	full_names = c("(Intercept)", colnames(X))
 	warm_start_beta = stats::setNames(rep(0, length(full_names)), full_names)
 	start_log_sigma = 0
+	# With zero events (all censored) the lognormal MLE does not exist; since the
+	# 2026-10-22 restart jitter a degenerate survreg can still "converge", so
+	# reject it and return the zero start (TODO-129).
+	if (sum(as.numeric(event_indicator) > 0, na.rm = TRUE) == 0L) return(list(beta = warm_start_beta, log_sigma = start_log_sigma))
 
 	mod = robust_survreg_with_surv_object(
 		survival::Surv(y, event_indicator),
 		X,
-		dist = "lognormal"
+		dist = "lognormal",
+		jitter_seed = jitter_seed
 	)
 	if (is.null(mod)) return(list(beta = warm_start_beta, log_sigma = start_log_sigma))
 
@@ -104,7 +115,7 @@
 	list(beta = warm_start_beta, log_sigma = start_log_sigma)
 }
 
-.fit_dep_cens_transform_model = function(y, dead, X, estimate_only = FALSE, optimization_alg = "lbfgs"){
+.fit_dep_cens_transform_model = function(y, dead, X, estimate_only = FALSE, optimization_alg = "lbfgs", jitter_seed = NULL){
 	optimization_alg = .normalize_optimizer_algorithm(optimization_alg, allow_irls = FALSE, default = "lbfgs")
 	y = pmax(as.numeric(y), .Machine$double.xmin)
 	dead = as.integer(dead > 0)
@@ -123,8 +134,8 @@
 	num_beta = ncol(X)
 	log_y = log(y)
 
-	start_event = .extract_lognormal_start(y, dead, X, dead)
-	start_cens = .extract_lognormal_start(y, dead, X, 1L - dead)
+	start_event = .extract_lognormal_start(y, dead, X, dead, jitter_seed = jitter_seed)
+	start_cens = .extract_lognormal_start(y, dead, X, 1L - dead, jitter_seed = jitter_seed)
 	base_start = c(
 		unname(start_event$beta),
 		unname(start_cens$beta),
@@ -240,7 +251,7 @@
 	list(coefficients = coefficients, vcov = vcov_full)
 }
 
-.fit_clayton_weibull_aft = function(y, dead, X, pair_id, include_singletons = FALSE, starts = NULL, estimate_only = FALSE, optimization_alg = "lbfgs", warm_start_fisher_info = NULL){
+.fit_clayton_weibull_aft = function(y, dead, X, pair_id, include_singletons = FALSE, starts = NULL, estimate_only = FALSE, optimization_alg = "lbfgs", warm_start_fisher_info = NULL, jitter_seed = NULL){
 	optimization_alg = .normalize_optimizer_algorithm(optimization_alg, allow_irls = FALSE, default = "lbfgs")
 	y = as.numeric(y)
 	dead = as.integer(dead > 0)
@@ -327,7 +338,7 @@
 
 	if (is.null(starts)){
 		X_no_int = X[rows_used, -1L, drop = FALSE]
-		start = .extract_survreg_start(y[rows_used], dead[rows_used], X_no_int)
+		start = .extract_survreg_start(y[rows_used], dead[rows_used], X_no_int, jitter_seed = jitter_seed)
 		start_par_base = c(unname(start$beta), start$log_sigma)
 		starts = list(
 			c(start_par_base, log(0.10)),
@@ -337,7 +348,7 @@
 	}
 
 	best = NULL
-	# Use a slightly coarser tolerance for randomization draws if nsim is high
+	# Fixed tolerance (reltol 1e-9) for the R optim BFGS fallback
 	control_list = list(maxit = 2000, reltol = 1e-9)
 
 	# Attempt C++ fast path first
@@ -576,13 +587,27 @@
 	y_o = y[o]; dead_o = dead[o] > 0.5; risk_o = risk[o]
 	event_times = unique(y_o[dead_o])
 	if (length(event_times) == 0L) return(list(times = numeric(0), cumhaz = numeric(0)))
+	eta_o = eta[o]
+	eta_max = max(eta)
 	cumhaz = numeric(length(event_times))
 	h_acc = 0
 	for (k in seq_along(event_times)){
 		at_risk = y_o >= event_times[k]
 		R_k = sum(risk_o[at_risk])
 		d_k = sum(dead_o[y_o == event_times[k]])
-		h_acc = h_acc + d_k / max(R_k, 1e-10)
+		# v1.0.6-TODO-51: no absolute floor on R_k. The rescaled sum is exact
+		# whenever it is a normal double, so use it directly (byte-identical to
+		# the old path whenever the old 1e-10 floor did not bind). Only when it
+		# underflows (late risk set far below the global maximum linear
+		# predictor) rescale by the risk set's own maximum on the log scale:
+		# d_k / R_k = d_k * exp(eta_max - m_k) / sum(exp(eta - m_k)).
+		if (is.na(R_k) || R_k >= .Machine$double.xmin){
+			h_acc = h_acc + d_k / R_k
+		} else {
+			eta_k = eta_o[at_risk]
+			m_k = max(eta_k)
+			h_acc = h_acc + if (is.finite(m_k)) d_k * exp(eta_max - m_k) / sum(exp(eta_k - m_k)) else Inf
+		}
 		cumhaz[k] = h_acc
 	}
 	list(times = event_times, cumhaz = cumhaz)
@@ -592,16 +617,20 @@
 .cox_simulate_stratified = function(y_obs, dead_obs, X_null, b_null, strata){
 	n = nrow(X_null)
 	eta = as.numeric(X_null %*% b_null)
-	risk_i = exp(eta - max(eta))
 	max_time = max(y_obs) * 2
 	T_sim = rep(max_time, n)
 	for (s in unique(strata)){
 		idx = which(strata == s)
+		# .breslow_hazard() rescales each stratum's risk set by that stratum's
+		# maximum linear predictor.  Use the same scale here; a global maximum
+		# changes the inversion threshold for every other stratum.
+		risk_i = exp(eta[idx] - max(eta[idx]))
 		breslow_s = .breslow_hazard(y_obs[idx], dead_obs[idx], X_null[idx, , drop = FALSE], b_null)
 		if (length(breslow_s$times) == 0L) next
-		for (i in idx){
+		for (j in seq_along(idx)){
+			i = idx[j]
 			U = runif(1L)
-			tgt = -log(max(U, 1e-10)) / risk_i[i]
+			tgt = -log(max(U, 1e-10)) / risk_i[j]
 			j_k = which(breslow_s$cumhaz >= tgt)
 			T_sim[i] = if (length(j_k) == 0L) max_time else breslow_s$times[j_k[1L]]
 		}
@@ -614,7 +643,7 @@
 
 # Simulate survival times by inverting the Breslow baseline hazard.
 # Returns list(y_sim, dead_sim) applying observed censoring times.
-.cox_simulate_from_breslow = function(breslow, y_obs, dead_obs, X_null, b_null){
+.cox_simulate_from_breslow = function(breslow, y_obs, dead_obs, X_null, b_null, max_time = NULL){
 	n = nrow(X_null)
 	eta = as.numeric(X_null %*% b_null)
 	risk_i = exp(eta - max(eta))
@@ -622,7 +651,11 @@
 	target = -log(pmax(U, 1e-10))
 	times = breslow$times
 	cumhaz = breslow$cumhaz
-	max_time = max(y_obs) * 2
+	# Defaults to this call's own y_obs, as before; .cox_simulate_stratified()
+	# (callers may pass max_time explicitly) so the
+	# "no event time covers this draw" ceiling stays on one consistent scale
+	# across strata rather than jumping with each stratum's own local max.
+	if (is.null(max_time)) max_time = max(y_obs) * 2
 	T_sim = vapply(seq_len(n), function(i){
 		tgt = target[i] / risk_i[i]
 		idx = which(cumhaz >= tgt)
@@ -633,4 +666,3 @@
 	dead_sim = as.numeric(T_sim <= C_i)
 	list(y_sim = y_sim, dead_sim = dead_sim)
 }
-

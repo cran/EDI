@@ -77,7 +77,7 @@ KKMeanDifferenceIVWCSource = list(
 		#
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			if (is.null(private$cached_values$s_beta_hat_T)){
 				private$shared()
@@ -103,7 +103,7 @@ KKMeanDifferenceIVWCSource = list(
 		#
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			if (is.null(private$cached_values$s_beta_hat_T)){
 				private$shared()
@@ -144,6 +144,13 @@ KKMeanDifferenceIVWCSource = list(
 				w_mat[, b] = w[i_b]
 				m_mat[, b] = c(rep(0L, n_reservoir), m_vec_b_matched)
 			}
+			# The kernel maps w_mat/m_mat as integer and y_mat as double
+			# matrices. Assigning a double-stored w (e.g. DesignFixedBinaryMatch)
+			# into w_mat silently promotes it to double, which Rcpp rejects with
+			# "Wrong R type for mapped matrix" (TODO-130, 2026-10-22).
+			storage.mode(w_mat) = "integer"
+			storage.mode(m_mat) = "integer"
+			storage.mode(y_mat) = "double"
 			res = compute_matching_compound_bootstrap_parallel_cpp(
 				w_mat,
 				m_mat,
@@ -159,7 +166,16 @@ KKMeanDifferenceIVWCSource = list(
 			storage.mode(w_mat) = "integer"
 			m_mat = permutations$m_mat
 			if (is.null(m_mat)) {
-				m_mat = matrix(0L, nrow = n, ncol = ncol(w_mat))
+				# Matching assignments are rerandomized, but the matched-set
+				# structure is fixed.  The matching permutation generator therefore
+				# deliberately omits m_mat; restore the design's ids for every draw
+				# rather than silently changing the compound IVWC null to an unpaired
+				# mean difference.
+				m_vec = private$m
+				if (is.null(m_vec)) m_vec = rep.int(0L, n)
+				m_vec = as.integer(m_vec)
+				m_vec[is.na(m_vec)] = 0L
+				m_mat = matrix(rep.int(m_vec, ncol(w_mat)), nrow = n, ncol = ncol(w_mat))
 			} else {
 				m_mat = as.matrix(m_mat)
 				m_mat[is.na(m_mat)] = 0L
@@ -172,6 +188,66 @@ KKMeanDifferenceIVWCSource = list(
 				private$n_cpp_threads(ncol(w_mat))
 			)
 			return(res)
+		},
+		# v1.0.6-TODO-217: the Bayesian-bootstrap replicate, formerly the KK compound's
+		# generic fallback, which pooled the weighted means with the observed data's
+		# w_star. Under the v1.0.6-TODO-132 rule a replicate is the same estimator as
+		# shared(), so the two variances (and hence w_star) come from the weighted
+		# draw too: weighted mean and variance of the pair differences, weighted
+		# treated-minus-control reservoir means with the weighted pooled variance,
+		# and the same usability branches as shared().
+		compute_weighted_estimate_ivwc = function(w_info, estimate_only = FALSE){
+			row_weights = kk_ivwc_row_weights(w_info, private$n)
+			if (weights_are_effectively_constant(row_weights)) {
+				return(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L])
+			}
+			if (is.null(private$cached_values$KKstats)) private$compute_basic_match_data()
+			KKstats = private$cached_values$KKstats
+			nRT = KKstats$nRT; nRC = KKstats$nRC; m = KKstats$m
+			wmean_var = function(x, wt){
+				wt = as.numeric(wt) / sum(wt)
+				mu = sum(wt * x)
+				k = length(x)
+				list(mean = mu, var = if (k > 1L) sum(wt * (x - mu)^2) * k / (k - 1) else NA_real_)
+			}
+			d_bar = NA_real_; ssqD = NA_real_
+			if (is.finite(m) && m > 0) {
+				# KKstats rows are the pairs in increasing pair id, as w_info$pair_ids.
+				st = wmean_var(KKstats$y_matched_diffs, w_info$pair_weights)
+				d_bar = st$mean
+				if (m > 1) ssqD = st$var / m
+			}
+			r_bar = NA_real_; ssqR = NA_real_
+			if (is.finite(nRT) && is.finite(nRC) && nRT > 0 && nRC > 0) {
+				y_r = KKstats$y_reservoir; w_r = KKstats$w_reservoir; wt_r = w_info$reservoir_weights
+				stT = wmean_var(y_r[w_r == 1], wt_r[w_r == 1])
+				stC = wmean_var(y_r[w_r == 0], wt_r[w_r == 0])
+				r_bar = stT$mean - stC$mean
+				nR = nRT + nRC
+				if (nRT > 1 && nRC > 1 && nR > 2) {
+					ssqR = (stT$var * (nRT - 1) + stC$var * (nRC - 1)) / (nR - 2) * (1 / nRT + 1 / nRC)
+				}
+			}
+			reservoir_unusable = !is.finite(nRT) || !is.finite(nRC) || nRT <= 1 || nRC <= 1
+			no_matches = !is.finite(m) || m <= 1
+			w_star = if (is.finite(ssqR) && is.finite(ssqD) && (ssqR + ssqD) > 0) ssqR / (ssqR + ssqD) else NA_real_
+			beta = if (reservoir_unusable && is.finite(d_bar)) {
+				d_bar
+			} else if (no_matches && is.finite(r_bar)) {
+				r_bar
+			} else if (is.finite(d_bar) && is.finite(r_bar)) {
+				w_star * d_bar + (1 - w_star) * r_bar
+			} else if (is.finite(r_bar)) {
+				r_bar
+			} else if (is.finite(d_bar)) {
+				d_bar
+			} else {
+				NA_real_
+			}
+			private$cached_values$beta_hat_T = beta
+			private$cached_values$s_beta_hat_T = if (estimate_only) NA_real_ else
+				sqrt(kk_ivwc_pool_halves(d_bar, ssqD, r_bar, ssqR)$ssq)
+			beta
 		},
 		shared = function(estimate_only = FALSE){
 			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
@@ -290,7 +366,14 @@ KKMeanDifferenceIVWCSource$public = Filter(Negate(is.null), KKMeanDifferenceIVWC
 InferenceAllKKMeanDiffIVWC = define_inference_class(
 	classname = "InferenceAllKKMeanDiffIVWC",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "KKMeanDifferenceIVWC"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"KKMeanDifferenceIVWC"
+	),
 	public = list(
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),

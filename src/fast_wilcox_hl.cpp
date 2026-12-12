@@ -7,6 +7,7 @@
 #include <omp.h>
 #endif
 #endif
+#include "omp_policy.h"
 #include "zero_one_logit_transform.h"
 #include <algorithm>
 #include <cmath>
@@ -262,7 +263,15 @@ double estimate_hl_ssq_rank_sum(const std::vector<double>& y_t, const std::vecto
     }
     const int count = static_cast<int>(y_t.size() * n_c);
     double var_diffs = (sum_sq - (sum * sum) / count) / (count - 1);
-    return var_diffs / (y_t.size() + y_c.size());
+    // Under a common normal location model the rank-sum HL estimator has
+    // variance pi*sigma^2/3 * (1/n_t + 1/n_c). Since Var(Y_T - Y_C) is
+    // 2*sigma^2, calibrate the empirical pairwise-difference variance to
+    // that target. The old var_diffs / (n_t + n_c) expression was too small
+    // by 2*pi/3 in the balanced case. Keep this synchronized with the R
+    // slow/bootstrap-worker path in rank_for_reservoir().
+    const double n_t = static_cast<double>(y_t.size());
+    const double n_c_d = static_cast<double>(y_c.size());
+    return var_diffs * M_PI * (n_t + n_c_d) / (6.0 * n_t * n_c_d);
 }
 
 double estimate_hl_ssq_signed_rank(const std::vector<double>& pair_diffs) {
@@ -281,7 +290,11 @@ double estimate_hl_ssq_signed_rank(const std::vector<double>& pair_diffs) {
         count += static_cast<int>(m - i);
     }
     double var_walsh = (sum_sq - (sum * sum) / count) / (count - 1);
-    return var_walsh / m;
+    // A Walsh average has half the variance of a paired difference under a
+    // normal model, while signed-rank HL has pi/3 times the mean estimator's
+    // variance. Thus var(Walsh) / m needs the 2*pi/3 calibration factor.
+    // Keep this synchronized with rank_for_matched_pairs() in the R path.
+    return var_walsh * (2.0 * M_PI / 3.0) / static_cast<double>(m);
 }
 
 // apply_shift_hl is only called by the Rcpp-export bootstrap functions
@@ -404,12 +417,8 @@ NumericVector compute_wilcox_hl_bootstrap_parallel_cpp(SEXP w, SEXP y, const Eig
     const int* idx_ptr = indices_mat.data();
     double* res_ptr = results_vec.data();
 
-#ifdef _OPENMP
-    omp_set_num_threads(num_cores);
-#endif
-
     check_user_interrupt();
-#pragma omp parallel for schedule(dynamic)
+#pragma omp parallel for schedule(dynamic) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
     for (int b = 0; b < B; ++b) {
         const int* idx_col = idx_ptr + (size_t)b * n;
         if (idx_col[0] < 0) {
@@ -475,12 +484,8 @@ NumericVector compute_wilcox_hl_distr_parallel_cpp(const Eigen::Map<Eigen::Matri
         }
     }
 
-#ifdef _OPENMP
-    omp_set_num_threads(num_cores);
-#endif
-
     check_user_interrupt();
-#pragma omp parallel for schedule(dynamic)
+#pragma omp parallel for schedule(dynamic) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
     for (int b = 0; b < nsim; ++b) {
         const int* w_col = w_ptr + (size_t)b * n;
         std::vector<double> y_t;
@@ -532,12 +537,8 @@ NumericVector compute_wilcox_matching_ivwc_bootstrap_parallel_cpp(SEXP w, SEXP y
     const int* m_ptr = m_mat.data();
     double* res_ptr = results_vec.data();
 
-#ifdef _OPENMP
-    omp_set_num_threads(num_cores);
-#endif
-
     check_user_interrupt();
-#pragma omp parallel for schedule(dynamic)
+#pragma omp parallel for schedule(dynamic) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
     for (int b = 0; b < B; ++b) {
         const int* idx_col = idx_ptr + (size_t)b * n;
         const int* m_col = m_ptr + (size_t)b * n;
@@ -593,7 +594,7 @@ NumericVector compute_wilcox_matching_ivwc_bootstrap_parallel_cpp(SEXP w, SEXP y
 
 // BRT variant: each replicate b resamples rows i_mat(., b) of the sharp-null outcomes y0
 // and pairs them with the fresh assignment w_mat(., b); delta is the sharp-null shift
-// applied to the freshly treated on the transform_code scale (see apply_shift; code 4 =
+// applied to the freshly treated on the transform_code scale (see apply_shift_hl; code 4 =
 // count response, multiplicative with rounding).
 // [[Rcpp::export]]
 NumericVector compute_wilcox_hl_rand_bootstrap_parallel_cpp( const Eigen::Map<Eigen::VectorXd>& y0,
@@ -619,20 +620,15 @@ NumericVector compute_wilcox_hl_rand_bootstrap_parallel_cpp( const Eigen::Map<Ei
     const int* w_ptr = w_mat.data();
     double* res_ptr = results_vec.data();
 
-    const bool has_noise = noise_mat.isNotNull();
+    // An empty (0-length) matrix, e.g. matrix(0, 0, 0), is Nullable::isNotNull() == TRUE
+    // but has no data: treat it as absent so noise_ptr[b * n + i] is never read OOB.
     NumericMatrix noise_m;
-    const double* noise_ptr = nullptr;
-    if (has_noise) {
-        noise_m = NumericMatrix(noise_mat);
-        noise_ptr = noise_m.begin();
-    }
-
-#ifdef _OPENMP
-    omp_set_num_threads(num_cores);
-#endif
+    if (noise_mat.isNotNull()) noise_m = NumericMatrix(noise_mat);
+    const bool has_noise = noise_m.size() > 0;
+    const double* noise_ptr = has_noise ? noise_m.begin() : nullptr;
 
     check_user_interrupt();
-#pragma omp parallel for schedule(dynamic)
+#pragma omp parallel for schedule(dynamic) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
     for (int b = 0; b < nsim; ++b) {
         const int* i_col = i_ptr + (size_t)b * n;
         const int* w_col = w_ptr + (size_t)b * n;

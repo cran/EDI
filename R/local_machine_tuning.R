@@ -85,12 +85,34 @@ edi_tuning_count_cells = function(plan) {
 	as.integer(total)
 }
 
+#' Number of timing wins the correctness gate discarded
+#'
+#' \code{discarded} holds one list of discarded deviations per axis, except
+#' \code{warm_start}, which holds one such list per operation. Flattening one
+#' level (the old count) counted warm-start operations, not deviations: a 2026-11-10
+#' run printed 5 for 19 discards.
+#'
+#' @keywords internal
+#' @noRd
+edi_tuning_count_discarded = function(discarded) {
+	n = 0L
+	for (axis in names(discarded)) {
+		entries = discarded[[axis]]
+		n = n + if (identical(axis, "warm_start")) sum(lengths(entries)) else length(entries)
+	}
+	as.integer(n)
+}
+
 #' Nominal wall-time range per effort tier, for the up-front message
 #'
 #' @keywords internal
 #' @noRd
 edi_tuning_effort_nominal_time = function(effort) {
-	switch(effort, quick = "roughly 2-5 minutes", standard = "roughly 15-30 minutes", thorough = "roughly 1-2 hours", "unknown")
+	# Measured 2026-11-10 on a 6-core/12-thread laptop (i7-9750H, idle host): quick
+	# 454 cells in 53 min, standard 1,065 cells in 219-247 min. thorough adds n = 500
+	# and n = 5000 and 9 reps per cell; it was not timed, and n = 5000 cells dominate.
+	switch(effort, quick = "roughly 1 hour", standard = "roughly 3-4 hours",
+		thorough = "many hours (not measured; plan for overnight or longer)", "unknown")
 }
 
 #' Best-effort 1-minute load average, or \code{NA} where unavailable
@@ -130,21 +152,36 @@ edi_tuning_machine_load = function() {
 #' defaults measured on a busy box -- so the caller refuses to run unless
 #' \code{force = TRUE}.
 #'
+#' Each calibration sample times \code{calib_batch} back-to-back runs of the
+#' operation and divides by \code{calib_batch}. One run takes about 0.5-2 ms,
+#' and \code{proc.time()} resolves only 1 ms, so single-run samples are
+#' quantised to 0/1/2 ms and their IQR / median is 0.5-1.5 even on an idle
+#' machine (found 2026-11-09: the guard refused every run, IQR/median 1.50,
+#' at a load of 0.69 on 12 cores). A batch of 50 makes each sample about
+#' 25-100 ms, so the timer's resolution is a few percent of it.
+#' \code{calib_op} and \code{clock} exist only so tests can supply a
+#' deterministic operation and a coarse clock.
+#'
 #' @return A list: \code{busy} (logical), \code{load_1min}, \code{cores},
 #'   \code{load_ratio}, \code{calib_cv}, and \code{reasons} (character,
 #'   empty when not busy).
 #' @keywords internal
 #' @noRd
-edi_tuning_machine_looks_busy = function(load_ratio_threshold = 0.5, calib_cv_threshold = 0.5, calib_reps = 15L) {
+edi_tuning_machine_looks_busy = function(load_ratio_threshold = 0.5, calib_cv_threshold = 0.5, calib_reps = 15L,
+		calib_batch = 50L, calib_op = NULL, clock = function() proc.time()[["elapsed"]]) {
 	cores = tryCatch(as.integer(parallel::detectCores()), error = function(e) NA_integer_)
 	load_1min = edi_tuning_machine_load()
 	load_ratio = if (is.finite(load_1min) && is.finite(cores) && cores > 0L) load_1min / cores else NA_real_
 
-	calib_times = vapply(seq_len(calib_reps), function(i) {
-		t0 = proc.time()[["elapsed"]]
+	if (is.null(calib_op)) calib_op = function() {
 		x = matrix(seq_len(40000L) %% 97L, 200L, 200L) / 97
 		invisible(sum(crossprod(x)))
-		proc.time()[["elapsed"]] - t0
+	}
+	calib_batch = max(1L, as.integer(calib_batch))
+	calib_times = vapply(seq_len(calib_reps), function(i) {
+		t0 = clock()
+		for (j in seq_len(calib_batch)) calib_op()
+		(clock() - t0) / calib_batch
 	}, numeric(1))
 	med = stats::median(calib_times)
 	calib_cv = if (is.finite(med) && med > 0) stats::IQR(calib_times) / med else NA_real_
@@ -267,7 +304,11 @@ edi_tuning_machine_looks_busy = function(load_ratio_threshold = 0.5, calib_cv_th
 #'   diffs (\code{policy_diffs}), the raw per-axis deviations
 #'   (\code{raw_deviations}), the hardware fingerprint, the effort/grid/reps
 #'   used, timing, and the config file path -- printable via
-#'   \code{print()}.
+#'   \code{print()}. A benchmark cell that errors (a class that cannot fit
+#'   its synthetic data) does not abort the run: it is skipped with a
+#'   \code{warning()}, contributes no deviation (the shipped default stays in
+#'   force there), and is listed in \code{attr(x, "failed_cells")} (counted
+#'   in \code{n_failed_cells}).
 #' @seealso \code{\link{get_local_EDI_optimization}} to see what is saved,
 #'   \code{\link{clear_local_EDI_optimization}} to return to shipped
 #'   defaults; the underlying tables:
@@ -287,8 +328,10 @@ edi_tuning_machine_looks_busy = function(load_ratio_threshold = 0.5, calib_cv_th
 #' # high-effect-size families across every axis is still open, see
 #' # edi_tuning_effort_presets()'s docs) -- this keeps the example a
 #' # few-second sanity check instead of a multi-minute benchmark run.
+#' # InferenceCountPoisson is used because its synthetic count data fit
+#' # cleanly (no separation warnings) at this small n.
 #' res = tune_EDI_for_this_machine(effort = "quick", dry_run = TRUE, force = TRUE,
-#'                                  axes = "cold_start", families = "InferenceIncidLogRegr",
+#'                                  axes = "cold_start", families = "InferenceCountPoisson",
 #'                                  n_grid = 50L, reps = 1L)
 #' print(res)
 #' }
@@ -307,7 +350,7 @@ tune_EDI_for_this_machine = function(effort = c("standard", "quick", "thorough")
 	preset = edi_tuning_effort_presets()[[effort]]
 	if (is.null(n_grid)) n_grid = preset$n_grid
 	if (is.null(reps)) reps = preset$reps
-	checkmate::assertIntegerish(n_grid, min.len = 1L, lower = 1L)
+	checkmate::assertIntegerish(n_grid, min.len = 1L, lower = 1L, any.missing = FALSE)
 	checkmate::assertCount(reps, positive = TRUE)
 	n_grid = sort(unique(as.integer(n_grid)))
 
@@ -331,7 +374,7 @@ tune_EDI_for_this_machine = function(effort = c("standard", "quick", "thorough")
 		if (is.null(num_cores_grid)) {
 			num_cores_grid = unique(c(2L, as.integer(parallel::detectCores())))
 		}
-		checkmate::assertIntegerish(num_cores_grid, min.len = 1L, lower = 2L, unique = TRUE)
+		checkmate::assertIntegerish(num_cores_grid, min.len = 1L, lower = 2L, any.missing = FALSE, unique = TRUE)
 		num_cores_grid = sort(as.integer(num_cores_grid))
 	}
 
@@ -408,25 +451,38 @@ tune_EDI_for_this_machine = function(effort = c("standard", "quick", "thorough")
 	if (!quiet) cat(run_all_inference_progress_bar_line(0L, n_total, bar$elapsed, label = "Cells"))
 
 	# ---- Run axes ----
+	# A benchmark cell that errors (e.g. a class that cannot fit the synthetic
+	# data) is skipped by the axis engine, not fatal: it yields no deviation, so
+	# the shipped default stays in force there, and is collected here (engines
+	# return it as attr(, "failed_cells")) for the result object.
+	failed_cells = list()
+	take_failed = function(devs, axis, operation = NULL) {
+		for (f in attr(devs, "failed_cells")) {
+			failed_cells[[length(failed_cells) + 1L]] <<- c(list(axis = axis), if (!is.null(operation) && is.null(f$operation)) list(operation = operation), f)
+		}
+		attr(devs, "failed_cells") = NULL
+		devs
+	}
 	raw = list()
 	if (!is.null(plan$cold_start)) {
 		raw$cold_start = list(
-			deviations = edi_tuning_tune_cold_start(n_grid = n_grid, reps = reps, families = plan$cold_start$families, on_cell_done = on_cell_done),
+			deviations = take_failed(edi_tuning_tune_cold_start(n_grid = n_grid, reps = reps, families = plan$cold_start$families, on_cell_done = on_cell_done), "cold_start"),
 			n_grid = n_grid
 		)
 	}
 	if (!is.null(plan$warm_start)) {
 		devs = list()
 		for (op in names(plan$warm_start$families_by_operation)) {
-			devs[[op]] = edi_tuning_tune_warm_start(operation = op, n_grid = n_grid, reps = reps,
-			                                        families = plan$warm_start$families_by_operation[[op]], on_cell_done = on_cell_done)
+			devs[[op]] = take_failed(edi_tuning_tune_warm_start(operation = op, n_grid = n_grid, reps = reps,
+			                                                    families = plan$warm_start$families_by_operation[[op]], on_cell_done = on_cell_done),
+			                         "warm_start", op)
 		}
 		raw$warm_start = list(deviations = devs, n_grid = n_grid)
 	}
 	if (!is.null(plan$optimizer)) {
 		raw$optimizer = list(
-			deviations = edi_tuning_tune_optimizer_algorithm(converged_fn = converged_fn, n_grid = n_grid, reps = reps,
-			                                                families = plan$optimizer$families, on_cell_done = on_cell_done),
+			deviations = take_failed(edi_tuning_tune_optimizer_algorithm(converged_fn = converged_fn, n_grid = n_grid, reps = reps,
+			                                                            families = plan$optimizer$families, on_cell_done = on_cell_done), "optimizer"),
 			n_grid = n_grid
 		)
 	}
@@ -434,8 +490,9 @@ tune_EDI_for_this_machine = function(effort = c("standard", "quick", "thorough")
 		devs = list()
 		for (op in names(plan$parallel$families_by_operation)) {
 			for (k in plan$parallel$num_cores_grid) {
-				devs = c(devs, edi_tuning_tune_parallel_crossover(operation = op, num_cores = k, n_grid = n_grid, reps = reps,
-				                                                  families = plan$parallel$families_by_operation[[op]], on_cell_done = on_cell_done))
+				devs = c(devs, take_failed(edi_tuning_tune_parallel_crossover(operation = op, num_cores = k, n_grid = n_grid, reps = reps,
+				                                                              families = plan$parallel$families_by_operation[[op]], on_cell_done = on_cell_done),
+				                           "parallel"))
 			}
 		}
 		raw$parallel = list(deviations = devs)
@@ -444,6 +501,14 @@ tune_EDI_for_this_machine = function(effort = c("standard", "quick", "thorough")
 	if (!quiet) {
 		cat("\r\033[K")
 		cat(sprintf("Status: Completed in %s.\n", run_all_inference_fmt_completed_secs(elapsed_total)))
+	}
+	if (length(failed_cells) > 0L) {
+		failed_classes = unique(vapply(failed_cells, function(f) as.character(f$class), character(1)))
+		warning(sprintf(
+			"tune_EDI_for_this_machine(): %d benchmark cell%s failed and %s skipped (shipped defaults kept there) for: %s. First error: %s See attr(x, \"failed_cells\").",
+			length(failed_cells), if (length(failed_cells) == 1L) "" else "s", if (length(failed_cells) == 1L) "was" else "were",
+			paste(failed_classes, collapse = ", "), failed_cells[[1]]$error
+		), call. = FALSE, immediate. = TRUE)
 	}
 
 	# ---- Correctness gate (TODO-8): re-fit every accepted deviation once under
@@ -494,7 +559,8 @@ tune_EDI_for_this_machine = function(effort = c("standard", "quick", "thorough")
 		elapsed_secs_total = elapsed_total,
 		dry_run = dry_run,
 		config_path = edi_tuning_config_path(),
-		n_discarded_by_correctness_gate = length(unlist(discarded, recursive = FALSE))
+		n_discarded_by_correctness_gate = edi_tuning_count_discarded(discarded),
+		n_failed_cells = length(failed_cells)
 	)
 	class(result) = "EDILocalMachineTuning"
 	# The raw deviations and the correctness-gate's discards travel on the
@@ -503,10 +569,20 @@ tune_EDI_for_this_machine = function(effort = c("standard", "quick", "thorough")
 	# there, since they were rejected specifically so they would not be applied.
 	attr(result, "raw_deviations") = raw
 	attr(result, "discarded_by_correctness_gate") = discarded
+	attr(result, "failed_cells") = failed_cells
 
 	if (!dry_run) {
 		to_save = unclass(result)
-		edi_tuning_write_config(to_save)
+		# A failed write (unwritable config dir) must not discard a run that can
+		# take hours: warn, still apply the policies to this session, and return
+		# the result so the caller can keep it.
+		saved = tryCatch({ edi_tuning_write_config(to_save); TRUE }, error = function(e) {
+			warning("tune_EDI_for_this_machine(): could not save the tuning to '", edi_tuning_config_path(),
+				"' (", conditionMessage(e), "). The tuned policies apply to this R session only; ",
+				"the returned result is unaffected.", call. = FALSE)
+			FALSE
+		})
+		attr(result, "saved") = saved
 		edi_tuning_apply_policy_diffs(diffs)
 	}
 	if (!quiet) print(result)
@@ -560,6 +636,11 @@ print.EDILocalMachineTuning = function(x, ...) {
 	if (n_disc > 0L) {
 		cat(sprintf("  (%d timing win%s discarded by the correctness gate -- see attr(x, \"discarded_by_correctness_gate\"))\n",
 		            n_disc, if (n_disc == 1L) "" else "s"))
+	}
+	n_failed = x$n_failed_cells %||% 0L
+	if (n_failed > 0L) {
+		cat(sprintf("  (%d benchmark cell%s failed and %s skipped, shipped defaults kept -- see attr(x, \"failed_cells\"))\n",
+		            n_failed, if (n_failed == 1L) "" else "s", if (n_failed == 1L) "was" else "were"))
 	}
 	invisible(x)
 }

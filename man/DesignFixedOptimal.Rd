@@ -50,7 +50,10 @@ and solved forms as follows:
 \strong{Solvers and certificates.} \code{solver = "auto"} (default) uses
 the exact \code{"ompr"} MILP path (\code{optimum_certificate = "global"},
 a certified global optimum) wherever tractable -- always for
-\code{"abs_sum_diff"} (pure linear MILP); up to
+\code{"abs_sum_diff"} (pure linear MILP, given \code{solver_args$milp_time_limit}
+seconds, default 30, with GLPK; if it has not finished by then the better of its
+incumbent and an annealing run is returned with a message and certificate
+\code{"annealing_converged"}); up to
 \code{solver_args$linearization_max_n} (default 20, set by a GLPK
 benchmark: the product linearization adds \eqn{n(n-1)/2} auxiliaries and
 branch-and-bound cost climbs steeply past \eqn{n \approx 20}) for the
@@ -150,7 +153,6 @@ Dinkelbach, W. (1967). On nonlinear fractional programming.
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subject_responses'><code>DesignFixed$add_all_subject_responses()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subjects_to_experiment'><code>DesignFixed$add_all_subjects_to_experiment()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-assign_w_to_all_subjects'><code>DesignFixed$assign_w_to_all_subjects()</code></a></li>
-  <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-overwrite_all_subject_assignments'><code>DesignFixed$overwrite_all_subject_assignments()</code></a></li>
 </ul>
 </details>
 <details><summary>+ inherited public methods from Design</summary>
@@ -194,6 +196,7 @@ Dinkelbach, W. (1967). On nonlinear fractional programming.
   <li><a href='../../EDI/html/Design.html#method-Design-is_blocking_design'><code>Design$is_blocking_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_fixed_sample_size'><code>Design$is_fixed_sample_size()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_matching_design'><code>Design$is_matching_design()</code></a></li>
+  <li><a href='../../EDI/html/Design.html#method-Design-overwrite_all_subject_assignments'><code>Design$overwrite_all_subject_assignments()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-randomization_family'><code>Design$randomization_family()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-supports'><code>Design$supports()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-supports_resampling'><code>Design$supports_resampling()</code></a></li>
@@ -283,9 +286,13 @@ if this design needs to be reloadable.}
   \code{roi_solver} (\code{"glpk"}/\code{"gurobi"}/\code{"cplex"} --
   a \emph{closed} set; arbitrary ROI plugin names are rejected),
   \code{linearization_max_n}, \code{max_dinkelbach_iter},
+  \code{milp_time_limit} (seconds for the \code{"abs_sum_diff"} MILP under
+  \code{solver = "auto"} with GLPK, default 30; \code{Inf} for none),
   \code{n_chains}, \code{max_iter}, \code{initial_temp},
-  \code{cooling_rate}, and (consumed by the BRT replicate path)
-  \code{brt_max_iter}, \code{brt_n_chains}, \code{brt_solver}.
+  \code{cooling_rate}, and the explicit BRT-replay override
+  \code{brt_solver} with its annealing controls \code{brt_max_iter}
+  and \code{brt_n_chains}. Without \code{brt_solver}, BRT replays
+  inherit the observed assignment's ordinary solver profile.
 
   \strong{Wiring up Gurobi} (\code{roi_solver = "gurobi"}): (1) obtain
   a Gurobi license (free academic licenses are available) and install
@@ -323,7 +330,12 @@ between \eqn{w^*} and a \emph{verified co-optimal} mirror
 \eqn{1 - w^*} after every solve (only possible at
 \code{prob_T = 0.5}); see the class documentation.}
       \item{\code{include_is_missing_as_a_new_feature}}{Flag for missingness indicators.}
-      \item{\code{n}}{Sample size (if fixed).}
+      \item{\code{n}}{The sample size. If \code{NULL} (default), \code{n} is set to
+\code{nrow(X_all)} when the subjects are added with
+\code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+\code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+(a covariate-free design such as iBCRD or Bernoulli can then assign without
+\code{X}).}
       \item{\code{verbose}}{Flag for verbosity.}
       \item{\code{missingness_method}}{How to handle missing values in covariates.}
       \item{\code{design_formula}}{A formula object.}
@@ -424,6 +436,17 @@ seeded label flip).}
   achieved objective value, mirror-coin outcome
   (\code{mirror_feasible}/\code{mirror_tied}/\code{mirror_flipped}),
   elapsed time, and the solver's own detail fields.
+  \code{objective_value} is on the user scale \eqn{M(w)}: for
+  \code{"mahal_dist"} the squared Mahalanobis distance
+  \eqn{(\bar x_T - \bar x_C)^\top S^{-1} (\bar x_T - \bar x_C)} and for
+  \code{"abs_sum_diff"} the sum of absolute standardized mean differences
+  \eqn{\sum_j |\bar x_{T,j} - \bar x_{C,j}| / s_j} (sample covariance and SDs
+  with divisor \eqn{n - 1}; a \code{"mahal_dist"} solve that fell back to
+  \code{"abs_sum_diff"} reports the latter). Other objectives report the
+  solver's value. \code{objective_value_internal} and solver detail fields
+  such as \code{chain_values} are on the solver's internal scale, which for
+  those two objectives is \eqn{M(w)} times \eqn{4 n_T^2 n_C^2 / n^4} and
+  \eqn{2 n_T n_C / n^2} respectively.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{DesignFixedOptimal$get_optimization_diagnostics()}
@@ -462,14 +485,13 @@ seeded label flip).}
   BRT replicate-mode switch (called by the
   bootstrap-randomization-test machinery ahead of each replayed draw;
   see \code{Design$prepare_for_resampling_replay()}). Subsequent solves
-  use the per-replicate solver profile: \code{solver_args$brt_solver}
-  (default \code{"annealing"} with the reduced
-  \code{brt_max_iter}/\code{brt_n_chains} schedule -- replicate
-  assignments need to be faithful applications of the mechanism, not
-  individually re-verified to the observed solve's convergence
-  standard; \code{"ompr"} buys exact per-replicate solves at the
-  user's expense). Idempotent; the mirror coin still applies per
-  replicate (the BRT replays the coin-inclusive mechanism).
+  inherit the observed assignment's ordinary solver and budget, so each
+  replay targets the same allocation mechanism. Set
+  \code{solver_args$brt_solver = "annealing"} to opt into the legacy
+  reduced \code{brt_max_iter}/\code{brt_n_chains} replay profile, or
+  \code{"ompr"} to request the MILP path when the objective permits it.
+  Idempotent; the mirror coin still applies per replicate (the BRT
+  replays the coin-inclusive mechanism).
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{DesignFixedOptimal$prepare_for_resampling_replay()}

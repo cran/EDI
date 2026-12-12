@@ -33,9 +33,12 @@ column-dropping and a coefficient-magnitude cap
 is implausible — the same practical limitation as the identity-link
 sibling \code{\link[EDI:InferenceIncidBinomialIdentityRiskDiff]{
 InferenceIncidBinomialIdentityRiskDiff}}, here applying to the upper rather
-than both tails of the probability scale. Validity requires the
-multiplicative log-linear risk model to be correctly specified over the
-covariate range observed.
+than both tails of the probability scale. When the full-data MLE is on
+that boundary (some fitted probability equal to 1), the object warns once
+(\code{edi_binomial_mle_boundary_warning}) that score standard errors and
+intervals may be unreliable. Validity requires the multiplicative
+log-linear risk model to be correctly specified over the covariate range
+observed.
 
 Computes the randomization distribution of the treatment effect estimate under the sharp null.
 
@@ -54,13 +57,150 @@ Whether \code{compute_rand_two_sided_pval()} is actually
   \code{compute_rand_two_sided_pval()}'s own guard, so the two can
   never drift apart.
 }
+\details{
+\strong{Wald standard error.} The Wald standard error is the inverse of the
+expected (Fisher) information \eqn{X^\top W X},
+\eqn{W = \mathrm{diag}\{\hat\mu_i / (1 - \hat\mu_i)\}}, of the
+Fisher-scoring fit, as \code{glm()} reports for a non-canonical link; it is
+not the observed information, which the score test uses (a documented
+exception to the package's observed-information rule for Wald standard
+errors). The same standard error is used by every Wald interval and p-value
+(\code{compute_asymp_*()} and \code{compute_wald_*()}) and by
+\code{InferenceSuite}'s \code{se} column.
+
+\strong{Wald at a boundary MLE.} When the full-data MLE has a subject at
+fitted probability \eqn{\exp(X\hat\beta) = 1} (a linear predictor within
+\eqn{10^{-6}} of 0), the Wald p-value and Wald confidence interval
+(\code{compute_asymp_two_sided_pval()} /
+\code{compute_asymp_confidence_interval()} with \code{testing_type = "wald"},
+and \code{compute_wald_two_sided_pval()} /
+\code{compute_wald_confidence_interval()}) are \code{NA}. There the weight of
+the boundary subject is unbounded and the inverse Fisher information treats
+that direction as known, so the Wald standard error is too small (null
+simulations with five covariates: Wald size about 0.17 in boundary fits and
+0.05 in interior ones; \code{glm(family = binomial(link = "log"))} behaves
+the same). The object warns once (\code{edi_wald_mle_boundary_unavailable},
+fields \code{testing_type}, \code{substitute = "lik_ratio"}, \code{reason},
+\code{n_on_boundary}) and points to the likelihood-ratio test and interval
+(\code{set_testing_type("lik_ratio")}). The estimate, its standard error and
+\code{is_nonestimable()} are unchanged, and the reason is recorded under
+\code{"wald"} in the object's procedure-failure reasons. Boundary MLEs are
+common with several covariates at small n (most \code{~ .} fits with five
+covariates at n = 50). With \code{~ 1} the only boundary MLE is an arm in
+which every subject has the event, which is already non-estimable.
+
+\strong{Small samples.} With unequal allocation (\code{prob_T = 0.2}, about
+10 treated subjects at n = 50) and covariate adjustment, the score test
+rejected a true null 14\% of the time at a nominal 5\% level (intervals
+covered 87.7\%), the Wald test 7.5\%, and the likelihood-ratio and gradient
+tests 5.8\% and 5.5\%; treatment-only, every test was at or below 6.8\%. The
+excess is expected to shrink as n grows. With so few subjects in one arm, use
+a larger or more balanced sample, or a randomization test. Source: the first
+calibration campaign (2026-11-09-8c32d060; provisional, 1000 screening
+replicates per cell, Monte Carlo standard error about 0.007; measured at n =
+50 only), \url{https://github.com/kapelner/EDI/tree/calibration-results}.
+
+\strong{Dropped covariates.} When the fit with all covariates fails or does not
+pass the fit checks and the hardened refit drops covariates to get a usable
+fit, the class raises one warning of class
+\code{edi_covariate_dropped_warning} per object (silent inside resampling)
+naming the dropped columns and the reason; the reported results are for the
+reduced model. Columns dropped only for linear dependence are not warned
+about.
+}
+\section{Subsampling and m-out-of-n}{
+
+(v1.0.6-TODO-230.) At the default size \eqn{b = m = \lfloor n^{0.7} \rfloor} a draw can be
+\emph{degenerate}: a treatment arm with no events (such fits already fail and return \code{NA}). Its log risk ratio then sits where the fitter stopped (about \eqn{\pm 20}),
+not in the sampling law the pivot estimates, so the draw is \code{NaN} in
+\code{approximate_subsampling_distribution_beta_hat_T()} and
+\code{approximate_m_out_of_n_bootstrap_distribution_beta_hat_T()} (also with \code{debug = TRUE})
+and is not used. If fewer than \code{min_fraction_usable_samples} (default 0.8, user-settable since
+v1.0.6-TODO-269) of the \code{B} draws are usable (degenerate and failed draws both count against
+it), the subsampling / m-out-of-n p-value or interval is \code{NA} with reason
+\code{"subsampling_too_few_usable_draws_fraction"} or \code{"m_out_of_n_too_few_usable_draws_fraction"}
+and one \code{edi_procedure_na_warning}. The p-value is symmetric: the share of usable pivot draws
+\eqn{\sqrt{b}(\hat\theta^* - \hat\theta)} (subsampling also divides by \eqn{\sqrt{1 - b/n}}) at
+least as large in absolute value as \eqn{\sqrt{n}(\hat\theta - \delta)}, floored at \eqn{1/B}, rather
+than the equal-tailed \eqn{2\min\{\cdot\}}, because at small \eqn{b} the law of a log ratio is skewed
+toward the observed effect and the equal-tailed rule doubles the heavy tail. The interval is the basic
+(equal-tailed) one. Null size at \eqn{n = 80} (200 data sets, \code{B = 199}, nominal 0.05, before and
+after): Wald 0.043; subsampling 0.025 to 0.020, m-out-of-n 0.015 to 0.020. The ordinary bootstrap is the better resampling method for this estimand.
+}
+
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab events \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{jackknife} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{score} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{lik_ratio} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{gradient} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{lik_ratio_bartlett_approx} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{lik_ratio_bartlett_exact} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{param_boot} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{param_boot_direct} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{bootstrap} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{bayes_boot} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab unknown \tab events \tab boundary \tab unknown \tab [SelfLiang1987]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with order \emph{unknown}: no rate is known for this class and procedure, so none is
+claimed; the cited works describe the non-standard limit, not a rate. Expect a small-sample
+excess of unquantified size.
+
+Regularity \emph{boundary}: the maximum-likelihood estimate can sit on the boundary of the parameter space, where the usual chi-square and normal limits fail.
+
+The procedure list is by declared capability; an object can still report a procedure
+(for example a Bartlett correction) as unavailable through \code{get_supported_testing_types()}.
+}
+
+\section{Blocking designs}{
+
+On a blocking design
+(\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} and relatives)
+the regression-type inference classes do \emph{not} add block fixed effects
+(or block-by-treatment interactions) automatically: the model uses only the
+covariate matrix. Whether the blocks enter the regression therefore depends
+on how they were supplied: not at all with \code{m=}; as dummies when the
+blocking column is a factor/character (or few-level integer) covariate; as a
+single linear term when it is numeric. Randomization, bootstrap and
+jackknife inference are block-aware regardless; only the model-based
+(asymptotic, likelihood) path ignores the blocks.
+
+When the proportion treated is the same in every block, the pooled
+treatment estimate of a linear model is unbiased and its model-based SE is
+conservative (it is inflated by the block variation it fails to remove), at a
+cost in power. If the proportion treated differs across blocks (for example
+\code{equal_block_sizes = FALSE} with very small blocks and an extreme
+\code{prob_T}, where per-block rounding changes the allocation, or a
+user-supplied \code{m}), the pooled treated-vs-control comparison is
+confounded by block (Simpson's paradox) and can be biased; then include the
+blocking covariate(s) explicitly as factor covariates. For non-linear models
+(GLM, ordinal, survival) omitting blocks changes the estimand to a
+block-marginal effect. See \code{DesignFixedBlocking}.
+}
+
 \examples{
 \donttest{
-seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'incidence')
-for (i in 1:10) {
+# a low event rate and n = 100 keep the log-binomial fit off the
+# exp(Xb) = 1 boundary
+set.seed(1)
+seq_des = DesignSeqOneByOneBernoulli$new(n = 100, response_type = 'incidence')
+for (i in 1:100) {
   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
 }
-seq_des$add_all_subject_responses(rbinom(10, 1, 0.5))
+seq_des$add_all_subject_responses(rbinom(100, 1, 0.2))
 inf = InferenceIncidLogBinomial$new(seq_des)
 inf$compute_estimate()
 }
@@ -69,6 +209,14 @@ inf$compute_estimate()
 McCullagh, P., and Nelder, J. A. (1989). \emph{Generalized
   Linear Models} (2nd ed.). Chapman and Hall/CRC, for the binomial GLM
   family and log-link relative-risk parameterization.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[SelfLiang1987] Self, S. G., and Liang, K.-Y. (1987). "Asymptotic Properties of Maximum Likelihood Estimators and Likelihood Ratio Tests under Nonstandard Conditions." \emph{Journal of the American Statistical Association}, 82(398), 605-610.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 \code{\link[EDI:InferenceIncidLogRegr]{InferenceIncidLogRegr}}
@@ -96,6 +244,7 @@ McCullagh, P., and Nelder, J. A. (1989). \emph{Generalized
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -105,15 +254,20 @@ McCullagh, P., and Nelder, J. A. (1989). \emph{Generalized
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>

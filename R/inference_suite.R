@@ -18,7 +18,8 @@ normalize_inference_design_metadata = function(des_obj) {
 		is_kk = isTRUE(des_obj$is_a_kk_matching_capable()),
 		is_blocking = isTRUE(des_obj$supports("blocking")),
 		any_censoring = isTRUE(des_obj$any_censoring()),
-		has_general_censoring = isTRUE(des_obj$has_general_censoring())
+		has_general_censoring = isTRUE(des_obj$has_general_censoring()),
+		prob_T = des_obj$get_prob_T()
 	)
 }
 
@@ -38,6 +39,7 @@ inference_class_compatibility_metadata = function(nm) {
 		response_types = metadata$response_types %||% character(),
 		requires_kk = isTRUE(metadata$requires_kk_matching_design),
 		requires_blocking = isTRUE(metadata$requires_blocking_design),
+		requires_even_allocation = isTRUE(metadata$requires_even_allocation),
 		supports_general_censoring = isTRUE(metadata$supports_general_censoring)
 	)
 }
@@ -53,7 +55,8 @@ inference_class_compatibility_metadata = function(nm) {
 #' `InferenceSurvivalGLMMWeibullFrailty*` family) but the design isn't
 #' KK-capable; if its
 #' `requires_blocking_design` metadata is `TRUE` but the design doesn't
-#' support blocking; if the design has any left-/interval-censored
+#' support blocking; if its `requires_even_allocation` metadata is `TRUE` but
+#' the design's `prob_T` is not 0.5; if the design has any left-/interval-censored
 #' subjects (`has_general_censoring`) but the class's
 #' `supports_general_censoring` metadata is `FALSE` -- the latter two mirror
 #' `Inference$initialize()`'s own construction-time gate exactly; or if its
@@ -76,6 +79,7 @@ is_inference_class_compatible_with_design_metadata = function(nm, design_meta) {
 	}
 	if (isTRUE(class_meta$requires_kk) && !isTRUE(design_meta$is_kk)) return(FALSE)
 	if (isTRUE(class_meta$requires_blocking) && !isTRUE(design_meta$is_blocking)) return(FALSE)
+	if (isTRUE(class_meta$requires_even_allocation) && !isTRUE(design_meta$prob_T == 0.5)) return(FALSE)
 	if (isTRUE(design_meta$has_general_censoring) && !isTRUE(class_meta$supports_general_censoring)) {
 		return(FALSE)
 	}
@@ -90,7 +94,9 @@ is_inference_class_compatible_with_design_metadata = function(nm, design_meta) {
 missing_required_packages_for_inference_class = function(nm) {
 	required = get_inference_class_metadata(nm)$required_packages %||% character()
 	if (length(required) == 0L) return(character())
-	Filter(function(pkg) !requireNamespace(pkg, quietly = TRUE), required)
+	# check_package_installed() is the same (memoized) check the classes' own
+	# constructor guards use, so discovery and construction agree.
+	Filter(function(pkg) !check_package_installed(pkg), required)
 }
 
 #' Whether inference class `nm` has a design-*structure* incompatibility with
@@ -332,12 +338,39 @@ EDI_INFERENCE_SUITE_PVAL_METHOD_PRIORITY = run_all_inference_derive_method_prior
 	list(capability = "nonparametric_bootstrap", method = "compute_bootstrap_two_sided_pval", label = "bootstrap")
 ))
 
+# v1.0.5 TODO-192: every sentinel label must have a regime in
+# inference_procedure_regime.R (and no stale regime entry may remain), so a new
+# procedure cannot be added without deciding how the calibration gate treats it.
+local({
+	labels = union(
+		vapply(EDI_INFERENCE_SUITE_CI_METHOD_PRIORITY, `[[`, character(1L), "label"),
+		vapply(EDI_INFERENCE_SUITE_PVAL_METHOD_PRIORITY, `[[`, character(1L), "label")
+	)
+	registered = names(EDI_INFERENCE_PROCEDURE_REGIME)
+	if (!setequal(labels, registered)) {
+		stop(sprintf(
+			"inference_procedure_regime.R is out of sync with the run_all_inference() sentinels: missing a regime for [%s]; stale regime entries for [%s]. Update EDI_INFERENCE_PROCEDURE_REGIME.",
+			paste(setdiff(labels, registered), collapse = ", "), paste(setdiff(registered, labels), collapse = ", ")
+		), call. = FALSE)
+	}
+	if (anyDuplicated(registered) || !all(EDI_INFERENCE_PROCEDURE_REGIME %in% EDI_INFERENCE_PROCEDURE_REGIMES)) {
+		stop("EDI_INFERENCE_PROCEDURE_REGIME has duplicate labels or a value outside EDI_INFERENCE_PROCEDURE_REGIMES.", call. = FALSE)
+	}
+	# v1.0.5 TODO-193: the convergence-rate registry (same file) must be internally
+	# consistent. Class / design names are checked in the test suite, not here: the
+	# R6 generators do not exist yet when this file is collated.
+	problems = inference_convergence_validate()
+	if (length(problems)) {
+		stop("inference_procedure_regime.R convergence registry is inconsistent: ", paste(problems, collapse = "; "), call. = FALSE)
+	}
+})
+
 #' The full set of method sentinel strings `run_all_inference()`'s `methods`
 #' argument accepts -- the union of every `label` appearing in
 #' `EDI_INFERENCE_SUITE_CI_METHOD_PRIORITY`/`EDI_INFERENCE_SUITE_PVAL_METHOD_PRIORITY`
 #' (TODO-23: computed from those two derived specs, not typed out a second
 #' time), which in turn covers every testing-procedure capability in
-#' `contracts_mixins.R`'s `public_methods_for_capability` (13 sentinels as of
+#' `contracts_mixins.R`'s `public_methods_for_capability` (14 sentinels as of
 #' 2026-08-19, widened earlier the same day from an initial four --
 #' `"wald"`/`"exact"`/`"rand"`/`"bootstrap"` -- that omitted most of the
 #' package's actual inference machinery, per user feedback). `methods = NULL`
@@ -400,14 +433,13 @@ EDI_INFERENCE_SUITE_DELIBERATELY_UNSENTINELED_METHODS = c(
 #' @keywords internal
 #' @noRd
 run_all_inference_check_sentinel_completeness = function() {
-	excluded_capabilities = c("likelihood_ratio", "estimating_equation_likelihood_ratio")
 	covered = union(
 		vapply(EDI_INFERENCE_SUITE_CI_METHOD_PRIORITY, `[[`, character(1L), "method"),
 		vapply(EDI_INFERENCE_SUITE_PVAL_METHOD_PRIORITY, `[[`, character(1L), "method")
 	)
 	covered = union(covered, EDI_INFERENCE_SUITE_DELIBERATELY_UNSENTINELED_METHODS)
 	all_methods = character()
-	for (cap in setdiff(names(public_methods_for_capability), excluded_capabilities)) {
+	for (cap in names(public_methods_for_capability)) {
 		methods = public_methods_for_capability[[cap]]
 		all_methods = c(all_methods, grep("^compute_.*(_confidence_interval|_two_sided_pval|_pval)$", methods, value = TRUE))
 	}
@@ -829,7 +861,40 @@ run_all_inference_task_is_comprehensive_slow_path = function(task, response_type
 #'
 #' @keywords internal
 #' @noRd
-run_all_inference_call_ci_for_method = function(inf_obj, alpha, method, type = NA_character_) {
+# Which run_all_inference() count argument reaches which sentinel, and the
+# method's own name for it (v1.0.6-TODO-210 follow-up, owner 2026-11-19).
+# `r` reaches the randomization procedures (randomization test/CI take `r`,
+# the randomization-bootstrap test/CI take `B`); `B` reaches the bootstrap
+# procedures. Every definition of these methods was checked to use exactly
+# this name.
+#' @keywords internal
+#' @noRd
+EDI_INFERENCE_SUITE_RESAMPLE_COUNT_ARGS = list(
+	rand              = list(count = "r", formal = "r"),
+	rand_bootstrap    = list(count = "r", formal = "B"),
+	bootstrap         = list(count = "B", formal = "B"),
+	bayes_boot        = list(count = "B", formal = "B"),
+	param_boot        = list(count = "B", formal = "B"),
+	param_boot_direct = list(count = "B", formal = "B")
+)
+
+#' The count argument (if any) `run_all_inference()` passes to sentinel
+#' `method`'s call `fn`: `list()` when the user left that count `NULL`, the
+#' sentinel takes none, or `fn` has neither the formal nor `...` (a lazy
+#' component stub is `function(...)` and forwards it).
+#' @keywords internal
+#' @noRd
+run_all_inference_resample_count_args = function(fn, method, resample_counts = NULL) {
+	spec = EDI_INFERENCE_SUITE_RESAMPLE_COUNT_ARGS[[method]]
+	if (is.null(spec) || is.null(resample_counts)) return(list())
+	val = resample_counts[[spec$count]]
+	if (is.null(val)) return(list())
+	fmls = names(formals(fn))
+	if (!(spec$formal %in% fmls) && !("..." %in% fmls)) return(list())
+	stats::setNames(list(as.integer(val)), spec$formal)
+}
+
+run_all_inference_call_ci_for_method = function(inf_obj, alpha, method, type = NA_character_, resample_counts = NULL) {
 	entry = Find(function(e) identical(e$label, method), EDI_INFERENCE_SUITE_CI_METHOD_PRIORITY)
 	if (is.null(entry) || !(entry$capability %in% inf_obj$capabilities())) {
 		return(list(lower = NA_real_, upper = NA_real_, method = NA_character_))
@@ -869,6 +934,7 @@ run_all_inference_call_ci_for_method = function(inf_obj, alpha, method, type = N
 	if ("show_progress" %in% names(formals(inf_obj[[entry$method]]))) {
 		call_args$show_progress = FALSE
 	}
+	call_args = c(call_args, run_all_inference_resample_count_args(inf_obj[[entry$method]], method, resample_counts))
 	# Keep the error text (per user question, 2026-08-21: "why does Zhang
 	# produce no output but status is ok?" -- the exact CI call was erroring
 	# and this `tryCatch` swallowed it into a bare `NA`, indistinguishable
@@ -897,7 +963,7 @@ run_all_inference_call_ci_for_method = function(inf_obj, alpha, method, type = N
 #'
 #' @keywords internal
 #' @noRd
-run_all_inference_call_pval_for_method = function(inf_obj, method, type = NA_character_) {
+run_all_inference_call_pval_for_method = function(inf_obj, method, type = NA_character_, resample_counts = NULL) {
 	entry = Find(function(e) identical(e$label, method), EDI_INFERENCE_SUITE_PVAL_METHOD_PRIORITY)
 	if (is.null(entry) || !(entry$capability %in% inf_obj$capabilities())) {
 		return(list(pval = NA_real_, method = NA_character_))
@@ -916,7 +982,7 @@ run_all_inference_call_pval_for_method = function(inf_obj, method, type = NA_cha
 	# confirmed reachable for `InferenceIncidGCompRiskDiff`/`RiskRatio`,
 	# `InferenceIncidKKNewcombeRiskDiffIVWC`, and the Miettinen-Nurminen
 	# incidence class (`fix_inference_hierarchy.md`'s method-level-`stop()`
-	# TODO, 2026-08-21: an incidence-response design that supports
+	# item of 2026-08-21, closed with that plan: an incidence-response design that supports
 	# randomization draws but isn't `randomization_family() ==
 	# "rerandomization"` and has no custom randomization statistic hits the
 	# `stop()`, which this function's own `tryCatch` below used to swallow
@@ -962,6 +1028,7 @@ run_all_inference_call_pval_for_method = function(inf_obj, method, type = NA_cha
 	if ("show_progress" %in% names(formals(inf_obj[[entry$method]]))) {
 		call_args$show_progress = FALSE
 	}
+	call_args = c(call_args, run_all_inference_resample_count_args(inf_obj[[entry$method]], method, resample_counts))
 	# Keep the error text -- see the matching CI-side comment.
 	pv = tryCatch(do.call(inf_obj[[entry$method]], call_args), error = function(e) e)
 	err = if (inherits(pv, "error")) conditionMessage(pv) else NULL
@@ -1057,9 +1124,9 @@ run_all_inference_estimand = function(cls_name) {
 #' call) but may not interrupt one very slow single native fit.
 #'
 #' Whether inference class `nm`'s constructor syntactically accepts a
-#' `model_formula` argument, checked via `formals()` on the R6 generator's
-#' `$new()` (auto-derived from `initialize()`'s own formals -- an R6
-#' generator's `$new` always mirrors its `initialize` method's signature).
+#' `model_formula` argument. Inspect the effective `initialize()` method:
+#' R6 generators expose only `...` on `$new()`, and some inference classes
+#' use a lazy `initialize(...)` stub whose real signature is in its component.
 #' Purely syntactic: `TRUE` does not mean the class's fit actually reads the
 #' formula, only that a caller may legally pass one at construction time --
 #' see the `adjusts_for_covariates` registry field (audited in full in
@@ -1070,7 +1137,18 @@ run_all_inference_estimand = function(cls_name) {
 #' @noRd
 inference_class_accepts_model_formula = function(nm) {
 	cls = get(nm, envir = getNamespace("EDI"))
-	"model_formula" %in% names(formals(cls$new))
+	repeat {
+		initializer = cls$public_methods$initialize
+		if (is.function(initializer)) {
+			lazy_component = attr(initializer, "inference_lazy_component_stub", exact = TRUE)
+			if (!is.null(lazy_component)) {
+				initializer = get_lazy_component_dispatch(lazy_component, nm)$public$initialize
+			}
+			return("model_formula" %in% names(formals(initializer)))
+		}
+		cls = cls$get_inherit()
+		if (is.null(cls)) return(FALSE)
+	}
 }
 
 #' Normalizes `InferenceSuite$run_all_inference()`'s `formulas` argument
@@ -1216,6 +1294,129 @@ run_all_inference_build_tasks = function(cls_names, formulas, methods, des_obj =
 	tasks
 }
 
+#' Default `B` of a class's `compute_lik_ratio_bootstrap_confidence_interval()`
+#' (v1.0.6-TODO-210). The suite never passes `B`, so the CI runs at this
+#' default. Walks the generator's `get_inherit()` chain for an override with a
+#' `B` formal (lazy-component stubs are `function(...)`) and falls back to the
+#' `InferenceParamBootstrap` definition; every definition defaults to 199 today.
+#' @keywords internal
+#' @noRd
+run_all_inference_param_boot_ci_default_B = function(cls_name) {
+	m = "compute_lik_ratio_bootstrap_confidence_interval"
+	gen = tryCatch(get(cls_name, envir = asNamespace("EDI")), error = function(e) NULL)
+	f = NULL
+	while (is.null(f) && inherits(gen, "R6ClassGenerator")) {
+		f = gen$public_methods[[m]]
+		# Lazy-component stubs are function(...); skip them.
+		if (!is.null(f) && !("B" %in% names(formals(f)))) f = NULL
+		gen = tryCatch(gen$get_inherit(), error = function(e) NULL)
+	}
+	if (is.null(f)) f = InferenceParamBootstrap$public_methods[[m]]
+	as.numeric(eval(formals(f)$B, baseenv()))
+}
+
+#' Error before any fitting when `run_all_inference()` would run the
+#' parametric-bootstrap LR CI (sentinel `"param_boot"`, CIs on) at a `B` (the
+#' user's `B`, else the method default) too small for `alpha`
+#' (v1.0.6-TODO-210): that CI can never reject when `2 / (B + 1) > alpha`,
+#' i.e. needs `B >= 2 / alpha - 1`.
+#' @keywords internal
+#' @noRd
+run_all_inference_check_param_boot_ci_B = function(tasks, alpha, compute_conf_intervals, B = NULL) {
+	if (!isTRUE(compute_conf_intervals)) return(invisible(NULL))
+	cls = unique(vapply(Filter(function(t) identical(t$method, "param_boot"), tasks), `[[`, character(1L), "cls_name"))
+	if (!length(cls)) return(invisible(NULL))
+	min_B = edi_lik_ratio_bootstrap_ci_min_B(alpha)
+	user_B = !is.null(B)
+	B_eff = if (user_B) rep(as.numeric(B), length(cls)) else vapply(cls, run_all_inference_param_boot_ci_default_B, numeric(1L))
+	bad = cls[B_eff < min_B]
+	if (!length(bad)) return(invisible(NULL))
+	stop(sprintf(paste0(
+		"InferenceSuite$run_all_inference: B must be at least %d for alpha = %s (parametric-bootstrap ",
+		"likelihood-ratio CI, method \"param_boot\": smallest attainable p-value is 2/(B+1)); %s for %s. ",
+		"Pass B >= %d to run_all_inference(), leave \"param_boot\" out of `methods`, or set ",
+		"compute_conf_intervals = FALSE."),
+		min_B, format(alpha),
+		if (user_B) paste0("got B = ", format(B)) else paste0("the method default is B = ", paste(unique(format(B_eff[B_eff < min_B])), collapse = "/")),
+		paste(bad, collapse = ", "), min_B), call. = FALSE)
+}
+
+#' Smallest `B` every bootstrap method in the suite accepts: each one's
+#' `min_number_usable_samples` defaults to 5 and the methods reject
+#' `B < min_number_usable_samples` (v1.0.6-TODO-219).
+#' @keywords internal
+#' @noRd
+EDI_INFERENCE_SUITE_MIN_USABLE_B = 5L
+
+#' Error before any fitting when the user's `B` is below
+#' `EDI_INFERENCE_SUITE_MIN_USABLE_B` and a task will pass it to a bootstrap
+#' procedure (`"bootstrap"`, `"bayes_boot"`, `"param_boot"`,
+#' `"param_boot_direct"`), instead of letting every such row fail on its own
+#' (v1.0.6-TODO-219).
+#' @keywords internal
+#' @noRd
+run_all_inference_check_min_usable_B = function(tasks, B = NULL) {
+	if (is.null(B) || as.integer(B) >= EDI_INFERENCE_SUITE_MIN_USABLE_B) return(invisible(NULL))
+	b_methods = names(Filter(function(s) identical(s$count, "B"), EDI_INFERENCE_SUITE_RESAMPLE_COUNT_ARGS))
+	used = unique(vapply(tasks, function(t) as.character(t$method %||% NA_character_), character(1L)))
+	used = used[!is.na(used) & used %in% b_methods]
+	if (!length(used)) return(invisible(NULL))
+	stop(sprintf(paste0(
+		"InferenceSuite$run_all_inference: B must be at least %d (the bootstrap methods' ",
+		"min_number_usable_samples); got B = %d for method(s) %s. Pass a larger B or leave ",
+		"those methods out of `methods`."),
+		EDI_INFERENCE_SUITE_MIN_USABLE_B, as.integer(B), paste0("\"", used, "\"", collapse = ", ")), call. = FALSE)
+}
+
+#' Per-task RNG seeds for `run_all_inference()` (v1.0.6-TODO-219). One master
+#' integer is drawn from the caller's RNG stream; each task's seed is that
+#' master plus a hash of the task's `result_name`, so a task's draws depend
+#' only on the caller's seed and on which task it is -- not on how many draws
+#' earlier tasks consumed, on task order, on the number of workers, or on
+#' which forked child runs it (an `mcparallel()` child otherwise reseeds
+#' itself from the clock and PID).
+#' @keywords internal
+#' @noRd
+run_all_inference_task_seeds = function(result_names) {
+	if (!length(result_names)) return(integer())
+	master = sample.int(.Machine$integer.max, 1L)
+	m = 2147483646
+	vapply(result_names, function(nm) {
+		h = 0
+		for (b in as.integer(charToRaw(enc2utf8(nm)))) h = (h * 31 + b) %% m
+		as.integer((master + h) %% m) + 1L
+	}, integer(1L), USE.NAMES = FALSE)
+}
+
+#' Run one suite task (`fn()`) with the global RNG set from `seed`, then
+#' restore the caller's `.Random.seed` (v1.0.6-TODO-219). The task also gets an
+#' empty design-level randomization-permutation cache, and the design's own
+#' cache is put back afterwards: unseeded randomization draws are cached on the
+#' design and shared by every inference object built on it, so otherwise the
+#' first randomization task in a run (or an earlier run, or a direct call) fixed
+#' the permutations every later task used, whatever its seed -- and forked
+#' tasks, whose cache dies with the child, drew their own instead.
+#' @keywords internal
+#' @noRd
+run_all_inference_with_task_seed = function(seed, fn, des_obj = NULL) {
+	if (is.null(seed)) return(fn())
+	genv = globalenv()
+	had_seed = exists(".Random.seed", envir = genv, inherits = FALSE)
+	if (had_seed) old_seed = get(".Random.seed", envir = genv, inherits = FALSE)
+	on.exit(
+		if (had_seed) assign(".Random.seed", old_seed, envir = genv) else if (exists(".Random.seed", envir = genv, inherits = FALSE)) rm(".Random.seed", envir = genv),
+		add = TRUE
+	)
+	des_priv = tryCatch(des_obj$.__enclos_env__$private, error = function(e) NULL)
+	if (is.environment(des_priv) && exists("permutations_cache", envir = des_priv, inherits = FALSE)) {
+		saved_cache = des_priv$permutations_cache
+		des_priv$permutations_cache = list()
+		on.exit(des_priv$permutations_cache <- saved_cache, add = TRUE)
+	}
+	set.seed(seed)
+	fn()
+}
+
 #' A placeholder `status = "timeout"` row for a fork-cluster task whose worker
 #' process was force-killed (`parallel_fork_cluster_test_safety.md`'s TODO-5)
 #' because it exceeded `max_secs_per_class` without ever returning to R's
@@ -1246,6 +1447,7 @@ run_all_inference_fork_timeout_row = function(cls_name, design_family, response_
 		pval            = NA_real_,
 		pval_method     = NA_character_,
 		estimand        = tryCatch(run_all_inference_estimand(cls_name), error = function(e) NA_character_),
+		tau             = NA_real_,  # v1.0.6-TODO-292: a missing tau dropped the whole results_table
 		fit_secs        = as.numeric(max_secs_per_class),
 		warnings        = NA_character_,
 		status          = "timeout",
@@ -1432,7 +1634,7 @@ run_all_inference_fork_dispatch = function(tasks, worker_fn, num_cores, max_secs
 
 #' @keywords internal
 #' @noRd
-run_all_inference_one_class = function(cls_name, des_obj, params, alpha, design_family, response_type, max_secs_per_class = NULL, method = NA_character_, type = NA_character_, compute_conf_intervals = TRUE) {
+run_all_inference_one_class = function(cls_name, des_obj, params, alpha, design_family, response_type, max_secs_per_class = NULL, method = NA_character_, type = NA_character_, compute_conf_intervals = TRUE, resample_counts = NULL) {
 	t0 = Sys.time()
 	row = list(
 		inference_class = cls_name,
@@ -1531,12 +1733,12 @@ run_all_inference_one_class = function(cls_name, des_obj, params, alpha, design_
 			} else if (is.na(method)) {
 				list(lower = NA_real_, upper = NA_real_, method = NA_character_)
 			} else {
-				run_all_inference_call_ci_for_method(inf_obj, alpha, method, type)
+				run_all_inference_call_ci_for_method(inf_obj, alpha, method, type, resample_counts)
 			}
 			pv = if (is.na(method)) {
 				list(pval = NA_real_, method = NA_character_)
 			} else {
-				run_all_inference_call_pval_for_method(inf_obj, method, type)
+				run_all_inference_call_pval_for_method(inf_obj, method, type, resample_counts)
 			}
 			# Always populated once construction succeeds (Inference$initialize()
 			# always sets private$model_formula, even for classes -- e.g.
@@ -1576,7 +1778,19 @@ run_all_inference_one_class = function(cls_name, des_obj, params, alpha, design_
 				# with no explanation).
 				failure_notes = c(
 					if (!is.null(ci$error)) sprintf("CI (%s) failed: %s", ci$method, ci$error),
-					if (!is.null(pv$error)) sprintf("p-value (%s) failed: %s", pv$method, pv$error)
+					if (!is.null(pv$error)) sprintf("p-value (%s) failed: %s", pv$method, pv$error),
+					# TODO-116: an unsupported or gated procedure returns NA
+					# WITHOUT flagging the primary fit nonestimable (so the row
+					# stays "ok"); surface the recorded reason when the
+					# CI/p-value came back NA, so the NA is explained.
+					if (is.na(ci$lower) || is.na(ci$upper) || is.na(pv$pval)) {
+						cv = tryCatch(inf_obj$.__enclos_env__$private$cached_values, error = function(e) NULL)
+						pf = unlist(cv$procedure_failure_reason, use.names = FALSE)
+						up = cv$unsupported_procedure_reason
+						rs = unique(as.character(c(up, pf)))
+						rs = rs[!is.na(rs) & nzchar(rs)]
+						if (length(rs) > 0L) sprintf("unavailable (%s)", paste(rs, collapse = ", "))
+					}
 				)
 				list(
 					status = "ok", cov_model = cov_model, estimate = as.numeric(estimate), se = se,
@@ -1741,7 +1955,7 @@ EDI_INFERENCE_SUITE_TABLE_COL_WIDTH_CAPS = c(
 )
 
 #' Word-wraps `text` to at most 2 lines no wider than `width` characters
-#' (via `strwrap()`, so it breaks at word boundaries, not mid-word -- per
+#' (by balanced word-count halves, not `strwrap()`; it breaks at word boundaries, not mid-word -- per
 #' user request, 2026-08-19: `"inference class"` -> `"inference"` /
 #' `"class"`, `"mean diff"` -> `"mean"` / `"diff"`). `NA` displays as the
 #' literal string `"NA"` (this file's usual convention). Any content beyond
@@ -1873,7 +2087,7 @@ run_all_inference_wrap_cell_2lines = function(text, width) {
 #' physical lines, each column word-wrapped independently to its own
 #' `EDI_INFERENCE_SUITE_TABLE_COL_WIDTH_CAPS` cap (looked up by `headers`,
 #' so the same function renders both the live table's column set -- has
-#' `"method"` -- and the pretty table's -- has `"weight"` instead). Backs
+#' no `"weight"` -- and the pretty table's -- has `"weight"`). Backs
 #' both `run_all_inference_build_live_table_header()`/`run_all_inference_
 #' print_row()` and `run_all_inference_format_pretty_table()`, so the two
 #' stay visually identical (per the file's established "screen output looks
@@ -2997,9 +3211,13 @@ run_all_inference_plot_ci_forest = function(results_table, alpha) {
 #' left/right edges aligned via `rbind(..., size = "first")` so the two
 #' x-axes line up even though they're free/independent). Uses only `grid`
 #' and `gtable` (a hard dependency of `ggplot2`, so no new package) -- no
-#' `patchwork`/`cowplot`. The forest panel gets `n_rows` "null" height
-#' units vs. a fixed 2 for the box panel, so the box stays a thin strip and
-#' the forest's per-row spacing scales with row count exactly as before.
+#' `patchwork`/`cowplot`. Panel heights are absolute inches, not "null"
+#' units: the forest panel is `(max(n_rows, 1) + 1) *
+#' EDI_INFERENCE_SUITE_CI_ROW_HEIGHT_IN` and the box panel is
+#' `EDI_INFERENCE_SUITE_BOX_PANEL_HEIGHT_IN` (or
+#' `EDI_INFERENCE_SUITE_DOTS_PANEL_HEIGHT_IN` when `has_boxplot = FALSE`),
+#' so the box stays a thin strip and every forest row has a fixed height.
+#' With `box = NULL` the forest grob alone is returned.
 #'
 #' The result is a grob, not a ggplot: draw it with
 #' `run_all_inference_draw_plot()` (`grid.newpage()` + `grid.draw()` --
@@ -3392,11 +3610,10 @@ inference_class_wordify = function(label) {
 #' Short, human-readable display label for inference class `name`: strips
 #' the shared `"Inference"` prefix, strips one leading
 #' `EDI_INFERENCE_CLASS_PREFIXES` response-family segment if present,
-#' collapses a trailing `KK14`/`KK21` design-variant suffix to a bare `KK`
-#' (safe because those variants are mutually exclusive per design -- see
-#' `is_inference_class_compatible_with_design_metadata()`'s KK-matching
-#' gate -- so they never collide within one results table), then
-#' word-splits the remainder via `inference_class_wordify()`. Falls back to
+#' keeps any trailing `KK14`/`KK21` design-variant suffix as is (it is
+#' deliberately not collapsed to a bare `KK`; see the comment in the
+#' function body), then word-splits the remainder via
+#' `inference_class_wordify()`. Falls back to
 #' the `"Inference"`-stripped name alone (word-split) if no known prefix
 #' matches, rather than guessing at an unfamiliar naming convention. Purely
 #' cosmetic: never touches `results_table$inference_class` itself, which
@@ -3486,13 +3703,14 @@ inference_class_short_label = function(name, tau = NA_real_) {
 	# (that word is never stripped).
 	rest = sub("OneLik$", "", rest)
 	words = strsplit(inference_class_wordify(rest), " ", fixed = TRUE)[[1]]
-	# "Mean" -> "Average" (per user request, 2026-08-24): the class-name
+	# "Mean" -> "Avg" (per user request, 2026-08-24): the class-name
 	# word "Mean" (e.g. "SimpleMeanDiff") reads as if it names the same
 	# thing as the "mean_difference" *estimand* -- but a class name
 	# describes its estimator, not its estimand, and those are not the
 	# same kind of claim (a class could target the mean_difference estimand
-	# via a non-mean-based estimator). "Average" avoids that false
-	# equivalence while still being immediately readable.
+	# via a non-mean-based estimator). "Avg" avoids that false
+	# equivalence while still being immediately readable ("Average" is
+	# shortened to "Avg" too).
 	# "KM" -> "Kaplan-Meier" (per user request, 2026-08-24): the bare
 	# acronym reads as unclear/ambiguous on its own (unlike KK/OLS/GEE/etc,
 	# which are unambiguous within this package's vocabulary), so it's
@@ -4144,6 +4362,10 @@ run_all_inference_per_estimand_breakdown_lines = function(results_table) {
 		g = names(groups)[i]
 		combined = run_all_inference_combine_pvalues(groups[[g]])
 		combined_pvals[i] = combined$pval
+		# A group with one usable p-value has nothing to combine: report that p-value itself
+		# instead of the combiner's NA (v1.0.6-TODO-312).
+		finite_g = groups[[g]][is.finite(groups[[g]])]
+		if (length(finite_g) == 1L) combined_pvals[i] = finite_g
 		# This group's representative `tau` (for the "quantile_regression_
 		# effect" estimand's "median effect"/"quantile (<tau>%ile) effect"
 		# wording -- see `estimand_short_label()`'s own docs): the group's
@@ -4210,36 +4432,35 @@ run_all_inference_per_estimand_breakdown_lines = function(results_table) {
 #' load failure inside some class's constructor) from a doomed construction
 #' attempt.
 #'
-#' @details \strong{Compatibility rules} (see
-#'   \code{is_inference_class_compatible_with_design_metadata()}, also used by
+#' @details \strong{Compatibility rules} (the same rules
 #'   \code{\link[EDI:Design]{Design}}'s own
-#'   \code{applicable_inference_class_names()}): a candidate class is
-#'   excluded if it is abstract or not exported; if it declares no compatible
-#'   response types, or none match \code{des_obj}'s response type; if its name
-#'   contains \code{"KK"} (a matched-design-only class) but \code{des_obj} does
-#'   not support KK matching; if the class's \code{requires_blocking_design()}
-#'   is \code{TRUE} (currently only \code{InferenceIncidExtendedRobins} --
+#'   \code{applicable_inference_class_names()} applies, so
+#'   \code{des_obj$applicable_inference_class_names()} returns the same list,
+#'   and \code{des_obj$incompatible_inference_classes_due_to_design_structure()}
+#'   says why a class is missing): a candidate class is
+#'   excluded if its name contains \code{"IVWC"} (the legacy KK estimators,
+#'   superseded by their \code{OneLik} variants); if it is abstract or not
+#'   exported; if it declares no compatible response types, or none match
+#'   \code{des_obj}'s response type; if its registered
+#'   \code{requires_kk_matching_design} metadata is \code{TRUE} (a
+#'   matched-design-only class) but \code{des_obj} does not support KK
+#'   matching; if the class requires a blocking design
+#'   (currently only \code{InferenceIncidExtendedRobins} --
 #'   \code{InferenceIncidCMH} works on both blocking and non-blocking designs
 #'   via different standard-error estimators, so it is \strong{not} excluded)
 #'   but \code{des_obj} does not support blocking; or if \code{des_obj} has any
-#'   left-/interval-censored subjects (a finite \code{y_R}) but the class's
-#'   \code{supports_interval_or_left_censored_data()} is \code{FALSE} --
-#'   both of the latter two mirror \code{Inference$initialize()}'s own
-#'   construction-time gate exactly, via each class's registered
-#'   \code{requires_blocking_design}/\code{supports_general_censoring}
-#'   metadata (see \code{infer_inference_requires_blocking_design()}/
-#'   \code{infer_inference_supports_general_censoring()} in
-#'   \code{inference_class_registry.R}). Ordinary right-censoring alone never
-#'   excludes a class. The KK-name-pattern rule is still hardcoded in this
-#'   class rather than looked up from a central registry.
+#'   left-/interval-censored subjects (a finite \code{y_R}) but the class
+#'   handles only exact or right-censored times. The last two are the same
+#'   checks the class's own \code{$new()} makes, so a class excluded for
+#'   either reason would also fail to construct on \code{des_obj}. Ordinary
+#'   right-censoring alone never excludes a class.
 #'
 #'   A class that is design-compatible but whose registered
 #'   \code{required_packages} are not all installed is excluded from
 #'   \code{applicable_design_classes} and reported separately, by class name,
 #'   in \code{unavailable_due_to_missing_packages} -- so callers can tell "not
 #'   applicable to this design" apart from "applicable, but an optional
-#'   dependency isn't installed" (see the \code{Discovery} section of
-#'   \code{fix_inference_hierarchy.md}). Package availability is never a
+#'   dependency isn't installed". Package availability is never a
 #'   reason a class is treated as design-incompatible.
 #'
 #'   Construction itself does not compute any estimates, p-values, or
@@ -4352,8 +4573,9 @@ run_all_inference_per_estimand_breakdown_lines = function(results_table) {
 #' suite = InferenceSuite$new(seq_des)
 #' suite$applicable_design_classes
 #'
-#' # Fit and compare every applicable class:
-#' results = suite$run_all_inference(screen = TRUE)
+#' # Fit and compare every applicable class (Wald and randomization only, with
+#' # 99 draws, to keep the example short; omit `methods` and `r` for every method):
+#' results = suite$run_all_inference(screen = TRUE, methods = c("wald", "rand"), r = 99)
 #' results$results_table
 #' }
 InferenceSuite = R6::R6Class("InferenceSuite",
@@ -4367,8 +4589,8 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   are not all installed: names are class names, values are the character
 		#'   vector of missing package names. These classes are excluded from
 		#'   \code{applicable_design_classes} but are reported here separately from
-		#'   plain design/response-type incompatibility (see the class-level docs'
-		#'   "Discovery" rules), so callers can distinguish "not applicable to this
+		#'   plain design/response-type incompatibility (see the class-level
+		#'   "Compatibility rules"), so callers can distinguish "not applicable to this
 		#'   design" from "applicable, but an optional dependency isn't installed."
 		#'   Empty named list if every design-compatible class has all required
 		#'   packages available.
@@ -4446,15 +4668,13 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		},
 		#' @description Construct and fit every class in \code{applicable_design_classes},
 		#'   and report one uniform comparison row per class -- estimate, SE, CI, p-value
-		#'   (each via the highest-priority available method; see
-		#'   \code{inference_suite_inspect.md}'s "Method Selection Policy"), likelihood
+		#'   (each via that row's own method sentinel), likelihood
 		#'   tier, estimand (where declared), fit time, captured warnings, and status.
 		#'   Unlike the constructor, this method fits models and is not free; call it
 		#'   explicitly when you want the comparison, not automatically.
 		#'
 		#'   A single class's construction or fit failure never aborts the report -- it
-		#'   is caught and recorded as that class's \code{status}/\code{message} (see
-		#'   "Per-Class Failure Isolation" in the design doc).
+		#'   is caught and recorded as that class's \code{status}/\code{message}.
 		#'
 		#'   \strong{Side effects (v1.0.0 slice):} \code{screen} prints each row as its
 		#'   class finishes fitting (computation order), not buffered to the end, with a
@@ -4464,17 +4684,23 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   \code{html = TRUE} writes a self-contained, timestamped HTML report (the
 		#'   same table plus the same footer) to \code{output_dir}
 		#'   and opens it via \code{\link[utils]{browseURL}}; it requires the
-		#'   \pkg{knitr} package. The \code{plots} ggplot2 visualizations, and their
-		#'   embedding into this HTML report, are not yet implemented
-		#'   (\code{inference_suite_inspect.md} TODO-7); \code{pdf} output is not yet a
-		#'   parameter of this method.
+		#'   \pkg{utils} package. When the optional \pkg{ggplot2} package is installed,
+		#'   the HTML report also embeds the \code{plots} visualizations as inline PNGs;
+		#'   \code{pdf = TRUE} saves them to a PDF file (see \code{plots} and
+		#'   \code{pdf} below).
 		#' @param screen Print results to the console as each class finishes. At least
 		#'   one of \code{screen}/\code{html} must be \code{TRUE}.
 		#' @param html Render, save (\code{output_dir}, timestamped filename),
 		#'   and auto-open a self-contained HTML report of the results.
 		#' @param alpha Significance level: confidence intervals are computed at
 		#'   \code{1 - alpha} and \code{alpha} is the significance threshold used
-		#'   anywhere the report flags significance. Default \code{0.05}.
+		#'   anywhere the report flags significance. Default \code{0.05}. With
+		#'   \code{compute_conf_intervals = TRUE} and the \code{"param_boot"}
+		#'   sentinel in the run, the parametric-bootstrap likelihood-ratio CI runs
+		#'   at \code{B} (default 199), whose smallest attainable p-value is
+		#'   \eqn{2/(B+1)}; when \eqn{B < 2/\alpha - 1} the run errors before any
+		#'   fitting, naming the minimum \code{B} (pass a larger \code{B}, leave
+		#'   \code{"param_boot"} out of \code{methods}, or turn CIs off).
 		#' @param save_results_as_JSON If \code{TRUE}, serialize the return object
 		#'   (excluding plot objects) to a timestamped JSON file in \code{output_dir}.
 		#'   Requires the optional \pkg{jsonlite} package; if it is not
@@ -4482,7 +4708,7 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   than erroring. Default \code{FALSE}.
 		#' @param plots If \code{TRUE}, build and display (on the current graphics
 		#'   device) one visualization per estimand: an annotated confidence-interval
-		#'   forest plot (p-value left of each interval, interval width right of it,
+		#'   forest plot (a combined p-value/width label centered above each interval,
 		#'   class/method label right-aligned on each row, color-keyed to
 		#'   significance at \code{alpha}) stacked over its own \dQuote{Estimates}
 		#'   box-and-whisker subplot -- a free x-axis (same label, same log10/linear
@@ -4493,7 +4719,7 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   (redundant with the forest's own dot), dots alone for 2-5, and dots
 		#'   over a box-and-whisker for more than 5. Built with \pkg{ggplot2} and
 		#'   stacked into a single \pkg{gtable} grob (draw with
-		#'   \code{grid::grid.draw()}); requires the optional \pkg{ggplot2} package,
+		#'   \code{grid::grid.draw()}); requires the optional \pkg{ggplot2} package;
 		#'   if it is not installed, a \code{warning()} is issued and plotting is
 		#'   skipped rather than erroring. Defaults to the value of \code{screen}.
 		#' @param pdf If \code{TRUE}, save the visualization to one timestamped
@@ -4520,7 +4746,7 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   interrupt one very slow single native (C/C++/BLAS) call with no
 		#'   intervening R-level check. \code{NULL} (default) means no limit.
 		#' @param num_cores If greater than \code{1}, fit classes in parallel across
-		#'   this many forked workers (\code{\link[parallel]{makeForkCluster}}) --
+		#'   this many forked workers (one \code{parallel::mcparallel()} child per task) --
 		#'   Unix/Linux only; on other platforms this falls back to sequential
 		#'   (\code{num_cores = 1}) with a \code{warning()}. \strong{Screen output
 		#'   changes under parallel execution:} fitting is a single blocking call
@@ -4528,9 +4754,15 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   meaningful per-class ETA to show while running -- \code{screen = TRUE}
 		#'   instead prints a "fitting N classes across K workers" message up front,
 		#'   then every result row together once complete, then a total-elapsed-time
-		#'   summary line (a deliberate design choice, not a degraded default -- see
-		#'   \code{inference_suite_inspect.md}'s TODO-13). Default \code{1L}
+		#'   summary line (a deliberate design choice, not a degraded default).
+		#'   Default \code{1L}
 		#'   (sequential, with the normal incremental streaming/progress bar).
+		#'   \strong{Reproducibility:} the run draws one integer from the global
+		#'   RNG stream and runs every task (class, method and type) from its own
+		#'   seed derived from it and the task's name, restoring the global stream
+		#'   after each task. A run after \code{set.seed()} therefore gives the
+		#'   same results every time, with any \code{num_cores}, and a task gives
+		#'   the same result whichever other tasks run with it.
 		#' @param formulas \code{NULL} (default), a single formula (\code{~ .}), a
 		#'   single formula string (\code{"~ ."}), or a collection of either --
 		#'   including \code{c(~ 1, ~ .)}, which base R already returns as a plain
@@ -4549,19 +4781,15 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   once, ignoring \code{formulas}. Note this is a syntactic check
 		#'   (does the constructor accept one), not a semantic one (does the fit
 		#'   actually use it) -- some classes accept-and-ignore \code{model_formula}
-		#'   (e.g. \code{InferenceAllSimpleAverageDiff}'s unadjusted Welch's t-test);
-		#'   see \code{fix_inference_hierarchy.md}'s
-		#'   \code{adjusts_for_covariates} registry-metadata audit, which makes
-		#'   the \code{cov_model} column semantics-aware wherever that audit has
-		#'   landed.
+		#'   (e.g. \code{InferenceAllSimpleAverageDiff}'s unadjusted Welch's t-test).
 		#' @param methods \code{NULL} (default), a character vector of method
-		#'   sentinel strings, or (TODO-22) a named list, \code{sentinel} to a
+		#'   sentinel strings, or a named list mapping each \code{sentinel} to a
 		#'   character vector of requested \code{type} values, or \code{NULL},
 		#'   restricting which inference method(s) -- and, for the three
 		#'   resampling sentinels marked "typed" below, which resampling/CI-
 		#'   construction \code{type} flavor(s) -- get fit and reported per
-		#'   class. \code{NULL} considers every sentinel in
-		#'   \code{EDI_INFERENCE_SUITE_METHOD_SENTINELS}, and for each typed
+		#'   class. \code{NULL} considers every sentinel listed under
+		#'   \dQuote{Valid sentinels} below, and for each typed
 		#'   sentinel, every \code{type} value that class supports
 		#'   (queried at runtime via its own \code{get_supported_bootstrap_
 		#'   {pval,ci}_types()} / \code{get_supported_bayesian_bootstrap_
@@ -4690,9 +4918,6 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   consulted at runtime always comes from that class's own accessor
 		#'   (see the top of this section), so a class need not support every
 		#'   value listed.
-		#'   (\code{"likelihood_ratio"}/\code{"estimating_equation_likelihood_ratio"}
-		#'   are deliberately not separate sentinels -- both capabilities gate
-		#'   the exact same method pair \code{"lik_ratio"} above already covers.)
 		#'   For each class, only sentinels the class has \emph{any} CI or
 		#'   p-value capability for (among the requested \code{methods}) get a
 		#'   row; for a typed sentinel, one row per \code{type} that class
@@ -4746,6 +4971,24 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   of untracked file that can end up bundled into a source tarball
 		#'   (\code{R CMD build}) or committed by accident. Pass an explicit path
 		#'   (e.g. the current directory, or a temp directory) to write elsewhere.
+		#' @param r \code{NULL} (default: each method's own default, 501 today) or a
+		#'   positive integer: the number of draws for every randomization
+		#'   procedure in the run -- the randomization test and CI
+		#'   (\code{"rand"}, passed as their \code{r}) and the
+		#'   randomization-bootstrap test and CI (\code{"rand_bootstrap"}, passed
+		#'   as their \code{B}).
+		#' @param B \code{NULL} (default: each method's own default -- 501 for the
+		#'   nonparametric and Bayesian bootstrap, 199 for the parametric
+		#'   bootstrap) or a positive integer: the number of replicates for every
+		#'   bootstrap procedure in the run -- nonparametric (\code{"bootstrap"}),
+		#'   Bayesian (\code{"bayes_boot"}), parametric-bootstrap estimate
+		#'   (\code{"param_boot_direct"}) and parametric-bootstrap
+		#'   likelihood-ratio (\code{"param_boot"}) tests and CIs. The
+		#'   Monte-Carlo Bartlett factor (\code{"lik_ratio_bartlett_approx"}) keeps
+		#'   its own default. See \code{alpha} for the minimum \code{B} of the
+		#'   \code{"param_boot"} CI. A \code{B} below 5 (the bootstrap methods'
+		#'   \code{min_number_usable_samples}) errors before any fitting when the
+		#'   run includes one of these methods.
 		#' @param combined_evidence_estimands \code{NULL} (default: include every
 		#'   declared \code{estimand}), or a character vector of \code{estimand}
 		#'   values to restrict the Combined Evidence p-value/weights to.
@@ -4755,8 +4998,7 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#' @param combined_evidence_weighting One of \code{"estimand_grouped"}
 		#'   (default -- \code{w_i = 1 / (G * m_i)}), \code{"equal"} (flat
 		#'   \code{w_i = 1/k}), or \code{"custom"} (caller supplies
-		#'   \code{combined_evidence_weights}). See
-		#'   \code{inference_suite_inspect.md}'s TODO-15.
+		#'   \code{combined_evidence_weights}).
 		#' @param combined_evidence_weights Named numeric vector
 		#'   (\code{inference_class} name -> weight), required when and only
 		#'   when \code{combined_evidence_weighting = "custom"}. Names must be a
@@ -4768,7 +5010,21 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   sorted/grouped by \code{estimand} -- \code{NA_character_} last -- with a
 		#'   secondary sort by \code{inference_class}; includes the \code{weight}
 		#'   column driven by \code{combined_evidence_weighting}/
-		#'   \code{combined_evidence_estimands}), \code{combined_evidence}
+		#'   \code{combined_evidence_estimands}; followed by four procedure-validity
+		#'   columns read from the package's procedure-regime / convergence-rate
+		#'   registry: \code{regime} (\code{"asymptotic"} or \code{"finite_sample"}
+		#'   -- valid only as the effective sample size grows, or valid at every
+		#'   sample size by construction), \code{n_eff} (the effective-sample-size
+		#'   rule for this class, design and procedure and its realised value on
+		#'   this design's data, e.g. \code{"n_pairs = 25"}; \code{NA} for the value
+		#'   when the rule does not apply to the data), \code{size_order} (the
+		#'   expected order of the size / coverage error in \code{n_eff}, e.g.
+		#'   \code{"O(n_eff^-1)"}; \code{"exact"} for finite-sample procedures,
+		#'   \code{"O(1)"} when the error does not vanish, \code{"unknown"} when no
+		#'   rate is known) and \code{rate_basis} (why that order is believed:
+		#'   \code{"theory"}, \code{"literature"}, \code{"empirical"},
+		#'   \code{"assumed_default"} or \code{"unknown"}); all four are \code{NA}
+		#'   for a row with no registered procedure), \code{combined_evidence}
 		#'   (\code{list(pval, stat, method = "cauchy_combination", n_classes_used,
 		#'   n_estimand_groups, estimands_used, weighting, weights_used,
 		#'   classes_used)} -- the Cauchy-combination-test p-value/statistic
@@ -4777,38 +5033,48 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 		#'   row's \code{results} name, not \code{results_table$inference_class}
 		#'   directly, since that column can repeat under \code{formulas};
 		#'   \code{pval = stat = NA_real_} if fewer than 2 rows are usable),
-		#'   \code{design}, \code{alpha}, \code{unavailable_due_to_missing_packages},
+		#'   \code{design}, \code{alpha}, \code{resample_counts}
+		#'   (\code{list(r, B)} as passed, \code{NULL} entries meaning method
+		#'   defaults), \code{unavailable_due_to_missing_packages},
 		#'   \code{plots} (\code{list(ci_forest)}; \code{ci_forest} is a named list
 		#'   of one \pkg{gtable} grob per \code{estimand} -- the CI forest
 		#'   stacked over its \dQuote{Estimates} box-and-whisker subplot; draw
 		#'   with \code{grid::grid.draw()} or pass to \code{ggplot2::ggsave()} --
 		#'   possibly empty -- rather than a single plot, since the visualization
-		#'   is split one-per-estimand, per user request, 2026-08-19; the former
-		#'   separate \code{estimates} plot became that subplot, 2026-08-21),
+		#'   is split one-per-estimand),
 		#'   \code{files} (\code{list(html, pdf, json)}, each a
 		#'   path or \code{NULL}; \code{pdf} is one multi-page PDF with one page
 		#'   per estimand), \code{timestamp}, \code{total_secs}, and
 		#'   \code{edi_version}.
+		# History: the plot list became one-per-estimand per user request
+		# (2026-08-19), and the former separate `estimates` plot became the
+		# box-and-whisker subplot of each CI forest (2026-08-21).
 		run_all_inference = function(screen = TRUE, html = FALSE, alpha = 0.05, save_results_as_JSON = FALSE, plots = screen, pdf = FALSE,
 				classes = NULL, exclude_classes = character(), max_secs_per_class = NULL, num_cores = 1L, formulas = NULL,
 				methods = NULL, basic_bootstrap = FALSE, compute_conf_intervals = FALSE, output_dir = "~",
+				r = NULL, B = NULL,
 				combined_evidence_estimands = NULL,
 				combined_evidence_weighting = c("estimand_grouped", "equal", "custom"),
 				combined_evidence_weights = NULL) {
 			if (should_run_asserts()) {
 				assertFlag(screen)
 				assertFlag(html)
-				assertNumber(alpha, lower = 0, upper = 1)
+				assertNumber(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps)
 				assertFlag(compute_conf_intervals)
 				assertCharacter(output_dir, len = 1L, any.missing = FALSE)
 				assertFlag(save_results_as_JSON)
 				assertFlag(plots)
 				assertFlag(pdf)
 				assertFlag(basic_bootstrap)
-				assertCharacter(classes, null.ok = TRUE)
-				assertCharacter(exclude_classes)
-				assertNumber(max_secs_per_class, lower = 0, null.ok = TRUE)
+				assertCharacter(classes, any.missing = FALSE, null.ok = TRUE)
+				assertCharacter(exclude_classes, any.missing = FALSE)
+				# Inf allowed: same as NULL (no limit). 0 is not: setTimeLimit(elapsed = 0) means
+				# no limit while the fork dispatcher kills every task at once.
+				# checkmate-loose: Inf means no per-class time limit.
+				assertNumber(max_secs_per_class, lower = .Machine$double.xmin, null.ok = TRUE)
 				assertCount(num_cores, positive = TRUE)
+				assertCount(r, positive = TRUE, null.ok = TRUE)
+				assertCount(B, positive = TRUE, null.ok = TRUE)
 				if (!is.null(formulas)) {
 					formulas_check = if (inherits(formulas, "formula")) list(formulas) else as.list(formulas)
 					if (length(formulas_check) == 0L) {
@@ -4913,7 +5179,7 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 							"`combined_evidence_weights`, a named numeric vector (inference class name -> weight)."
 						)
 					}
-					assertNumeric(combined_evidence_weights, any.missing = FALSE)
+					assertNumeric(combined_evidence_weights, finite = TRUE, any.missing = FALSE)
 					if (any(combined_evidence_weights < 0)) {
 						stop("InferenceSuite$run_all_inference: `combined_evidence_weights` must be non-negative.")
 					}
@@ -4937,6 +5203,14 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 				exclude_comprehensive_slow_paths = use_default_method_selection,
 				response_type = response_type
 			)
+			resample_counts = list(r = if (is.null(r)) NULL else as.integer(r), B = if (is.null(B)) NULL else as.integer(B))
+			run_all_inference_check_param_boot_ci_B(tasks, alpha, compute_conf_intervals, resample_counts$B)
+			run_all_inference_check_min_usable_B(tasks, resample_counts$B)
+			# v1.0.6-TODO-219: each task runs from its own seed (drawn once from the
+			# caller's stream), so a seeded run is reproducible and the sequential and
+			# fork paths give the same results.
+			task_seeds = run_all_inference_task_seeds(vapply(tasks, `[[`, character(1L), "result_name"))
+			for (i in seq_along(tasks)) tasks[[i]]$seed = task_seeds[[i]]
 			n_total         = length(tasks)
 			t_start         = Sys.time()
 			results         = vector("list", n_total)
@@ -4957,7 +5231,7 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 				# copy-on-write, so this closure needs no clusterExport() --
 				# des_obj/alpha/etc. are already in its enclosing frame. Screen
 				# output cannot stream per-class as it completes here:
-				# clusterApply() is a single blocking call that returns only once
+				# run_all_inference_fork_dispatch() is a single blocking call that returns only once
 				# every worker has finished, so there is no meaningful per-row ETA
 				# to show (deliberate design decision, not an oversight -- see
 				# inference_suite_inspect.md's TODO-13).
@@ -4980,9 +5254,10 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 					if (!is.null(task$model_formula)) {
 						params$model_formula = task$model_formula
 					}
-					run_all_inference_one_class(
-						task$cls_name, des_obj, params, alpha, design_family, response_type, max_secs_per_class, task$method, task$type, compute_conf_intervals
-					)
+					run_all_inference_with_task_seed(task$seed, function() run_all_inference_one_class(
+						task$cls_name, des_obj, params, alpha, design_family, response_type, max_secs_per_class, task$method, task$type, compute_conf_intervals,
+						resample_counts
+					), des_obj)
 				}
 				# Internal test-only escape hatch (parallel_fork_cluster_test_
 				# safety.md's TODO-1): a real fork cluster is what's unsafe to
@@ -5044,9 +5319,10 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 					if (!is.null(task$model_formula)) {
 						params$model_formula = task$model_formula
 					}
-					results[[i]] = run_all_inference_one_class(
-						task$cls_name, des_obj, params, alpha, design_family, response_type, max_secs_per_class, task$method, task$type, compute_conf_intervals
-					)
+					results[[i]] = run_all_inference_with_task_seed(task$seed, function() run_all_inference_one_class(
+						task$cls_name, des_obj, params, alpha, design_family, response_type, max_secs_per_class, task$method, task$type, compute_conf_intervals,
+						resample_counts
+					), des_obj)
 					elapsed_secs_so_far[[i]] = results[[i]]$fit_secs
 					if (screen) {
 						cat("\r\033[K")
@@ -5077,16 +5353,22 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 				}
 			}
 			results_table = if (length(results)) {
+				# v1.0.6-TODO-292: a row with a NULL or length-0 field (e.g. a fork-timeout row with
+				# no tau) made data.frame() fail with "differing number of rows", losing every
+				# result; such a field becomes NA instead.
+				one = function(x, na) if (length(x) == 1L) x else na
 				do.call(rbind.data.frame, lapply(results, function(r) data.frame(
-					inference_class = r$inference_class, method = r$method, type = r$type %||% NA_character_,
-					cov_model = r$cov_model,
-					response_type = r$response_type,
-					design_family = r$design_family, likelihood_tier = r$likelihood_tier,
-					estimate = r$estimate, se = r$se,
-					ci_a = r$ci_a, ci_b = r$ci_b, ci_method = r$ci_method,
-					pval = r$pval, pval_method = r$pval_method, estimand = r$estimand, tau = r$tau,
-					fit_secs = r$fit_secs, warnings = r$warnings,
-					status = r$status, message = r$message,
+					inference_class = one(r$inference_class, NA_character_), method = one(r$method, NA_character_),
+					type = one(r$type, NA_character_),
+					cov_model = one(r$cov_model, NA_character_),
+					response_type = one(r$response_type, NA_character_),
+					design_family = one(r$design_family, NA_character_), likelihood_tier = one(r$likelihood_tier, NA_character_),
+					estimate = one(r$estimate, NA_real_), se = one(r$se, NA_real_),
+					ci_a = one(r$ci_a, NA_real_), ci_b = one(r$ci_b, NA_real_), ci_method = one(r$ci_method, NA_character_),
+					pval = one(r$pval, NA_real_), pval_method = one(r$pval_method, NA_character_),
+					estimand = one(r$estimand, NA_character_), tau = one(r$tau, NA_real_),
+					fit_secs = one(r$fit_secs, NA_real_), warnings = one(r$warnings, NA_character_),
+					status = one(r$status, NA_character_), message = one(r$message, NA_character_),
 					stringsAsFactors = FALSE
 				)))
 			} else {
@@ -5108,6 +5390,14 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 				results_table, combined_evidence_weighting,
 				estimands = combined_evidence_estimands, custom_weights = combined_evidence_weights
 			)
+			# v1.0.5 TODO-194: procedure-validity columns, appended after `weight` so
+			# every earlier column keeps its position and value. Read from the
+			# registry (inference_procedure_regime.R) on this design's realised data.
+			validity = edi_inference_validity_columns(des_obj, results_table$inference_class, results_table$method)
+			results_table$regime = validity$regime
+			results_table$n_eff = validity$n_eff
+			results_table$size_order = validity$size_order
+			results_table$rate_basis = validity$rate_basis
 			# `row_ids` (== `names(results)`) rather than `results_table$inference_class`
 			# because `formulas` can produce more than one row per class --
 			# `results`'s own "<class>[<formula>]" disambiguation is the only
@@ -5142,6 +5432,7 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 					design_class = class(des_obj)[[1L]], n = des_obj$get_n()
 				),
 				alpha = alpha,
+				resample_counts = resample_counts,
 				unavailable_due_to_missing_packages = self$unavailable_due_to_missing_packages,
 				combined_evidence = list(
 					pval = combined$pval,
@@ -5216,6 +5507,8 @@ InferenceSuite = R6::R6Class("InferenceSuite",
 	)
 )
 
+#' Print an InferenceSuite results table
+#'
 #' Prints the results table from an \code{\link[EDI:InferenceSuite]{InferenceSuite}}
 #' \code{run_all_inference()} call -- the same table \code{screen = TRUE} prints during
 #' the call itself, so a user who assigned the return value and later types its name
@@ -5250,7 +5543,7 @@ print.EDIInferenceSuiteResults = function(x, ...) {
 
 #' Summarizes an \code{\link[EDI:InferenceSuite]{InferenceSuite}} \code{run_all_inference()}
 #' result: counts by \code{status}, the estimate range across \code{status == "ok"}
-#' classes, and how many reject at \code{alpha}.
+#' classes, and how many reject at \code{alpha}
 #' @param object An \code{EDIInferenceSuiteResults} object, as returned by
 #'   \code{InferenceSuite$run_all_inference()}.
 #' @param ... Ignored; present for S3 consistency with the generic.

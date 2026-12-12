@@ -45,7 +45,7 @@ design_seed_reproducibility_cases = list(
 	DesignFixedBernoulli = function(seed)
 		run_fixed_design_for_seed_test(DesignFixedBernoulli$new(n = n, response_type = "continuous", seed = seed), X),
 	DesignFixedRerandomization = function(seed)
-		run_fixed_design_for_seed_test(DesignFixedRerandomization$new(n = n, response_type = "continuous", seed = seed), X),
+		run_fixed_design_for_seed_test(DesignFixedRerandomization$new(n = n, response_type = "continuous", obj_val_cutoff = Inf, seed = seed), X),
 	DesignFixedBlocking = function(seed)
 		run_fixed_design_for_seed_test(
 			DesignFixedBlocking$new(n = n, response_type = "continuous", strata_cols = "strata",
@@ -145,6 +145,7 @@ for (design_name in names(design_seed_reproducibility_cases)) {
 		this_name = design_name
 		build = design_seed_reproducibility_cases[[this_name]]
 		test_that(paste(this_name, "draw reproducibility matches its seed_reproducible_draw metadata"), {
+			if (identical(this_name, "DesignFixedOptimalBlocks")) skip_if_not_installed("anticlust")
 			metadata = EDI:::get_design_class_metadata(this_name)
 			if (isTRUE(metadata$seed_reproducible_draw_requires_single_thread)) {
 				skip_if_not(identical(EDI:::get_num_cores(), 1L), "package-level core count was not at its default of 1")
@@ -161,3 +162,95 @@ for (design_name in names(design_seed_reproducibility_cases)) {
 		})
 	})
 }
+
+test_that("every registry design that promises seeded draws is invariant across core counts", {
+	skip_on_cran()
+	available_cores = parallel::detectCores(logical = TRUE)
+	if (is.na(available_cores) || available_cores < 2L) {
+		skip("fewer than 2 logical cores available")
+	}
+	old_cores = EDI:::get_num_cores()
+	on.exit(EDI:::set_package_threads(old_cores), add = TRUE)
+
+	registry = EDI:::design_class_registry_as_list()
+	# Observational designs accept a user-supplied w and have no draw path; the
+	# registry's TRUE value describes seed behavior if a draw existed, not a
+	# promise that these classes generate assignments.
+	no_draw_designs = c("ObservationalDesign", "ObservationalDesignBlocks", "ObservationalDesignMatching")
+	reproducible = setdiff(
+		names(Filter(function(metadata) isTRUE(metadata$seed_reproducible_draw), registry)),
+		no_draw_designs
+	)
+	expect_true(all(reproducible %in% names(design_seed_reproducibility_cases)))
+	draw_at = function(build, cores) {
+		EDI:::set_package_threads(cores)
+		set.seed(20261013L)
+		build(20261013L)
+	}
+
+	for (name in reproducible) {
+		metadata = registry[[name]]
+		packages = metadata$required_packages
+		if (is.null(packages)) packages = character()
+		if (length(packages) && !all(vapply(packages, requireNamespace, logical(1), quietly = TRUE))) next
+
+		build = design_seed_reproducibility_cases[[name]]
+		w1 = draw_at(build, 1L)
+		for (cores in c(2L, if (available_cores >= 4L) 4L)) {
+			w = draw_at(build, cores)
+			expect_identical(w1, w, info = paste(name, cores, "cores"))
+			if (cores == 4L) {
+				expect_identical(w, draw_at(build, 4L), info = paste(name, "4-core repeat"))
+			}
+		}
+	}
+})
+
+test_that("seeded randomization p-values for thread-sensitive designs are core-invariant", {
+	skip_on_cran()
+	if (!requireNamespace("nbpMatching", quietly = TRUE)) skip("requires nbpMatching")
+	# R CMD check --as-cran sets _R_CHECK_LIMIT_CORES_, under which parallel
+	# refuses more than 2 simultaneous processes (makeForkCluster then fails
+	# with "4 simultaneous processes spawned"), so compare 1 vs 2 cores there.
+	cores_limited = nzchar(Sys.getenv("_R_CHECK_LIMIT_CORES_")) &&
+		!tolower(Sys.getenv("_R_CHECK_LIMIT_CORES_")) %in% c("false", "0")
+	many_cores = if (cores_limited) 2L else 4L
+	available_cores = parallel::detectCores(logical = TRUE)
+	if (is.na(available_cores) || available_cores < many_cores) skip(paste0("fewer than ", many_cores, " logical cores available"))
+	old_cores = EDI:::get_num_cores()
+	on.exit(EDI:::set_num_cores(old_cores), add = TRUE)
+	n_test = 12L
+	set.seed(20261014L)
+	X_test = data.frame(x1 = rnorm(n_test), x2 = rnorm(n_test))
+	epsilon = rnorm(n_test)
+	seed = 20261015L
+	design_names = c(
+		"DesignFixedGreedy", "DesignFixedGreedyDOptimal",
+		"DesignFixedMatchingGreedyPairSwitching", "DesignFixedRerandomization"
+	)
+	build = function(name, cores) {
+		EDI:::set_num_cores(cores)
+		set.seed(seed)
+		des = switch(name,
+			DesignFixedGreedy = DesignFixedGreedy$new(n = n_test, response_type = "continuous", seed = seed, verbose = FALSE),
+			DesignFixedGreedyDOptimal = DesignFixedGreedyDOptimal$new(n = n_test, response_type = "continuous", seed = seed, verbose = FALSE),
+			DesignFixedMatchingGreedyPairSwitching = DesignFixedMatchingGreedyPairSwitching$new(n = n_test, response_type = "continuous", seed = seed, verbose = FALSE),
+			DesignFixedRerandomization = DesignFixedRerandomization$new(n = n_test, response_type = "continuous", obj_val_cutoff = 0.35, seed = seed, verbose = FALSE)
+		)
+		des$add_all_subjects_to_experiment(X_test)
+		des$assign_w_to_all_subjects()
+		w = as.numeric(des$get_w())
+		des$add_all_subject_responses(0.5 * w + 0.2 * X_test$x1 - 0.1 * X_test$x2 + epsilon)
+		inf = InferenceContinOLS$new(des, verbose = FALSE)
+		inf$num_cores = cores
+		inf$set_seed(seed + 1L)
+		as.numeric(inf$compute_rand_two_sided_pval(r = 51L, show_progress = FALSE))
+	}
+
+	for (name in design_names) {
+		p1 = build(name, 1L)
+		p_many = build(name, many_cores)
+		expect_true(is.finite(p1), info = paste(name, "one-core p-value is finite"))
+		expect_identical(p1, p_many, info = paste(name, "randomization p-value at 1/", many_cores, " cores"))
+	}
+})

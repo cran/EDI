@@ -23,7 +23,7 @@ uses the Lee-Wei-Amato (1992) cluster-robust sandwich (treating each matched
 pair as an independent cluster of correlated failure times), while reservoir
 subjects are analyzed with a standard (independent-subjects) Cox partial
 likelihood; the two log-hazard-ratio estimates are then combined by
-inverse-variance weighting. \code{likelihood_tier = "partial"} (Cox partial
+inverse-variance weighting. It has \code{likelihood_tier = "partial"} (Cox partial
 likelihood), but likelihood-ratio/score/gradient tests are not exposed on
 this IVWC compound (only on the
 \code{\link[EDI:InferenceSurvivalKKLWACoxPHOneLik]{OneLik}} sibling, which
@@ -64,7 +64,7 @@ inf$compute_estimate()
 }
 }
 \references{
-Lee, E. W., Wei, L. J., and Amato, D. A. (1992). "Cox-Type
+Lee, E. W., Wei, L. J., Amato, D. A., and Leurgans, S. (1992). "Cox-Type
   Regression Analysis for Large Numbers of Small Groups of Correlated
   Failure Time Observations." In \emph{Survival Analysis: State of the Art},
   237-247. Springer. \doi{10.1007/978-94-015-7983-4_14}
@@ -84,6 +84,7 @@ Lee, E. W., Wei, L. J., and Amato, D. A. (1992). "Cox-Type
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -93,15 +94,20 @@ Lee, E. W., Wei, L. J., and Amato, D. A. (1992). "Cox-Type
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -172,7 +178,8 @@ values. Runs serially. Default \code{FALSE}.}
   na.rm = TRUE,
   show_progress = TRUE,
   permutations = NULL,
-  zero_one_logit_clamp = .Machine$double.eps
+  zero_one_logit_clamp = .Machine$double.eps,
+  alternative = "two.sided"
 )}
     \if{html}{\out{</div>}}
   }
@@ -192,6 +199,18 @@ values. Runs serially. Default \code{FALSE}.}
       \item{\code{permutations}}{Pre-computed permutations.}
       \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
       \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
+      \item{\code{alternative}}{\code{"two.sided"} (default), \code{"greater"} or \code{"less"}; use
+\code{"greater"} for a non-negative, one-tailed-by-construction statistic.
+The observed allocation counts as one of the \eqn{B} finite draws: two-sided is
+\eqn{\min(1, 2(1 + \min(b_{\ge}, b_{\le}))/(1 + B))}{min(1, 2 (1 + min(b_ge, b_le)) / (1 + B))}
+(doubled smaller tail, smallest value \eqn{2/(B + 1)}); \code{"greater"} is
+\eqn{(1 + b_{\ge})/(1 + B)}{(1 + b_ge) / (1 + B)} (smallest \eqn{1/(B + 1)}), where
+\eqn{b_{\ge}}{b_ge} and \eqn{b_{\le}}{b_le} count the draws at least as large / as
+small as the observed statistic. This exact Monte Carlo p-value (Phipson and Smyth
+2010) has size at most \eqn{\alpha} and is never 0; the realized allocation is never
+counted twice (a seeded design's replay of it is skipped, a full enumeration's copy
+removed); see
+\code{InferenceRand$compute_rand_two_sided_pval()}.}
     }
     \if{html}{\out{</div>}}
   }

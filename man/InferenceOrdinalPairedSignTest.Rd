@@ -21,18 +21,44 @@ within-pair test, unlike the IVWC-style classes elsewhere in the KK family
 that combine matched-pair and reservoir information.
 \code{likelihood_tier = "none"} (\code{supports_likelihood_tests()} is hard
 \code{FALSE}): only Wald inference on the proportion scale is exposed.
-Bootstrap and jackknife are deliberately unsupported and throw explicit
-errors (see \code{approximate_bootstrap_distribution_beta_hat_T()} and
-\code{approximate_jackknife_distribution_beta_hat_T()}), since subject-level
-resampling or deletion would violate the matched-pair design's dependence
-structure; randomization inference (\code{compute_rand_two_sided_pval()})
-remains available since it permutes treatment assignment within the design's
-own randomization mechanism rather than resampling subjects. Requires a KK
+Bootstrap and jackknife are supported and respect the matched-pair
+structure: the nonparametric bootstrap
+(\code{approximate_bootstrap_distribution_beta_hat_T()}) resamples matched
+pairs and reservoir subjects rather than individual subjects, the Bayesian
+bootstrap reweights each pair's vote
+(\code{compute_estimate_with_bootstrap_weights()}), and the jackknife deletes
+whole matched sets by default. Randomization inference
+(\code{compute_rand_two_sided_pval()}) is also available. Requires a KK
 matching-on-the-fly design (\code{DesignSeqOneByOneKK14}/\code{KK21}) or
 \code{DesignFixedBinaryMatch}; a design with no discordant (untied) pairs is
 cached as nonestimable for the standard error (point estimate \code{0}) or
 fully nonestimable, per \code{harden}.
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab matched pairs \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab matched pairs \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab matched pairs \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab matched pairs \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab matched pairs \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab matched pairs \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+}
+
 \examples{
 set.seed(1)
 x_dat <- data.frame(
@@ -58,6 +84,22 @@ Dixon, W. J., and Mood, A. M. (1946). "The Statistical Sign
   allocation with higher power and efficiency." \emph{Biometrics}, 70(2),
   378-388, \doi{10.1111/biom.12148}, for the KK matching-on-the-fly design
   this class is built for.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 \href{https://en.wikipedia.org/wiki/Sign_test}{Sign test}
@@ -80,20 +122,26 @@ Dixon, W. J., and Mood, A. M. (1946). "The Statistical Sign
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -141,7 +189,9 @@ design's imputed covariates.}
       \item{\code{r}}{Number of randomization draws.}
       \item{\code{delta}}{Null treatment effect.}
       \item{\code{transform_responses}}{Optional response transformation.}
-      \item{\code{na.rm}}{Whether to drop non-finite draws.}
+      \item{\code{na.rm}}{Drop non-finite draws. They are always dropped (\code{na.rm = FALSE} does not keep
+them); at least \eqn{\max(10, \lfloor r/10 \rfloor)}{max(10, floor(r/10))} finite draws are
+required, otherwise \code{NA}. See \code{InferenceRand$compute_rand_two_sided_pval()}.}
       \item{\code{show_progress}}{Whether to show a progress bar.}
       \item{\code{permutations}}{Optional pre-computed permutations.}
       \item{\code{zero_one_logit_clamp}}{Clamp for logit transforms.}
@@ -188,8 +238,10 @@ cache only the point estimate.}
   the higher response, using the mean bootstrap weight of the pair's two
   rows; \eqn{\hat\beta_T^{(w)}} is the weighted proportion of
   treatment-favoring pairs minus \code{0.5}. No standard error is
-  computed (\code{s_beta_hat_T} is always \code{NA}). Pairs with no
-  discordant (untied) weighted votes are cached as nonestimable.
+  computed (\code{s_beta_hat_T} is always \code{NA}). With no matched
+  pairs the estimate is cached as nonestimable; when no pair casts a
+  discordant (untied) weighted vote the estimate is \code{0} with an
+  \code{NA} standard error.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceOrdinalPairedSignTest$compute_estimate_with_bootstrap_weights(

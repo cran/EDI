@@ -24,10 +24,15 @@ test_that("Different designs work with continuous response", {
 	}
 })
 
-test_that("KK14 with Morrison works", {
+# morrison = TRUE is reserved and not implemented (v1.0.6-TODO-46): it warns and runs the
+# standard KK14 schedule, so the design must still work end to end.
+test_that("KK14 with morrison = TRUE warns that it is not implemented and still works", {
 	n <- 20
 	p <- 2
-	des <- DesignSeqOneByOneKK14$new(response_type = "continuous", n = n, morrison = TRUE, p = p)
+	expect_warning(
+		des <- DesignSeqOneByOneKK14$new(response_type = "continuous", n = n, morrison = TRUE, p = p),
+		"morrison = TRUE is not implemented"
+	)
 	set.seed(1)
 	for (i in 1:n) {
 	des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1), x2 = rnorm(1)))
@@ -96,7 +101,113 @@ test_that("Generated permutations support randomization p-values", {
 	expect_true(pval >= 0 && pval <= 1)
 })
 
+test_that("KK21 stepwise randomization draws replay outcome-adaptive matching when not conditioning on ws", {
+	set.seed(5301)
+	n <- 48L
+	x <- data.frame(x1 = rnorm(n))
+	y_by_type <- list(
+		incidence = rbinom(n, 1, plogis(-0.3 + 0.5 * x$x1)),
+		continuous = 0.5 * x$x1 + rnorm(n),
+		count = rpois(n, exp(0.2 + 0.3 * x$x1))
+	)
+
+	for (response_type in names(y_by_type)) {
+		des <- DesignSeqOneByOneKK21stepwise$new(
+			n = n, response_type = response_type, num_boot = 20L, verbose = FALSE,
+			condition_on_ws_for_rand_tests = FALSE
+		)
+		for (i in seq_len(n)) {
+			des$add_one_subject_to_experiment_and_assign(x[i, , drop = FALSE])
+			des$add_one_subject_response(i, y = y_by_type[[response_type]][i])
+		}
+		priv <- des$.__enclos_env__$private
+		state <- list(
+			t = priv$t, w = priv$w, m = priv$m, y = priv$y,
+			y_L = priv$y_L, y_R = priv$y_R,
+			covariate_weights = priv$covariate_weights,
+			iteration_weights = priv$iteration_weights
+		)
+		observed_pairs <- split(which(priv$m > 0), priv$m[priv$m > 0])
+		expect_true(any(lengths(observed_pairs) == 2L), info = response_type)
+
+		set.seed(5302)
+		draws <- des$draw_ws_according_to_design(40L)
+		expect_equal(dim(draws), c(n, 40L), info = response_type)
+		expect_true(all(draws %in% 0:1), info = response_type)
+		# The inherited KK14 implementation conditioned every draw on the one
+		# realized pair structure, forcing each observed pair to remain opposite.
+		# KK21 weights depend on earlier outcomes/assignments, so faithful replay
+		# must allow at least one realized pair to cease being a pair in another draw.
+		pair_opposite_in_every_draw <- vapply(
+			observed_pairs[lengths(observed_pairs) == 2L],
+			function(ii) all(colSums(draws[ii, , drop = FALSE]) == 1),
+			logical(1)
+		)
+		expect_false(all(pair_opposite_in_every_draw), info = response_type)
+
+		expect_identical(priv$t, state$t, info = response_type)
+		expect_identical(priv$w, state$w, info = response_type)
+		expect_identical(priv$m, state$m, info = response_type)
+		expect_identical(priv$y, state$y, info = response_type)
+		expect_identical(priv$y_L, state$y_L, info = response_type)
+		expect_identical(priv$y_R, state$y_R, info = response_type)
+		expect_identical(priv$covariate_weights, state$covariate_weights, info = response_type)
+		expect_identical(priv$iteration_weights, state$iteration_weights, info = response_type)
+	}
+})
+
+test_that("KK21 randomization draws condition on the realized pairs", {
+	set.seed(5303)
+	n <- 48L
+	x <- data.frame(x1 = rnorm(n))
+	y <- 0.5 * x$x1 + rnorm(n)
+	des <- DesignSeqOneByOneKK21$new(n = n, response_type = "continuous", num_boot = 20L, verbose = FALSE)
+	for (i in seq_len(n)) {
+		des$add_one_subject_to_experiment_and_assign(x[i, , drop = FALSE])
+		des$add_one_subject_response(i, y = y[i])
+	}
+	m <- des$.__enclos_env__$private$m
+	observed_pairs <- split(which(m > 0), m[m > 0])
+	expect_true(length(observed_pairs) > 0L)
+
+	draws <- des$draw_ws_according_to_design(40L)
+	expect_equal(dim(draws), c(n, 40L))
+	expect_true(all(draws %in% 0:1))
+	# KK21's marginal weights do not depend on w, so under the sharp null the
+	# realized pairs are invariant and every draw keeps each pair opposite.
+	for (ii in observed_pairs) {
+		expect_true(all(colSums(draws[ii, , drop = FALSE]) == 1))
+	}
+	# reservoir subjects are still randomized independently
+	expect_true(any(apply(draws[m == 0, , drop = FALSE], 1, function(z) length(unique(z)) > 1)))
+})
+
+test_that("KK21 stepwise randomization draws condition on the realized pairs by default", {
+	set.seed(5304)
+	n <- 48L
+	x <- data.frame(x1 = rnorm(n))
+	y <- 0.5 * x$x1 + rnorm(n)
+	des <- DesignSeqOneByOneKK21stepwise$new(n = n, response_type = "continuous", num_boot = 20L, verbose = FALSE)
+	for (i in seq_len(n)) {
+		des$add_one_subject_to_experiment_and_assign(x[i, , drop = FALSE])
+		des$add_one_subject_response(i, y = y[i])
+	}
+	m <- des$.__enclos_env__$private$m
+	observed_pairs <- split(which(m > 0), m[m > 0])
+	expect_true(length(observed_pairs) > 0L)
+
+	draws <- des$draw_ws_according_to_design(40L)
+	expect_equal(dim(draws), c(n, 40L))
+	expect_true(all(draws %in% 0:1))
+	for (ii in observed_pairs) {
+		expect_true(all(colSums(draws[ii, , drop = FALSE]) == 1))
+	}
+	expect_true(any(apply(draws[m == 0, , drop = FALSE], 1, function(z) length(unique(z)) > 1)))
+	expect_identical(des$.__enclos_env__$private$m, m)
+})
+
 test_that("KK designs with KK inference work", {
+	skip_if_not_installed("nbpMatching")
 	n <- 30
 	designs <- list(
 	KK14 = DesignSeqOneByOneKK14$new(response_type = "continuous", n = n),

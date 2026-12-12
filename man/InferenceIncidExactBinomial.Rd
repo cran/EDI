@@ -18,13 +18,15 @@ the point estimate is the Haldane-Anscombe continuity-corrected log odds
 ratio \eqn{\log\left((d_+ + 0.5)/(d_- + 0.5)\right)}; the confidence interval
 inverts the exact (Clopper-Pearson) binomial confidence interval for
 \eqn{d_+ / (d_+ + d_-)} against \eqn{1/2} (via \code{stats::binom.test}) onto
-the log-odds scale; and the two-sided p-value is an exact binomial test of
-\eqn{d_+} vs. \eqn{d_-} (via \code{zhang_exact_binom_pval_cpp}) against a
-null log odds ratio. This class is available for
+the log-odds scale. Its two-sided p-value uses the corresponding equal-tail
+(central) exact binomial rule against a null log odds ratio, so the interval
+and test invert one another for every null value. This class is available for
 \code{DesignFixedBinaryMatch} and KK matching-on-the-fly designs. For KK
 designs, only the matched-pair data are used and the reservoir is ignored.
-If there are no matched pairs, or no discordant pairs, the relevant
-quantities are reported as non-estimable rather than as \code{NaN}/\code{Inf}.
+If there are no matched pairs, \code{compute_estimate()} returns \code{NA}
+and marks the estimate non-estimable. The exact confidence interval and
+p-value methods stop with an error when there are no matched pairs or no
+discordant pairs.
 
 Initialize exact matched-pair binomial inference for
   incidence outcomes. Requires \code{des_obj} to be
@@ -36,6 +38,20 @@ Computes the Haldane-Anscombe continuity-corrected
   from the discordant matched-pair counts (see class documentation for
   the full model). \code{NA} if there are no matched pairs.
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{exact} \tab finite sample \tab exact \tab events \tab regular \tab theory \tab [LehmannRomano2005]}
+}
+
 \examples{
 \donttest{
 seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'incidence')
@@ -47,12 +63,17 @@ inf = InferenceIncidExactBinomial$new(seq_des)
 inf$compute_estimate()
 }
 }
+\references{
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+}
 \section{Super class}{
 \code{\link[EDI:Inference]{Inference}} -> \code{InferenceIncidExactBinomial}
 }
 \section{Methods}{
 \subsection{Public methods}{
   \itemize{
+    \item \href{#method-InferenceIncidExactBinomial-compute_exact_confidence_interval}{\code{InferenceIncidExactBinomial$compute_exact_confidence_interval()}}
+    \item \href{#method-InferenceIncidExactBinomial-compute_exact_two_sided_pval_for_treatment_effect}{\code{InferenceIncidExactBinomial$compute_exact_two_sided_pval_for_treatment_effect()}}
     \item \href{#method-InferenceIncidExactBinomial-initialize}{\code{InferenceIncidExactBinomial$new()}}
     \item \href{#method-InferenceIncidExactBinomial-compute_estimate}{\code{InferenceIncidExactBinomial$compute_estimate()}}
     \item \href{#method-InferenceIncidExactBinomial-clone}{\code{InferenceIncidExactBinomial$clone()}}
@@ -61,27 +82,100 @@ inf$compute_estimate()
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
-  <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
 </ul>
 </details>}}
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceIncidExactBinomial-compute_exact_confidence_interval"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceIncidExactBinomial-compute_exact_confidence_interval}{}}}
+\subsection{\code{InferenceIncidExactBinomial$compute_exact_confidence_interval()}}{
+  Exact confidence interval for the log odds ratio from the
+  discordant matched pairs: the Clopper-Pearson interval
+  (\code{\link[stats]{binom.test}}) for the share of discordant pairs in which
+  the treated member has the event, mapped to the log-odds scale with
+  \code{qlogis()}.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceIncidExactBinomial$compute_exact_confidence_interval(
+  alpha = 0.05,
+  pval_epsilon = 0.005,
+  type = NULL,
+  args_for_type = NULL
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{alpha}}{Significance level; the interval has level \code{1 - alpha}.}
+      \item{\code{pval_epsilon}}{Accepted for interface compatibility and ignored: the
+interval is closed form, so any value gives the same interval.}
+      \item{\code{type}}{Exact inference type; only \code{"Binomial"} (the default) is accepted.}
+      \item{\code{args_for_type}}{Optional list keyed by type; \code{list(Binomial = list())}
+is the only valid form and has no settings.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A length-2 numeric vector of lower and upper bounds.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceIncidExactBinomial-compute_exact_two_sided_pval_for_treatment_effect"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceIncidExactBinomial-compute_exact_two_sided_pval_for_treatment_effect}{}}}
+\subsection{\code{InferenceIncidExactBinomial$compute_exact_two_sided_pval_for_treatment_effect()}}{
+  Exact equal-tail binomial p-value for \eqn{H_0:} log odds ratio
+  \eqn{= \delta}, computed on the discordant matched pairs with success
+  probability \code{plogis(delta)}; it is the test that
+  \code{$compute_exact_confidence_interval()} inverts.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceIncidExactBinomial$compute_exact_two_sided_pval_for_treatment_effect(
+  delta = 0,
+  type = NULL,
+  args_for_type = NULL
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{delta}}{Null log odds ratio. Default \code{0}.}
+      \item{\code{type}}{Exact inference type; only \code{"Binomial"} (the default) is accepted.}
+      \item{\code{args_for_type}}{Optional list keyed by type; \code{list(Binomial = list())}
+is the only valid form and has no settings.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A two-sided p-value. With no matched pair or no discordant pair the
+  method stops with an error.
+  }
+}
+
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-InferenceIncidExactBinomial-initialize"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceIncidExactBinomial-initialize}{}}}

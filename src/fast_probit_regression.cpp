@@ -80,6 +80,27 @@ public:
         grad.noalias() = -m_X.transpose() * gen_res;
         return f;
     }
+
+    // v1.0.6-TODO-169 (PATCHED, needs owner build): Fisher information X'WX,
+    // used by the shared L-BFGS finish (lbfgs_finish_with_newton_decrement in
+    // _helper_functions_core.h) for its scale-aware convergence rule and
+    // Fisher-scoring polish. Without it the wrapper falls back to a central
+    // difference of the gradient, which is useless at age + 1e5 (the step is
+    // 1e-4 * |beta_j|), and the early relative-decrease stop stood
+    // (treatment -0.149 vs the MLE -0.311).
+    Eigen::MatrixXd hessian(const Eigen::VectorXd& beta) {
+        const Eigen::VectorXd eta = m_X * beta + m_eta_fixed;
+        Eigen::VectorXd w(m_n);
+        for (int i = 0; i < m_n; ++i) {
+            const double ei = eta[i];
+            const double wi = m_use_weights ? m_weights[i] : 1.0;
+            const double phi = dnorm_fast(ei);
+            const double Phi = pnorm_fast(ei);
+            const double vm = std::max(1e-15, Phi * (1.0 - Phi));
+            w[i] = wi * (phi * phi / vm);
+        }
+        return m_X.transpose() * w.asDiagonal() * m_X;
+    }
 };
 
 } // namespace
@@ -102,6 +123,9 @@ ModelResult fast_probit_regression_internal(
 
     const int n = X_eigen.rows();
     const int p = X_eigen.cols();
+    if (optimization_alg != "lbfgs") {
+        require_square_matrix(warm_start_fisher_info, p, "warm_start_fisher_info");
+    }
     const bool use_weights = (weights_eigen.size() == n);
     FixedParamSpec fixed_spec = make_fixed_param_spec(p, fixed_idx, fixed_values);
     const int p_free = static_cast<int>(fixed_spec.free_idx.size());
@@ -223,12 +247,46 @@ ModelResult fast_probit_regression_internal(
         // the template's analysis.
         res.gradient_norm = last_grad_norm;
         res.converged = (last_grad_norm < tol);
+        // v1.0.6-TODO-170 (2026-11-20; PATCHED, needs owner build): scale-aware
+        // fallback, as in the logistic IRLS. With a large-scale or offset
+        // covariate (colon age + 1e5) the fit reaches the optimum but rounding
+        // keeps |score| above the absolute tol, and InferenceIncidProbitRegr then
+        // dropped covariates. When the gradient test fails, the fit is still
+        // converged if the Newton decrement score' (X'WX)^{-1} score at the
+        // returned beta is within glm()'s relative deviance tolerance
+        // (newton_decrement_converged() in _helper_functions_core.h). Not when
+        // some row with positive weight has |eta| >= 8 (pnorm_fast()'s clamp,
+        // where the likelihood is flat: separation or a runaway step), so those
+        // keep the gradient verdict. Coefficients are unchanged.
+        if (!res.converged && p_free > 0 && beta_free.allFinite()) {
+            const Eigen::VectorXd eta_c = X_free * beta_free + eta_fixed;
+            Eigen::VectorXd gen_res_c(n), w_c(n);
+            bool clamped = !eta_c.allFinite();
+            double nl_c = 0.0;
+            for (int i = 0; i < n && !clamped; ++i) {
+                const double wi = use_weights ? weights_eigen[i] : 1.0;
+                const double ei = eta_c[i];
+                if (wi > 0.0 && std::fabs(ei) >= 8.0) { clamped = true; break; }
+                const double phi = dnorm_fast(ei);
+                const double Phi = pnorm_fast(ei);
+                const double Phi_inv = 1.0 - Phi;
+                const double vm = std::max(1e-15, Phi * Phi_inv);
+                w_c[i] = wi * (phi * phi / vm);
+                gen_res_c[i] = wi * probit_gen_residual_optimized(y_eigen[i], phi, Phi, Phi_inv);
+                if (wi > 0.0) nl_c -= wi * (y_eigen[i] > 0.5 ? std::log(Phi) : std::log1p(-Phi));
+            }
+            if (!clamped) {
+                Eigen::VectorXd score_c(p_free);
+                Eigen::MatrixXd info_c(p_free, p_free);
+                score_weighted_crossprod_colwise_assign(X_free, gen_res_c, w_c, score_c, info_c);
+                res.converged = newton_decrement_converged(score_c, info_c, nl_c, tol);
+            }
+        }
         res.hit_iteration_cap = (res.num_iter >= maxit) && !res.converged;
         // Reuses XtWX (free-parameter-space, before the zero-padding
         // expand_free_covariance below would introduce for any fixed
         // parameters) -- no new computation (optimizer_diagnostics_report.md
         // TODO-1).
-        set_min_eigenvalue_if_suspect(XtWX, res);
         res.mu = mu;
         res.XtWX = expand_free_covariance(p, fixed_spec, XtWX, false);
         res.score = expand_free_params(score_free, Eigen::VectorXd::Zero(p), fixed_spec);
@@ -243,7 +301,35 @@ ModelResult fast_probit_regression_internal(
     }
 
     res.b = expand_free_params(beta_free, beta_start, fixed_spec);
-    
+
+    // TODO-181 (a) (v1.0.5, 2026-10-31): a fit is converged only if it is
+    // finite and not saturated against the data. pnorm_fast() is clamped at
+    // |eta| >= 8 (and dnorm_fast underflows to 0 for |eta| > ~38), so past
+    // that point the computed likelihood is flat and the score is exactly 0:
+    // an IRLS overshoot (or an absurd warm start, e.g. intercept 460900 stored
+    // by an earlier InferenceIncidProbitRegr null refit) "converged" there with
+    // gradient_norm = 0. A row whose observed outcome has fitted probability
+    // inside the clamp (y = 1 with eta <= -8, y = 0 with eta >= 8) cannot sit
+    // at a genuine maximum, so such a fit now reports converged = FALSE.
+    // Rows saturated in the direction of their own outcome (separation) are
+    // not affected, and neither is any fit with all |eta| < 8.
+    if (res.converged) {
+        constexpr double kProbitClampEta = 8.0;  // pnorm_fast()'s clamp
+        bool saturated = !res.b.allFinite() || !std::isfinite(res.neg_ll);
+        if (!saturated) {
+            const Eigen::VectorXd eta_chk = X_eigen * res.b;
+            for (int i = 0; i < n && !saturated; ++i) {
+                if (use_weights && !(weights_eigen[i] > 0.0)) continue;
+                const double ei = eta_chk[i];
+                if (!std::isfinite(ei) ||
+                    (y_eigen[i] > 0.5 ? ei <= -kProbitClampEta : ei >= kProbitClampEta)) {
+                    saturated = true;
+                }
+            }
+        }
+        if (saturated) res.converged = false;
+    }
+
     if (!estimate_only) {
         const Eigen::VectorXd eta = X_eigen * res.b;
         if (res.mu.size() == 0) {
@@ -264,9 +350,8 @@ ModelResult fast_probit_regression_internal(
             // above); this is the full-parameter-space information matrix
             // (not a fixed-padded expansion, so safe to use directly)
             // computed from the LBFGS-fitted res.b -- reused rather than
-            // requiring ProbitLbfgsObjective to implement .hessian()
+            // requiring a separate Fisher-information pass in the L-BFGS driver
             // (optimizer_diagnostics_report.md TODO-1).
-            set_min_eigenvalue_if_suspect(res.XtWX, res);
         }
         if (res.score.size() == 0) {
             Eigen::VectorXd full_gen_res(n);
@@ -365,7 +450,8 @@ Eigen::MatrixXd get_probit_regression_hessian_cpp( const Eigen::Map<Eigen::Matri
 //' @param warm_start_beta Optional starting values for coefficients \eqn{\beta}. If
 //'   provided, \code{smart_cold_start} is ignored.
 //' @param smart_cold_start Logical. If \code{TRUE} (the default) and no
-//'   \code{warm_start_beta} is supplied, use an OLS-based initial guess (see Details).
+//'   \code{warm_start_beta} is supplied, use an OLS-based initial guess (see the section
+//'   "Fixed parameters, warm starts").
 //' @param maxit Maximum number of iterations (IRLS path only).
 //' @param tol Convergence tolerance.
 //' @param fixed_idx Optional indices of fixed parameters.
@@ -373,13 +459,14 @@ Eigen::MatrixXd get_probit_regression_hessian_cpp( const Eigen::Map<Eigen::Matri
 //' @param optimization_alg Optimization algorithm: any value other than
 //'   \code{"lbfgs"} runs IRLS (default \code{"irls"}); \code{"lbfgs"} runs direct
 //'   likelihood minimization.
-//' @param warm_start_weights Accepted but unused; see Details.
+//' @param warm_start_weights Accepted but unused; see the section "Fixed parameters,
+//'   warm starts".
 //' @param warm_start_fisher_info Optional initial curvature matrix for the first
 //'   IRLS iteration (IRLS path only).
 //' @param estimate_only If \code{TRUE}, skip the post-fit weight/curvature computation
-//'   and return only \code{b}, \code{converged}, and \code{iterations}.
+//'   and return only \code{b}, \code{converged}, and \code{num_iter}.
 //' @return If \code{estimate_only = TRUE}: a list with \code{b}, \code{converged},
-//'   \code{iterations}. Otherwise: a list additionally containing \code{w} (the final
+//'   \code{num_iter}. Otherwise: a list additionally containing \code{w} (the final
 //'   probit IRLS working weights, evaluated at the fitted \eqn{\hat\beta} regardless of
 //'   which \code{optimization_alg} was used), \code{fisher_information} (\eqn{X^\top W X}
 //'   at those weights), \code{score}, and \code{neg_ll} (the negative log-likelihood).
@@ -509,7 +596,7 @@ List fast_probit_regression_weighted_cpp(const Eigen::Map<Eigen::MatrixXd>& X, S
 //'   W X} curvature matrix; \code{information_type} is always \code{"fisher"}),
 //'   \code{hessian} (the negative of that same matrix), \code{neg_loglik}/\code{neg_ll}
 //'   (two aliases for the negative log-likelihood), \code{loglik} (\code{-neg_ll}, or
-//'   \code{NA} if non-finite), \code{converged}, and \code{iterations}.
+//'   \code{NA} if non-finite), \code{converged}, and \code{num_iter}.
 //' @seealso \code{\link{fast_probit_regression_cpp}} for the estimate-only-capable variant
 //'   and full model documentation.
 //' @export

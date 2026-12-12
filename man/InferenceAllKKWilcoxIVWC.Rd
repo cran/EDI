@@ -30,10 +30,6 @@ its jackknife methods all report explicit non-estimability rather than
 computing a (statistically unreliable) delete-1 jackknife of the
 Hodges-Lehmann functional.
 
-Override to avoid O(n^2) per-resample HL computation during the bootstrap warm-start
-inside compute_rand_confidence_interval. The asymptotic MLE CI is a perfectly
-adequate starting bound for the bisection and is computed in O(1).
-
 Initialize KK inverse-variance combined Wilcoxon inference
   and prepare matched/reservoir rank-based components used by
   \code{\link[EDI:InferenceAllKKWilcoxIVWC]{InferenceAllKKWilcoxIVWC}}.
@@ -113,17 +109,20 @@ Reports the jackknife-Wald confidence interval as
   \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.
 }
 \details{
+\strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
+
 For matched pairs, \eqn{\hat\beta_m} is the Hodges-Lehmann
   estimate from a Wilcoxon \strong{signed-rank} test on the within-pair
   differences (\code{stats::wilcox.test(diffs, conf.int = TRUE)}'s
   \code{estimate}, the median of the Walsh averages
-  \eqn{(d_i + d_j)/2}), with variance estimated as the sample variance of
-  those Walsh averages divided by the number of pairs \eqn{m}. For
+  \eqn{(d_i + d_j)/2}), with normal-model calibrated variance
+  \eqn{(2\pi/3)\operatorname{Var}(\text{Walsh})/m}. For
   reservoir (unmatched) subjects, \eqn{\hat\beta_r} is the
   Hodges-Lehmann estimate from a Wilcoxon \strong{rank-sum} test between
   treated and control reservoir responses (median of all pairwise
-  differences \eqn{y_{T,i} - y_{C,j}}), with an analogous
-  pairwise-difference-variance-based estimate. When both sub-estimates
+  differences \eqn{y_{T,i} - y_{C,j}}), with normal-model calibrated
+  variance \eqn{\pi\operatorname{Var}(Y_T-Y_C)(n_T+n_C)/(6n_Tn_C)}.
+  When both sub-estimates
   are usable, the compound estimate is the inverse-variance-weighted
   combination
   \deqn{\hat\beta_T = w^* \hat\beta_m + (1-w^*)\, \hat\beta_r, \qquad
@@ -157,8 +156,6 @@ Hodges, J. L., and Lehmann, E. L. (1963). "Estimates of Location
   efficiency." \emph{Biometrics}, 70(2), 378-388, \doi{10.1111/biom.12148},
   for the KK matching-on-the-fly design and the inverse-variance combination
   of matched-pair and reservoir estimates.
-
-\strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 }
 \section{Super class}{
 \code{\link[EDI:Inference]{Inference}} -> \code{InferenceAllKKWilcoxIVWC}
@@ -166,7 +163,6 @@ Hodges, J. L., and Lehmann, E. L. (1963). "Estimates of Location
 \section{Methods}{
 \subsection{Public methods}{
   \itemize{
-    \item \href{#method-InferenceAllKKWilcoxIVWC-compute_bootstrap_confidence_interval}{\code{InferenceAllKKWilcoxIVWC$compute_bootstrap_confidence_interval()}}
     \item \href{#method-InferenceAllKKWilcoxIVWC-initialize}{\code{InferenceAllKKWilcoxIVWC$new()}}
     \item \href{#method-InferenceAllKKWilcoxIVWC-compute_estimate}{\code{InferenceAllKKWilcoxIVWC$compute_estimate()}}
     \item \href{#method-InferenceAllKKWilcoxIVWC-compute_asymp_confidence_interval}{\code{InferenceAllKKWilcoxIVWC$compute_asymp_confidence_interval()}}
@@ -182,50 +178,31 @@ Hodges, J. L., and Lehmann, E. L. (1963). "Estimates of Location
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
 </ul>
 </details>}}
-\if{html}{\out{<hr>}}
-\if{html}{\out{<a id="method-InferenceAllKKWilcoxIVWC-compute_bootstrap_confidence_interval"></a>}}
-\if{latex}{\out{\hypertarget{method-InferenceAllKKWilcoxIVWC-compute_bootstrap_confidence_interval}{}}}
-\subsection{\code{InferenceAllKKWilcoxIVWC$compute_bootstrap_confidence_interval()}}{
-  \subsection{Usage}{
-    \if{html}{\out{<div class="r">}}
-    \preformatted{InferenceAllKKWilcoxIVWC$compute_bootstrap_confidence_interval(
-  alpha = 0.05,
-  ...
-)}
-    \if{html}{\out{</div>}}
-  }
-  \subsection{Arguments}{
-    \if{html}{\out{<div class="arguments">}}
-    \describe{
-      \item{\code{alpha}}{The confidence level. Default is 0.05.}
-      \item{\code{alpha}}{The confidence level in the computed confidence
-interval is 1 - \code{alpha}. The default is 0.05.}
-      \item{\code{alpha}}{Significance level. Default 0.05.}
-      \item{\code{...}}{Additional arguments passed to super.}
-    }
-    \if{html}{\out{</div>}}
-  }
-}
-
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-InferenceAllKKWilcoxIVWC-initialize"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceAllKKWilcoxIVWC-initialize}{}}}
@@ -267,7 +244,8 @@ design's imputed covariates.}
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{estimate_only}}{If TRUE, skip variance component calculations.}
+      \item{\code{estimate_only}}{If TRUE, omit only the final combined standard error;
+component variances are still fitted because they determine IVWC weights.}
     }
     \if{html}{\out{</div>}}
   }
@@ -285,7 +263,6 @@ design's imputed covariates.}
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{alpha}}{The confidence level. Default is 0.05.}
       \item{\code{alpha}}{The confidence level in the computed confidence
 interval is 1 - \code{alpha}. The default is 0.05.}
       \item{\code{alpha}}{Significance level. Default 0.05.}
@@ -423,7 +400,6 @@ treatment effect at all this is set to zero (the default).}
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{alpha}}{The confidence level. Default is 0.05.}
       \item{\code{alpha}}{The confidence level in the computed confidence
 interval is 1 - \code{alpha}. The default is 0.05.}
       \item{\code{alpha}}{Significance level. Default 0.05.}

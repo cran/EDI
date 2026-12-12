@@ -18,15 +18,21 @@ a file only the raw results are available; parameter annotation columns will be
 empty strings.
 }
 \examples{
-\donttest{
 sim <- SimulationFramework$new(
   response_type = "continuous",
   design_classes_and_params = list(DesignFixedBernoulli),
   inference_classes_and_params = list(InferenceAllSimpleAverageDiff),
+  inference_types_and_params = list(
+    asymp_ci = list(),
+    asymp_pval = list(),
+    boot_ci = list(type = "percentile"),
+    boot_pval = list(type = "percentile")
+  ),
   n = 20L, Nrep_W = 5L, betaT = 1,
   results_filename = tempfile(fileext = ".csv"),
   verbose = FALSE, continue_from_last_result_row = FALSE
 )
+\donttest{
 sim$run()
 report <- SimulationFrameworkReport$new(sim)
 report$get_results()
@@ -63,11 +69,14 @@ report$summarize()
       \item{\code{sim_or_filename}}{Either a completed \code{SimulationFramework} object
 or a character string giving the path to a \code{.csv} or \code{.csv.bz2}
 results file written by \code{SimulationFramework}.}
-      \item{\code{alpha}}{Numeric in \eqn{(0,1)}.  Significance level for coverage and
-power calculations.  When \code{sim_or_filename} is a
-\code{SimulationFramework} object and \code{alpha} is \code{NULL}
-(default), the framework's own alpha is used.  When loading from a file,
-defaults to \code{0.05}.}
+      \item{\code{alpha}}{Numeric in \eqn{(0,1)}.  Significance level for the power and
+size calculations (a p-value below \code{alpha} rejects).  When
+\code{sim_or_filename} is a \code{SimulationFramework} object and
+\code{alpha} is \code{NULL} (default), the framework's own alpha is used.
+Coverage (and \code{coverage_pval}, the test of coverage
+\eqn{= 1 - \alpha}) always uses the alpha the confidence intervals were
+built at, the framework's, whatever \code{alpha} is given here.  When
+loading from a file, defaults to \code{0.05} and is used for both.}
     }
     \if{html}{\out{</div>}}
   }
@@ -86,6 +95,16 @@ defaults to \code{0.05}.}
   \subsection{Returns}{
     A \code{data.table} with one row per
   (replication, design, inference class, inference type).
+  Its \code{simulation_mode} column records which custom data-generating
+  hooks of the \code{SimulationFramework} were active for that row:
+  \code{"standard"} (none), \code{"custom_dgp"}, or a \code{"+"}-joined
+  combination of \code{"crdg"} (\code{custom_replication_data_generator}),
+  \code{"catn"} (\code{custom_apply_treatment_and_noise}) and
+  \code{"cte"} (\code{make_estimand_fn}), e.g. \code{"crdg+catn+cte"}.
+  \code{$summarize()} groups by this column, and for any mode other than
+  \code{"standard"} it decides whether a cell is a null (size) or an
+  alternative (power) cell from the mean \code{true_estimand} instead of
+  from \code{betaT}.
   }
 }
 
@@ -120,7 +139,8 @@ defaults to \code{0.05}.}
   \subsection{Returns}{
     A \code{data.table} with one row per unique
   (response_type, cond_exp_func_model, n, p, betaT, design, inference,
-  inference_type) combination.  Columns include \code{MSE},
+  inference_type, simulation_mode) combination (\code{simulation_mode}
+  only when the results carry that column; see \code{$get_results()}).  Columns include \code{MSE},
   \code{coverage}, \code{ci_length}, and \code{coverage_pval} (when CI
   types were run; \code{coverage_pval} is the exact two-sided binomial
   test p-value of H0: true coverage = 1 - alpha),

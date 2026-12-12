@@ -8,7 +8,12 @@ A new \code{InferenceIncidExactZhang} object.
 
 The treatment estimate.
 
-A confidence interval.
+A confidence interval. When the matched pairs and the reservoir
+  point to incompatible effects, the combined test can reject every log
+  odds ratio at level \code{alpha}; the confidence set is then empty and
+  both bounds are \code{NA}, with the reason
+  \code{"exact_ci_empty_acceptance_set"} recorded and an
+  \code{edi_procedure_na_warning}.
 }
 \description{
 Performs exact inference for a binary (incidence) outcome that
@@ -39,19 +44,61 @@ Requires a Bernoulli-capable or matching-capable design.
 
 Initialize exact Zhang combined-test incidence inference.
   Requires \code{des_obj} to be Bernoulli-capable or
-  matching-capable, an uncensored incidence response.
+  matching-capable, with an uncensored incidence response.
 
 Computes the Haldane-Anscombe continuity-corrected log odds
   ratio \eqn{\log\left((n_{11}+0.5)(n_{00}+0.5) /
   \left((n_{10}+0.5)(n_{01}+0.5)\right)\right)} from the pooled
   \eqn{2\times2} table across all subjects (matched and reservoir
   combined) — see class documentation for the full combined-test model.
+  On a matching design this estimate is not the quantity the exact
+  confidence interval inverts (that uses only the discordant pairs and the
+  reservoir), so it is not guaranteed to lie inside that interval.
 
 Computes an exact confidence interval for the log odds
-  ratio by bisection-inverting the combined matched-pairs +
-  Fisher-exact p-value (see class documentation for the full
-  combination methodology).
+  ratio by inverting the combined matched-pairs + Fisher-exact p-value
+  (see class documentation for the full combination methodology). The
+  combined p-value is not monotone in the log odds ratio, so the set it
+  accepts can have gaps; the interval returned is the convex hull of that
+  set, the smallest interval containing every log odds ratio the test does
+  not reject (Blaker 2000; Fay 2010). On a matching design the interval is
+  not guaranteed to contain \code{compute_estimate()}, which uses the
+  pooled table over all subjects.
 }
+\details{
+Both component p-values are two-sided "minimum likelihood" exact p-values
+(as in \code{stats::binom.test} and \code{stats::fisher.test}), which jump
+wherever another outcome ties the observed one in probability, so the
+combined p-value is not monotone in the log odds ratio and the set of values
+the test accepts can have gaps. The confidence interval is the convex hull
+of that set: the smallest interval containing every log odds ratio whose
+combined p-value is at least \code{alpha}. This is the usual convention for
+inverting such tests (Blaker 2000; Fay 2010); it can be slightly
+conservative, and it keeps the interval consistent with the test (a value
+the test accepts is never outside the interval). An endpoint that falls on
+one of these jumps is reported at the jump itself, where the test accepts.
+
+On a matching design the point estimate and the exact confidence interval
+are different quantities: the estimate is the log odds ratio of the pooled
+table over all subjects, while the interval inverts the combined test, which
+uses only the discordant matched pairs and the reservoir table. The estimate
+therefore is not guaranteed to lie inside the exact confidence interval,
+although it usually does.
+}
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{exact} \tab finite sample \tab exact \tab events \tab regular \tab theory \tab [LehmannRomano2005]}
+}
+
 \examples{
 seq_des = DesignSeqOneByOneKK14$new(n = 20, response_type = 'incidence')
 for (i in 1:20) {
@@ -62,12 +109,23 @@ inf = InferenceIncidExactZhang$new(seq_des)
 inf$compute_estimate()
 inf$compute_exact_two_sided_pval_for_treatment_effect()
 }
+\references{
+Blaker, H. (2000). Confidence curves and improved exact confidence intervals
+for discrete distributions. \emph{Canadian Journal of Statistics}, 28(4),
+783--798. \doi{10.2307/3315916}
+
+Fay, M. P. (2010). Two-sided exact tests and matching confidence intervals for
+discrete data. \emph{The R Journal}, 2(1), 53--58. \doi{10.32614/RJ-2010-008}
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+}
 \section{Super class}{
 \code{\link[EDI:Inference]{Inference}} -> \code{InferenceIncidExactZhang}
 }
 \section{Methods}{
 \subsection{Public methods}{
   \itemize{
+    \item \href{#method-InferenceIncidExactZhang-compute_exact_two_sided_pval_for_treatment_effect}{\code{InferenceIncidExactZhang$compute_exact_two_sided_pval_for_treatment_effect()}}
     \item \href{#method-InferenceIncidExactZhang-initialize}{\code{InferenceIncidExactZhang$new()}}
     \item \href{#method-InferenceIncidExactZhang-compute_estimate}{\code{InferenceIncidExactZhang$compute_estimate()}}
     \item \href{#method-InferenceIncidExactZhang-compute_exact_confidence_interval}{\code{InferenceIncidExactZhang$compute_exact_confidence_interval()}}
@@ -77,26 +135,64 @@ inf$compute_exact_two_sided_pval_for_treatment_effect()
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
-  <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
 </ul>
 </details>}}
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceIncidExactZhang-compute_exact_two_sided_pval_for_treatment_effect"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceIncidExactZhang-compute_exact_two_sided_pval_for_treatment_effect}{}}}
+\subsection{\code{InferenceIncidExactZhang$compute_exact_two_sided_pval_for_treatment_effect()}}{
+  Exact combined two-sided p-value for \eqn{H_0:} log odds ratio
+  \eqn{= \delta}, combining the matched-pairs and reservoir exact tests as
+  described in the class documentation.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceIncidExactZhang$compute_exact_two_sided_pval_for_treatment_effect(
+  delta = 0,
+  type = NULL,
+  args_for_type = NULL
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{delta}}{Null log odds ratio. Default \code{0}.}
+      \item{\code{type}}{Exact inference type; only \code{"Zhang"} (the default) is accepted.}
+      \item{\code{args_for_type}}{Optional list keyed by type, e.g.
+\code{list(Zhang = list(combination_method = "Stouffer"))};
+\code{combination_method} is \code{"Fisher"} (default), \code{"Stouffer"} or
+\code{"min_p"}.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A two-sided p-value.
+  }
+}
+
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-InferenceIncidExactZhang-initialize"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceIncidExactZhang-initialize}{}}}
@@ -153,7 +249,7 @@ always cheap to compute; there is no separate variance step to skip).}
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceIncidExactZhang$compute_exact_confidence_interval(
   alpha = 0.05,
-  pval_epsilon = 0.005,
+  pval_epsilon = 1e-06,
   type = NULL,
   args_for_type = NULL
 )}
@@ -163,7 +259,8 @@ always cheap to compute; there is no separate variance step to skip).}
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{alpha}}{Significance level.}
-      \item{\code{pval_epsilon}}{Bisection tolerance for the inversion routine.}
+      \item{\code{pval_epsilon}}{Bisection tolerance for the inversion routine, on the
+log odds ratio scale (capped at \code{1e-6}).}
       \item{\code{type}}{Exact inference type; only \code{"Zhang"} (the default) is supported.}
       \item{\code{args_for_type}}{Optional arguments keyed by exact type; recognizes
 \code{combination_method} (\code{"Fisher"} (default), \code{"Stouffer"},

@@ -20,6 +20,7 @@
 #'   University Press. \doi{10.1017/CBO9780511754098}
 #'
 #' @examples
+#' if (requireNamespace("quantreg", quietly = TRUE)) {
 #' \donttest{
 #' seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'proportion')
 #' for (i in 1:10) {
@@ -29,6 +30,8 @@
 #' inf = InferencePropKKQuantileRegrOneLik$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' }
+#' @eval rd_small_sample_section("InferencePropKKQuantileRegrOneLik")
 #' @export
 # Migrated 2026-08-18 (fix_inference_hierarchy.md "Full-Likelihood
 # Estimators" / "KK And IVWC Estimators"): formerly a thin R6 leaf on the
@@ -40,7 +43,13 @@
 InferencePropKKQuantileRegrOneLik = define_inference_class(
 	classname = "InferencePropKKQuantileRegrOneLik",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "KKQuantileRegrOneLik"),
+	components = c(
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"KKQuantileRegrOneLik"
+	),
 	metadata = list(likelihood_tier = "none"),
 	overrides = list(
 		public = c(
@@ -50,7 +59,6 @@ InferencePropKKQuantileRegrOneLik = define_inference_class(
 			"compute_estimate_with_bootstrap_weights",
 			"compute_asymp_confidence_interval",
 			"compute_asymp_two_sided_pval",
-			"compute_rand_confidence_interval",
 			"approximate_bootstrap_distribution_beta_hat_T"
 		),
 		private = c(

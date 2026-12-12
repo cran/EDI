@@ -20,8 +20,8 @@ ContinKKRobustRegrOneLikSource = list(
 		#'   \code{\link[EDI:InferenceContinKKRobustRegrOneLik]{InferenceContinKKRobustRegrOneLik}}.
 		#' @param des_obj  	A DesignSeqOneByOne object (must be a KK design).
 		#' @param method  		Robust-regression fitting method for `MASS::rlm`; one of `"M"` or `"MM"`.
-		#' @param maxit  		Maximum number of robust-regression iterations. If `NULL`, a
-		#'   data-adaptive default is chosen at fit time.
+		#' @param maxit  		Maximum number of robust-regression iterations. If `NULL`, 100
+		#'   (a safety cap: fits stop as soon as the `acc` convergence test passes).
 		#' @param acc  			Convergence tolerance for `MASS::rlm`. If `NULL`, a
 		#'   data-adaptive default is chosen at fit time.
 		#' @param start_with_ols  Whether to compute an OLS warm start and pass it to `MASS::rlm`
@@ -39,7 +39,7 @@ ContinKKRobustRegrOneLikSource = list(
 				assertResponseType(des_obj$get_response_type(), "continuous")
 				assertChoice(method, c("M", "MM"))
 				if (!is.null(maxit)) assertCount(maxit, positive = TRUE)
-				if (!is.null(acc)) assertNumeric(acc, lower = .Machine$double.xmin, upper = 1)
+				if (!is.null(acc)) assertNumeric(acc, len = 1, lower = .Machine$double.xmin, upper = 1, any.missing = FALSE)
 				assertFlag(start_with_ols)
 				assertFlag(use_rcpp)
 				assertFormula(model_formula, null.ok = TRUE)
@@ -71,9 +71,8 @@ ContinKKRobustRegrOneLikSource = list(
 		#'   difference rows stacked with reservoir rows, analogous to
 		#'   \code{\link[EDI:InferenceContinKKOLSOneLik]{InferenceContinKKOLSOneLik}}'s stacked OLS
 		#'   design but with a robust M/MM objective in place of least squares.
-		#' @param estimate_only If \code{TRUE}, skip variance-component calculations and use the
-		#'   faster \code{"M"} robust estimator regardless of the \code{method}
-		#'   argument passed at construction time.
+		#' @param estimate_only If \code{TRUE}, skip variance-component calculations while
+		#'   retaining the \code{method} argument passed at construction time.
 		#' @return Numeric scalar treatment-effect estimate on the outcome's natural scale.
 		compute_estimate = function(estimate_only = FALSE){
 			private$fit_combined(estimate_only = estimate_only)
@@ -124,7 +123,7 @@ ContinKKRobustRegrOneLikSource = list(
 		#'   nonestimable.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$fit_combined()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -139,7 +138,7 @@ ContinKKRobustRegrOneLikSource = list(
 		#' @return Numeric scalar p-value in \eqn{[0, 1]}, or \code{NA_real_} if nonestimable.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$fit_combined()
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
@@ -154,7 +153,7 @@ ContinKKRobustRegrOneLikSource = list(
 		#'   nonestimable.
 		compute_wald_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$fit_combined()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -168,7 +167,7 @@ ContinKKRobustRegrOneLikSource = list(
 		#' @return Numeric scalar p-value in \eqn{[0, 1]}, or \code{NA_real_} if nonestimable.
 		compute_wald_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$fit_combined()
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
@@ -204,15 +203,15 @@ ContinKKRobustRegrOneLikSource = list(
 		
 		# reduce_design_matrix_once() is inherited from InferenceMixinKKPassThroughCompound.
 		resolve_rlm_control = function(X){
-			p = ncol(X)
+			# The iteration cap is only a safeguard: converged fits stop at `acc`
+			# (MASS::rlm's relative residual-change test, which the Rcpp kernel
+			# uses too for method = "M"). The old p-dependent caps of 10/15/20
+			# (start_with_ols) were below rlm's own default of 20, and M-estimation
+			# with the MAD scale re-estimated every iteration needed up to 26
+			# iterations on a 20-subject reservoir with outliers, so rlm stopped
+			# unconverged and the fit came back NA (v1.0.6-TODO-50).
 			maxit = private$rlm_maxit
-			if (is.null(maxit)) {
-				maxit = if (isTRUE(private$rlm_start_with_ols)) {
-					if (p <= 3L) 10L else if (p <= 10L) 15L else 20L
-				} else {
-					if (p <= 3L) 15L else if (p <= 10L) 20L else 25L
-				}
-			}
+			if (is.null(maxit)) maxit = 100L
 			acc = private$rlm_acc
 			if (is.null(acc)) {
 				acc = if (isTRUE(private$rlm_start_with_ols)) 1e-4 else 1e-3
@@ -232,12 +231,18 @@ ContinKKRobustRegrOneLikSource = list(
 			private$fit_combined(estimate_only = FALSE)
 			private$cached_values$df %||% NA_real_
 		},
-		# estimate_only = TRUE forces "M" (fast, no LQS phase) and skips summary().
+		# estimate_only skips standard-error work but must retain the configured
+		# estimator: randomization draws are compared with the observed statistic.
 		fit_rlm = function(X, y, j_treat, estimate_only = FALSE){
 			if (nrow(X) <= ncol(X)) return(NULL)
+			# fast_robust_regression_cpp() silently returns a 0 coefficient on
+			# non-finite input (2026-10-23, TODO-18 C1: NA pair differences from a
+			# stale FixedBinaryMatch replay pairing gave an all-zero BRT null).
+			# Non-finite rows mean the fit is not estimable, never beta = 0.
+			if (any(!is.finite(y)) || any(!is.finite(X))) return(NULL)
 			ctrl = private$resolve_rlm_control(X)
 			if (private$use_rcpp) {
-				method_to_try = if (estimate_only || isTRUE(private$rlm_force_M)) "M" else private$rlm_method
+				method_to_try = if (isTRUE(private$rlm_force_M)) "M" else private$rlm_method
 				start_coef = NULL
 				if (isTRUE(private$rlm_start_with_ols)) {
 					start_coef = tryCatch(as.numeric(stats::coef(stats::lm.fit(x = X, y = y))), error = function(e) NULL)
@@ -260,6 +265,9 @@ ContinKKRobustRegrOneLikSource = list(
 					error = function(e) NULL
 				)
 				if (is.null(fit)) return(NULL)
+				# Same rule as the MASS::rlm path below: a fit that has not converged
+				# within maxit is nonestimable (v1.0.6-TODO-50).
+				if (!isTRUE(fit$converged)) return(NULL)
 				coef_vec = as.numeric(fit$coefficients)
 				if (length(coef_vec) < j_treat || !is.finite(coef_vec[j_treat])) return(NULL)
 				beta = coef_vec[j_treat]
@@ -301,8 +309,9 @@ ContinKKRobustRegrOneLikSource = list(
 					list(mod = mod, nonconverged = nonconverged)
 				}, error = function(e) e)
 			}
-			# When only the point estimate is needed, skip the expensive MM/LQS phase.
-			method_to_try = if (estimate_only || isTRUE(private$rlm_force_M)) "M" else private$rlm_method
+			# Skip only summary/SE work for point estimates, not the configured MM
+			# fit itself: it defines the observed randomization statistic.
+			method_to_try = if (isTRUE(private$rlm_force_M)) "M" else private$rlm_method
 			start_coef = NULL
 			if (isTRUE(private$rlm_start_with_ols)) {
 				start_coef = tryCatch(as.numeric(stats::coef(stats::lm.fit(x = X, y = y))), error = function(e) NULL)
@@ -375,7 +384,7 @@ ContinKKRobustRegrOneLikSource = list(
 			nRC = KKstats$nRC
 			nR  = nRT + nRC
 			if (m > 0 && nRT > 0 && nRC > 0){
-				if (ncol(as.matrix(private$X)) > 0){
+				if (ncol(as.matrix(private$get_X())) > 0){
 					Xd_full = as.matrix(KKstats$X_matched_diffs_full)
 					p = ncol(Xd_full)
 				} else {
@@ -389,12 +398,12 @@ ContinKKRobustRegrOneLikSource = list(
 				y_comb = c(KKstats$y_matched_diffs, KKstats$y_reservoir)
 				j_treat = 2L
 			} else if (m > 0){
-				Xd = if (ncol(as.matrix(private$X)) > 0) as.matrix(KKstats$X_matched_diffs) else matrix(nrow = m, ncol = 0L)
+				Xd = if (ncol(as.matrix(private$get_X())) > 0) as.matrix(KKstats$X_matched_diffs) else matrix(nrow = m, ncol = 0L)
 				X_comb = if (ncol(Xd) > 0L) cbind(1, Xd) else matrix(1, nrow = m, ncol = 1L)
 				y_comb = KKstats$y_matched_diffs
 				j_treat = 1L
 			} else if (nRT > 0 && nRC > 0){
-				X_r = if (ncol(as.matrix(private$X)) > 0) as.matrix(KKstats$X_reservoir) else matrix(nrow = nR, ncol = 0L)
+				X_r = if (ncol(as.matrix(private$get_X())) > 0) as.matrix(KKstats$X_reservoir) else matrix(nrow = nR, ncol = 0L)
 				X_comb = if (ncol(X_r) > 0L) cbind(rep(1, nR), KKstats$w_reservoir, X_r) else cbind(rep(1, nR), KKstats$w_reservoir)
 				y_comb = KKstats$y_reservoir
 				j_treat = 2L
@@ -437,7 +446,7 @@ ContinKKRobustRegrOneLikSource = list(
 			nR  = nRT + nRC
 			kk_w = kk_pair_and_reservoir_bootstrap_weights(private, row_weights)
 			if (m > 0 && nRT > 0 && nRC > 0){
-				if (ncol(as.matrix(private$X)) > 0){
+				if (ncol(as.matrix(private$get_X())) > 0){
 					Xd_full = as.matrix(KKstats$X_matched_diffs_full)
 					p = ncol(Xd_full)
 				} else {
@@ -452,13 +461,13 @@ ContinKKRobustRegrOneLikSource = list(
 				w_comb = c(kk_w$pair_weights, kk_w$reservoir_weights)
 				j_treat = 2L
 			} else if (m > 0){
-				Xd = if (ncol(as.matrix(private$X)) > 0) as.matrix(KKstats$X_matched_diffs) else matrix(nrow = m, ncol = 0L)
+				Xd = if (ncol(as.matrix(private$get_X())) > 0) as.matrix(KKstats$X_matched_diffs) else matrix(nrow = m, ncol = 0L)
 				X_comb = if (ncol(Xd) > 0L) cbind(1, Xd) else matrix(1, nrow = m, ncol = 1L)
 				y_comb = KKstats$y_matched_diffs
 				w_comb = kk_w$pair_weights
 				j_treat = 1L
 			} else if (nRT > 0 && nRC > 0){
-				X_r = if (ncol(as.matrix(private$X)) > 0) as.matrix(KKstats$X_reservoir) else matrix(nrow = nR, ncol = 0L)
+				X_r = if (ncol(as.matrix(private$get_X())) > 0) as.matrix(KKstats$X_reservoir) else matrix(nrow = nR, ncol = 0L)
 				X_comb = if (ncol(X_r) > 0L) cbind(rep(1, nR), KKstats$w_reservoir, X_r) else cbind(rep(1, nR), KKstats$w_reservoir)
 				y_comb = KKstats$y_reservoir
 				w_comb = kk_w$reservoir_weights
@@ -471,6 +480,9 @@ ContinKKRobustRegrOneLikSource = list(
 			X_comb = X_comb[ok, , drop = FALSE]
 			y_comb = y_comb[ok]
 			w_comb = w_comb[ok]
+			# Non-finite covariates would reach fast_robust_regression_cpp(), which
+			# silently returns a 0 coefficient on them (2026-10-23, TODO-131).
+			if (any(!is.finite(X_comb))) return(NA_real_)
 			reduced = private$reduce_design_matrix_once(X_comb, j_treat, cache_key = "kk_robust_combined_reduced_design_weighted")
 			X_comb = reduced$X
 			j_treat = reduced$j_treat
@@ -481,8 +493,12 @@ ContinKKRobustRegrOneLikSource = list(
 				sw = sqrt(w_comb)
 				Xs = X_comb * sw
 				ys = as.numeric(y_comb * sw)
+				# Bootstrap replicates must target the same configured robust
+				# estimator as the observed fit.  A prior full-fit fallback to M is
+				# retained deliberately, because that is then the observed estimator.
+				method_to_try = if (isTRUE(private$rlm_force_M)) "M" else private$rlm_method
 				fit_cpp = tryCatch(
-					fast_robust_regression_cpp(X = Xs, y = ys, method = "M", j = j_treat, maxit = 20L, tol = 1e-4, estimate_only = estimate_only),
+					fast_robust_regression_cpp(X = Xs, y = ys, method = method_to_try, j = j_treat, maxit = 20L, tol = 1e-4, estimate_only = estimate_only),
 					error = function(e) NULL
 				)
 				if (!is.null(fit_cpp)) {
@@ -503,8 +519,9 @@ ContinKKRobustRegrOneLikSource = list(
 					}
 				}
 			}
+			method_to_try = if (isTRUE(private$rlm_force_M)) "M" else private$rlm_method
 			fit = tryCatch(
-				suppressWarnings(MASS::rlm(x = X_comb, y = y_comb, weights = w_comb, method = "M", maxit = 20L, acc = 1e-4)),
+				suppressWarnings(MASS::rlm(x = X_comb, y = y_comb, weights = w_comb, method = method_to_try, maxit = 20L, acc = 1e-4)),
 				error = function(e) NULL
 			)
 			coef_vec = tryCatch(as.numeric(stats::coef(fit)), error = function(e) NULL)
@@ -572,6 +589,13 @@ ContinKKRobustRegrOneLikSource = list(
 #' design. Robust regression trades some efficiency under exactly-Gaussian
 #' errors for resistance to outliers and heavy tails.
 #'
+#' \strong{Small samples.} With covariate adjustment at n = 50, the Wald test
+#' can reject a true null up to about 9\% of the time at a nominal 5\% level
+#' (intervals can cover as little as about 91\%), since its normal reference
+#' is only an asymptotic approximation. The excess shrinks as n grows and is
+#' close to nominal by n = 200. With samples this small, use a larger sample
+#' or a randomization or bootstrap test.
+#'
 #' @references
 #' Kapelner, A. and Krieger, A. M. (2014). Matching on-the-fly: Sequential
 #' allocation with higher power and efficiency. \emph{Biometrics}, 70(2),
@@ -582,6 +606,7 @@ ContinKKRobustRegrOneLikSource = list(
 #'   one-likelihood combined-fit approach. Analogous Python API:
 #'   \href{https://www.statsmodels.org/stable/rlm.html}{statsmodels RLM}.
 #'
+#' @eval rd_small_sample_section("InferenceContinKKRobustRegrOneLik")
 #' @export
 # Migrated 2026-08-18 (fix_inference_hierarchy.md "Quasi And Robust
 # Estimators" / "KK And IVWC Estimators"): see
@@ -589,7 +614,14 @@ ContinKKRobustRegrOneLikSource = list(
 InferenceContinKKRobustRegrOneLik = define_inference_class(
 	classname = "InferenceContinKKRobustRegrOneLik",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "ContinKKRobustRegrOneLik"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"ContinKKRobustRegrOneLik"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other continuous KK migration this stretch (RandCI's Zhang dispatch

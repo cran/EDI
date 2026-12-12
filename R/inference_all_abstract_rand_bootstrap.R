@@ -1,3 +1,34 @@
+# v1.0.6-TODO-146: the smoothed BRT adds N(0, sd(y)/sqrt(n)) noise to each resampled
+# exact response. Under left-/interval-censoring a censored subject's y is NA, so the
+# noise reached exact times only, the bandwidth came from the exact times alone (1.0 in
+# raw time units when there are none), and additive noise on positive times breaks the
+# 0 lower bound of a left-censored interval. There is no smoothed-bootstrap theory for
+# interval-censored data to fall back on, so smoothing is refused there.
+rand_bootstrap_smoothing_has_general_censoring <- function(inf_obj){
+	isTRUE(inf_obj$.__enclos_env__$private$has_general_censoring)
+}
+
+rand_bootstrap_smoothing_supported <- function(inf_obj, response_type){
+	if (rand_bootstrap_smoothing_has_general_censoring(inf_obj)) return(FALSE)
+	if (!response_type %in% c("incidence", "ordinal", "proportion")) return(TRUE)
+	# Real-valued location statistics can smooth their statistic even when the
+	# recorded response is coded categorically. Categorical model refits cannot.
+	if (inherits(inf_obj, c("InferenceOrdinalRidit", "InferenceOrdinalJonckheereTerpstraTest"))) return(FALSE)
+	inf_obj$.__enclos_env__$private$has_private_method("compute_fast_rand_bootstrap_distr")
+}
+
+assert_rand_bootstrap_smoothing_supported <- function(inf_obj, response_type){
+	if (!rand_bootstrap_smoothing_supported(inf_obj, response_type)) {
+		if (rand_bootstrap_smoothing_has_general_censoring(inf_obj)) {
+			stop("Smoothed randomization bootstrap is not supported for left- or interval-censored ",
+			     "survival responses in ", class(inf_obj)[1L], " (censored subjects have no exact ",
+			     "time to smooth); use type = 'percentile'.", call. = FALSE)
+		}
+		stop("Smoothed randomization bootstrap is not supported for ", response_type,
+		     " responses in ", class(inf_obj)[1L], "; use type = 'percentile'.", call. = FALSE)
+	}
+}
+
 #' Bootstrap Randomization Test Inference
 #'
 #' Abstract class implementing the bootstrap randomization test (BRT), a hybrid of the
@@ -14,6 +45,20 @@
 #' vector \code{w} from the actual experimental design run on the resampled covariates.
 #' The test statistic computed on each such draw forms a null distribution against which
 #' the observed statistic (actual data, actual \code{w}) is compared.
+#'
+#' @section Design restriction:
+#' Like the nonparametric bootstrap, the randomization bootstrap resamples subject rows
+#' with replacement, so it is not supported for \code{DesignSeqOneByOne} designs and
+#' their subclasses (including the KK matching-on-the-fly designs), except the concrete
+#' \code{DesignSeqOneByOneBernoulli} class. Its validity on adaptive sequential designs
+#' is unproven. Calling a restricted method reports that the method is not supported,
+#' and \code{supports()} returns \code{FALSE} for \code{randomization_bootstrap} and
+#' \code{randomization_bootstrap_ci}. KK estimators still offer it on the fixed
+#' matched-pairs design \code{DesignFixedBinaryMatch}. Where the Details below
+#' mention the matching-on-the-fly designs (\code{DesignSeqOneByOneKK14}/\code{KK21}/
+#' \code{KK21stepwise}), they describe how the construction would apply in
+#' principle; in this package the BRT does not run on those designs, and the
+#' pair-aware resampling applies to \code{DesignFixedBinaryMatch}.
 #'
 #' @details
 #' \strong{Motivating heuristic: the sharp null makes the science table fully known.}
@@ -99,8 +144,9 @@
 #'     i.i.d. \emph{and matched pairs as intact units} — preserving each pair's true,
 #'     historically realized within-pair covariate distance rather than fabricating an
 #'     artificial zero-distance one. This is the correct fix for the naive-duplicate-row
-#'     concern, and it is already active for every BRT draw on a matching-capable design
-#'     (\code{InferenceRandBootstrap} inherits \code{bootstrap_sample_indices()} from the
+#'     concern, and it is already active for every BRT draw on a supported
+#'     matching-capable design (currently \code{DesignFixedBinaryMatch}; see
+#'     "Design restriction") (\code{InferenceRandBootstrap} inherits \code{bootstrap_sample_indices()} from the
 #'     same chain, so no separate wiring is needed). \strong{What remains open, narrower
 #'     than the naive concern above:} reservoir subjects are still resampled i.i.d.
 #'     independently of the intact pairs, so a single reservoir subject can still appear
@@ -151,9 +197,10 @@
 #'   the-fly family) and response types, and pairing it with a confidence-interval
 #'   inversion (\code{\link{InferenceRandBootstrapCI}}); it does not resolve the open
 #'   validity question.
+#' @template rand-mc-pvalue-references
 #'
 #' @examples
-#' seq_des = DesignSeqOneByOneKK14$new(n = 20, response_type = "continuous")
+#' seq_des = DesignSeqOneByOneBernoulli$new(n = 20, response_type = "continuous")
 #' for (i in 1:20) {
 #'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1), x2 = rnorm(1)))
 #' }
@@ -172,7 +219,9 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		#' @description Returns the \code{type} values
 		#'   \code{compute_rand_bootstrap_two_sided_pval()} accepts.
 		get_supported_rand_bootstrap_pval_types = function(){
-			private$rand_bootstrap_pval_types
+			types = private$rand_bootstrap_pval_types
+			if (!rand_bootstrap_smoothing_supported(self, private$des_obj_priv_int$response_type)) types = setdiff(types, "smoothed")
+			types
 		},
 		#' @description Computes the bootstrap randomization null distribution of the test
 		#'   statistic under Fisher's sharp null (shifted by \code{delta}): each draw resamples
@@ -193,26 +242,38 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		#' @param rand_bootstrap_draws 	Optional pre-generated draws (as returned by the private
 		#'   method \code{generate_rand_bootstrap_draws}) enabling common random numbers across
 		#'   calls with different \code{delta} values (used by the CI inversion). Default \code{NULL}.
-		#' @param zero_one_logit_clamp The clamping amount for exact 0 and 1 values when logging.
+		#' @param zero_one_logit_clamp Clamping distance from the 0/1 boundaries used by the
+		#'   \code{"logit"} response transform: responses are clamped to
+		#'   \code{[zero_one_logit_clamp, 1 - zero_one_logit_clamp]} before taking the logit,
+		#'   so exact 0 and 1 values stay finite. Default \code{.Machine$double.eps}.
 		#' @return 	When \code{debug = FALSE} (default), a numeric vector of length \code{B}
 		#'   containing the null-distribution draws. When \code{debug = TRUE}, a list with:
 		#'   \code{values}, \code{errors}, \code{warnings}, \code{num_errors}, \code{num_warnings},
 		#'   \code{prop_iterations_with_errors}, \code{prop_iterations_with_warnings}, and
 		#'   \code{prop_illegal_values}.
 		approximate_rand_bootstrap_distribution_beta_hat_T = function(B = 501, delta = 0, transform_responses = "none", show_progress = TRUE, debug = FALSE, bootstrap_type = NULL, rand_bootstrap_draws = NULL, zero_one_logit_clamp = .Machine$double.eps){
+			# v1.0.6-TODO-185: restore the caller's operation (not NULL) so a nested call keeps an outer one.
+			prev_resampling_operation = private$active_resampling_operation
 			private$active_resampling_operation = "rand_bootstrap"
-			on.exit(private$active_resampling_operation <- NULL, add = TRUE)
+			on.exit(private$active_resampling_operation <- prev_resampling_operation, add = TRUE)
+			if (!is.null(rand_bootstrap_draws) &&
+			    !rand_bootstrap_smoothing_supported(self, private$des_obj_priv_int$response_type) &&
+			    any(vapply(rand_bootstrap_draws, function(draw) !is.null(draw[["smooth_noise"]]), logical(1)))) {
+				assert_rand_bootstrap_smoothing_supported(self, private$des_obj_priv_int$response_type)
+			}
 			if (should_run_asserts()) {
 				private$assert_design_supports_resampling_replay("Bootstrap randomization inference")
 				private$assert_valid_bootstrap_type(bootstrap_type)
-				assertNumeric(delta); assertCount(B, positive = TRUE); assertFlag(debug)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE); assertCount(B, positive = TRUE); assertFlag(debug)
 			}
 			draws_supplied = !is.null(rand_bootstrap_draws)
 			cache_key = paste(
 				as.integer(B),
 				formatC(as.numeric(delta), digits = 17, format = "fg", flag = "#"),
 				transform_responses,
-				if (draws_supplied) attr(rand_bootstrap_draws, "draws_id") else "fresh",
+				# supplied draws already fix the scheme; fresh draws are keyed by it (v1.0.6-TODO-299)
+				if (draws_supplied) attr(rand_bootstrap_draws, "draws_id")
+					else paste0("fresh:", if (is.null(bootstrap_type)) "default" else bootstrap_type),
 				sep = "|"
 			)
 			private$ensure_resampling_distribution_cache("rand_bootstrap")
@@ -366,33 +427,77 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		#'   fresh assignments from the design.
 		#'
 		#' @param B  					Number of bootstrap randomization draws. Default 501.
-		#' @param delta  				The null treatment effect. Default 0.
+		#' @param delta  				The sharp-null shift of the responses (on the
+		#'   \code{transform_responses} scale), not a value of the estimand. Default 0, the null
+		#'   of no effect for every class, including ratio estimands (risk ratio 1, log risk ratio
+		#'   0); the studentized types center their pivot at the estimand's no-effect value (1 for
+		#'   the raw risk-ratio g-computation classes).
 		#' @param transform_responses  Type of response transformation for the sharp null shift.
 		#'   The default "none" resolves by response type (logit for proportion, log for count
 		#'   and survival, identity otherwise), matching \code{compute_rand_two_sided_pval}.
-		#' @param na.rm 				Remove non-finite null draws. Default \code{TRUE}.
+		#' @param na.rm 				Remove non-finite null draws. Default \code{TRUE}, subject to
+		#'   \code{min_fraction_usable_samples}. With \code{FALSE}, any non-finite null draw (for
+		#'   the studentized types: also a missing or non-positive draw standard error) makes the
+		#'   p-value \code{NA}, with one \code{edi_bootstrap_nonfinite_na_warning} per object
+		#'   (silent inside an outer resampling operation). Under the sequential Monte Carlo
+		#'   early-stopping path (\code{brt_mc_control}) only the draws evaluated before stopping
+		#'   are checked. With \code{TRUE} that path applies \code{min_fraction_usable_samples}
+		#'   (see there).
+		#' @param min_fraction_usable_samples Minimum fraction of the null draws that must be
+		#'   finite when \code{na.rm = TRUE} (for the studentized types: a finite statistic and a
+		#'   positive finite standard error). A number in \eqn{[0, 1]}; default \code{0.95},
+		#'   which mirrors the 5\% cap on invalid intervals that EDI's coverage calibration
+		#'   applies to confidence intervals. Below it the p-value is \code{NA} with the recorded
+		#'   reason \code{"rand_bootstrap_too_few_valid_replicates_fraction"} and one
+		#'   \code{edi_procedure_na_warning} (silent inside an outer resampling operation). Fewer
+		#'   than \code{max(10, 10\%)} finite draws keep the existing reason
+		#'   \code{"randomization_too_few_finite_estimates"}. \code{0} turns the check off;
+		#'   \code{1} requires every draw. The sequential Monte Carlo early-stopping path
+		#'   (\code{brt_mc_control}) does not stop on a prefix of the draws with too few valid
+		#'   draws: it draws the next batch, and applies the check to all \code{B} draws when it
+		#'   gets there (v1.0.6-TODO-219). A prefix that clears the check can still stop early,
+		#'   so a run that stops early never sees the later draws. Not applied inside
+		#'   \code{compute_rand_bootstrap_confidence_interval()}, which inverts these p-values
+		#'   and has its own failure reasons.
 		#' @param show_progress  		A flag indicating whether a progress bar should be displayed.
 		#' @param bootstrap_type 		Optional bootstrap-resampling scheme; see
 		#'   \code{approximate_bootstrap_distribution_beta_hat_T} for legal values. Default \code{NULL}.
 		#' @param rand_bootstrap_draws 	Optional pre-generated draws for common random numbers
 		#'   across \code{delta} values. Default \code{NULL}.
-		#' @param zero_one_logit_clamp The clamping amount for exact 0 and 1 values when logging.
+		#' @param zero_one_logit_clamp Clamping distance from the 0/1 boundaries used by the
+		#'   \code{"logit"} response transform: responses are clamped to
+		#'   \code{[zero_one_logit_clamp, 1 - zero_one_logit_clamp]} before taking the logit,
+		#'   so exact 0 and 1 values stay finite. Default \code{.Machine$double.eps}.
 		#' @param type  				Test statistic type. \code{"percentile"} (default) uses the raw
 		#'   estimator as the BRT test statistic, giving an asymptotic p-value that inherits
 		#'   the unconditional superpopulation validity of the BRT.
 		#'   \code{"studentized"} divides each null draw's signed deviation from the null by its
-		#'   per-draw standard error: \eqn{p = 2\min(P(z^0_b \ge z), P(z^0_b \le z))} where
+		#'   per-draw standard error and doubles the smaller tail of
 		#'   \eqn{z^0_b = (t^0_b - \delta)/\hat{s}^0_b}; yields asymmetric CI under inversion.
-		#'   \code{"symmetric-percentile-t"} uses the absolute pivot
-		#'   \eqn{p = P(|t^0_b - \delta|/\hat{s}^0_b \ge |t - \delta|/\hat{s})}; CI is symmetric.
+		#'   \code{"symmetric-percentile-t"} uses the absolute pivot: it counts the draws with
+		#'   \eqn{|t^0_b - \delta|/\hat{s}^0_b \ge |t - \delta|/\hat{s}}, no doubling; CI is symmetric.
+		#'   Every type counts the observed statistic as one of the \eqn{B} finite draws
+		#'   (v1.2.0-TODO-207, Phipson and Smyth 2010): the doubled-tail types
+		#'   (\code{"percentile"}, \code{"smoothed"}, \code{"studentized"}) return
+		#'   \eqn{\min(1, 2(1 + \min(b_{\ge}, b_{\le}))/(1 + B))}{min(1, 2 (1 + min(b_ge, b_le)) / (1 + B))}
+		#'   (smallest \eqn{2/(B + 1)}), and \code{"symmetric-percentile-t"} returns
+		#'   \eqn{(1 + b_{|\cdot|})/(1 + B)}{(1 + b_abs) / (1 + B)}, where \eqn{b_{|\cdot|}}{b_abs}
+		#'   counts the draws with an absolute pivot at least as large (smallest \eqn{1/(B + 1)}).
+		#'   Neither is ever 0.
 		#'   Both SE-based types require the class to expose \code{s_beta_hat_T}; fall back to
 		#'   \code{"percentile"} if the SE is unavailable.
+		#'   \code{"smoothed"} is refused (with an error) for left- or interval-censored survival
+		#'   responses: censored subjects have no exact time to smooth (v1.0.6-TODO-146); use
+		#'   \code{"percentile"} there.
 		#'   \code{"smoothed"} adds kernel noise \eqn{\varepsilon_b \sim N(0, \hat{\sigma}/\sqrt{n})}
 		#'   to each resampled draw before imposing the null shift, reducing discreteness in the
-		#'   null distribution. Only meaningful for continuous responses. For count responses the
-		#'   noisy draw is rounded and floored at zero so it stays on the non-negative integer
-		#'   support the Poisson-family likelihoods require; at the default bandwidth this makes
-		#'   the smoothing nearly a no-op for low counts.
+		#'   null distribution. Supported for real-valued statistics on coded responses and
+		#'   for continuous, count, and survival responses. Categorical or bounded model
+		#'   refits and ordinal Ridit/Jonckheere-Terpstra estimators reject this type because Gaussian noise
+		#'   leaves their response support. For count responses the noisy draw is rounded and
+		#'   floored at zero so it stays on the non-negative integer support the Poisson-family
+		#'   likelihoods require; at the default bandwidth this makes smoothing nearly a no-op
+		#'   for low counts.
 		#'
 		#'   \strong{Theoretical justification.} Order-statistic/rank-based estimators (e.g. the
 		#'   Hodges-Lehmann pseudo-median) take only finitely many values, so their bootstrap/
@@ -417,11 +522,28 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		#'   \emph{resampling distribution itself} with a bandwidth chosen to trade off bias against
 		#'   variance (often shrinking slower than \eqn{n^{-1/2}}, e.g. \eqn{n^{-1/5}}-type
 		#'   KDE rates); here, noise is instead added directly to each already-resampled response at
-		#'   a fixed \eqn{n^{-1/2}} rate. The bandwidth is not exposed as a parameter, has no
+		#'   a fixed \eqn{n^{-1/2}} rate. The bandwidth is not exposed as a parameter and has no
 		#'   zero-noise escape hatch (the only way to disable smoothing is to pick a different
-		#'   \code{type}), and its coverage behavior has not been validated by simulation in this
-		#'   package. Treat it as a discreteness patch that is qualitatively motivated by the
-		#'   literature above, not a certified implementation of it.
+		#'   \code{type}). Treat it as a discreteness patch that is qualitatively motivated by the
+		#'   literature above, not a certified implementation of it. A true-null simulation (nine
+		#'   continuous and count classes, \code{n = 148}, \code{B = 101}, at least 500 data sets
+		#'   each, smoothed and percentile p-values computed on the same draws) found the two
+		#'   rejecting at the same rate in every class, so smoothing does not change the test's size.
+		#'
+		#'   \strong{Limitation: many covariates per observation.} The \code{"percentile"} and
+		#'   \code{"smoothed"} types use the unstudentized estimator, so their null distribution is
+		#'   only as wide as the refits on resampled rows make it. A resample of \code{n} rows holds
+		#'   only about \eqn{0.63 n} distinct ones, so when the model has many covariates relative
+		#'   to \code{n} each refit overfits and the null distribution comes out too narrow, which
+		#'   makes the test anti-conservative. In the simulation above, \code{InferenceContinOLS}
+		#'   with \code{model_formula = ~ .} (24 columns at \code{n = 148}) rejected 13-14\% at
+		#'   nominal 5\% (the null spread was about 0.71 of the true sampling spread), and
+		#'   \code{InferenceCountPoisson} with \code{~ .} rejected 7.6\%; with \code{~ 1} or few
+		#'   covariates both were nominal, and OLS's Wald test on the same data rejected 4.2\%. Small
+		#'   samples show a milder version of the same effect. With many covariates, prefer
+		#'   \code{type = "studentized"} where the class supports it, a smaller
+		#'   \code{model_formula}, or the class's model-based or randomization (\code{compute_rand_*})
+		#'   tests.
 		#'
 		#'   \strong{Performance.} Every class with a C++ \code{compute_fast_rand_bootstrap_distr}
 		#'   kernel that operates on real-valued responses (Wilcox HL, simple mean difference, OLS,
@@ -441,11 +563,44 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		#'   slower R-level fallback in every case, because adding continuous Gaussian noise to integer
 		#'   category codes is not statistically meaningful — see the response-type caveat above.
 		#' @return 	A two-sided p-value.
-		compute_rand_bootstrap_two_sided_pval = function(B = 501, delta = 0, transform_responses = "none", na.rm = TRUE, show_progress = TRUE, bootstrap_type = NULL, rand_bootstrap_draws = NULL, zero_one_logit_clamp = .Machine$double.eps, type = "percentile"){
+		compute_rand_bootstrap_two_sided_pval = function(B = 501, delta = 0, transform_responses = "none", na.rm = TRUE, show_progress = TRUE, bootstrap_type = NULL, rand_bootstrap_draws = NULL, zero_one_logit_clamp = .Machine$double.eps, type = "percentile", min_fraction_usable_samples = 0.95){
+			if (identical(tolower(type), "smoothed")) assert_rand_bootstrap_smoothing_supported(self, private$des_obj_priv_int$response_type)
+			# v1.0.6-TODO-151: same incidence guard as compute_rand_two_sided_pval()
+			# (v1.0.6-TODO-81/110). A nonzero delta shifted the 0/1 responses additively
+			# (e.g. to 0.2/1.2), which is no sharp null on any scale, and a risk-ratio
+			# class's delta = 1.2 was silently that shift, not the null RR = 1.2.
+			if (isTRUE(delta != 0) &&
+					private$des_obj_priv_int$response_type == "incidence") {
+				stop("bootstrap randomization tests with delta nonzero not supported for incidence", call. = FALSE)
+			}
 			if (should_run_asserts()) {
 				private$assert_design_supports_resampling_replay("Bootstrap randomization inference")
-				assertNumeric(delta); assertCount(B, positive = TRUE); assertLogical(na.rm)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE); assertCount(B, positive = TRUE); assertFlag(na.rm)
 				assertChoice(tolower(type), private$rand_bootstrap_pval_types)
+				assert_min_fraction_usable_samples(min_fraction_usable_samples)
+			}
+			# v1.0.6-TODO-12: with na.rm = TRUE the p-value needs min_fraction_usable_samples of
+			# the null draws to be valid. TRUE (after recording the reason and warning) when it
+			# falls short. A run below the randomization floor of
+			# compute_two_sided_randomization_pval_from_t0s() (max(10, 10%)) is left to that
+			# floor, so its reason "randomization_too_few_finite_estimates" is unchanged.
+			brt_valid_fraction_short = function(n_valid, n_total, what = "null-distribution draws") {
+				if (!isTRUE(na.rm) || n_valid < max(10L, as.integer(n_total * 0.10))) return(FALSE)
+				if (!bootstrap_valid_fraction_too_low(n_valid, n_total, min_fraction_usable_samples)) return(FALSE)
+				if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "rand_bootstrap_too_few_valid_replicates_fraction", "estimate")
+				edi_warn_procedure_na(self, private, procedure = "randomization-bootstrap p-value",
+					reason = "rand_bootstrap_too_few_valid_replicates_fraction",
+					detail = bootstrap_valid_fraction_na_detail(n_valid, n_total, min_fraction_usable_samples, what = what))
+				TRUE
+			}
+			# v1.0.6-TODO-214: na.rm = FALSE returns NA on any invalid null draw, on every path
+			# (percentile, smoothed, studentized, sequential Monte Carlo), with one classed
+			# edi_bootstrap_nonfinite_na_warning per object, as the other bootstrap p-values do.
+			brt_na_rm_false_na = function(t0s, valid = is.finite(t0s)) {
+				if (isTRUE(na.rm) || all(valid)) return(FALSE)
+				edi_warn_bootstrap_nonfinite_na_once(self, private, t0s, fn = "compute_rand_bootstrap_two_sided_pval",
+					rand_bootstrap = TRUE, valid = valid)
+				TRUE
 			}
 			if (identical(transform_responses, "none")) {
 				transform_responses = switch(
@@ -462,7 +617,7 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 			if (is.list(t) && "b" %in% names(t)) t = t$b[1]
 			t = as.numeric(t)[1]
 			if (length(t) != 1 || !is.finite(t)) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate("rand_bootstrap_observed_statistic_unavailable")
+				if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "rand_bootstrap_observed_statistic_unavailable", "estimate")
 				return(NA_real_)
 			}
 			type_lc = tolower(type)
@@ -502,7 +657,20 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 					# SE unavailable: fall through to percentile
 				} else {
 					symmetric_pivot = identical(type_lc, "symmetric-percentile-t")
-					return(private$compute_two_sided_brt_pval_studentized(t, brt_stats$t0, brt_stats$se0, delta, se_obs_stud, symmetric = symmetric_pivot))
+					# v1.0.6-TODO-151: `delta` is the sharp-null shift on the response scale, and
+					# delta = 0 (no effect) is the only value allowed for incidence. The pivot must be
+					# centered at the matching null of the estimand; that is delta itself except for
+					# the raw risk-ratio g-computation classes, whose estimate is RR and whose
+					# no-effect null is RR = 1 (`default_null_value()`; 0 for their RD siblings).
+					stud_center = delta
+					if (identical(as.numeric(delta), 0) && private$has_private_method("default_null_value")) {
+						stud_center = private$default_null_value()
+					}
+					ok_stud = is.finite(brt_stats$t0) & is.finite(brt_stats$se0) & brt_stats$se0 > 0
+					if (brt_na_rm_false_na(brt_stats$t0, valid = ok_stud)) return(NA_real_)
+					n_ok_stud = sum(ok_stud)
+					if (brt_valid_fraction_short(n_ok_stud, length(brt_stats$t0), what = "null draws (statistic and standard error)")) return(NA_real_)
+					return(private$compute_two_sided_brt_pval_studentized(t, brt_stats$t0, brt_stats$se0, stud_center, se_obs_stud, symmetric = symmetric_pivot))
 				}
 			}
 			# Smoothed BRT p-value: kernel noise per draw reduces null-distribution discreteness.
@@ -538,14 +706,15 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 					show_progress = FALSE, rand_bootstrap_draws = draws_sm,
 					zero_one_logit_clamp = zero_one_logit_clamp
 				)
-				if (!isTRUE(na.rm) && any(!is.finite(t0s_sm))) return(NA_real_)
-				return(private$compute_two_sided_randomization_pval_from_t0s(t0s_sm, t))
+				if (brt_na_rm_false_na(t0s_sm)) return(NA_real_)
+				if (brt_valid_fraction_short(sum(is.finite(t0s_sm)), length(t0s_sm))) return(NA_real_)
+				return(private$compute_two_sided_randomization_pval_from_t0s(t0s_sm, t, procedure = "randomization-bootstrap p-value"))
 			}
 			# SMC early-stopping: evaluate the null distribution in batches; stop once the
 			# Clopper-Pearson 99% band around the p-value clears the mc_stop_threshold on
 			# one side. Activated by brt_mc_control (set by CI inversion or the user).
 			mc_ctrl = private$brt_mc_control
-			if (!is.null(mc_ctrl) && isTRUE(mc_ctrl$mc_enable) && is.finite(mc_ctrl$mc_stop_threshold)) {
+			if (!is.null(mc_ctrl) && isTRUE(mc_ctrl$mc_enable) && isTRUE(is.finite(mc_ctrl$mc_stop_threshold))) {
 				# Ensure w_b is materialized so the prefix cache gives consistent per-draw values.
 				if (is.null(rand_bootstrap_draws)) {
 					if (!is.null(private$seed)) {
@@ -570,9 +739,21 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 					private$y
 				}
 				smc_pval = private$compute_two_sided_brt_pval_with_sequential_mc(
-					t, B, delta, transform_responses, y0_full_smc, rand_bootstrap_draws, zero_one_logit_clamp
+					t, B, delta, transform_responses, y0_full_smc, rand_bootstrap_draws, zero_one_logit_clamp,
+					na.rm = na.rm, min_fraction_usable_samples = min_fraction_usable_samples
 				)
-				if (!is.null(smc_pval)) return(smc_pval)
+				if (!is.null(smc_pval)) {
+					if (isTRUE(attr(smc_pval, "nonfinite_draws"))) {
+						brt_na_rm_false_na(attr(smc_pval, "t0s"))
+						return(NA_real_)
+					}
+					# v1.0.6-TODO-219: the full B draws hold too few valid draws.
+					if (isTRUE(attr(smc_pval, "too_few_valid_fraction"))) {
+						brt_valid_fraction_short(attr(smc_pval, "n_valid"), attr(smc_pval, "n_total"))
+						return(NA_real_)
+					}
+					return(smc_pval)
+				}
 			}
 			t0s = self$approximate_rand_bootstrap_distribution_beta_hat_T(
 				B = B,
@@ -583,8 +764,9 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 				rand_bootstrap_draws = rand_bootstrap_draws,
 				zero_one_logit_clamp = zero_one_logit_clamp
 			)
-			if (!isTRUE(na.rm) && any(!is.finite(t0s))) return(NA_real_)
-			private$compute_two_sided_randomization_pval_from_t0s(t0s, t)
+			if (brt_na_rm_false_na(t0s)) return(NA_real_)
+			if (brt_valid_fraction_short(sum(is.finite(t0s)), length(t0s))) return(NA_real_)
+			private$compute_two_sided_randomization_pval_from_t0s(t0s, t, procedure = "randomization-bootstrap p-value")
 		}
 	),
 	private = list(
@@ -608,10 +790,12 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		# count became a large negative integer after a nonzero-delta shift, every
 		# Poisson/GLMM refit on that draw failed ("negative values not allowed for the
 		# 'Poisson' family", 2026-09-15 count suite), and the CI inversion degenerated.
-		# Every other response type keeps the raw additive noise. The C++ batch kernels
+		# Classes with real-valued statistics, plus continuous and survival model
+		# responses, keep raw additive noise. The C++ batch kernels
 		# (mean difference, Wilcoxon, survival) apply noise_mat themselves; none of them
 		# fits an integer-support likelihood, so they are unaffected.
 		add_rand_bootstrap_smooth_noise = function(y, noise, response_type){
+			assert_rand_bootstrap_smoothing_supported(self, response_type)
 			y_noisy = as.numeric(y) + as.numeric(noise)
 			if (identical(response_type, "count")) {
 				return(pmax(0L, as.integer(round(y_noisy))))
@@ -656,9 +840,22 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		# when materialize_w = TRUE, a fresh assignment vector w_b drawn from the design run on
 		# the resampled covariates. Materialization is serial so that all delta evaluations in
 		# the CI inversion share common random numbers; with materialize_w = FALSE the fresh w
-		# is drawn inside each (possibly parallel) iteration instead.
+		# is drawn inside each (possibly parallel) iteration instead, from the same per-draw
+		# w_seed (v1.0.6-TODO-53), so it does not depend on which process or core runs it.
 		generate_rand_bootstrap_draws = function(B, bootstrap_type = NULL, materialize_w = TRUE){
 			B = as.integer(B)
+			# Every assignment, materialized or lazy, is replayed by its own seed.  Draw the
+			# whole batch without replacement so two BRT replicates cannot silently
+			# receive an identical design replay (the parametric-bootstrap runners
+			# follow the same per-replicate-seed contract). A lazy draw used to take its w
+			# from whatever RNG stream the executing worker held, so the draws changed
+			# with set_num_cores() (v1.0.6-TODO-53).
+			w_seeds = if (B > 0L) {
+				sample.int(.Machine$integer.max, B, replace = FALSE)
+			} else integer()
+			# Fork workers run L'Ecuyer-CMRG streams, so a lazy replay must also use the
+			# generating session's RNG kind (see rand_bootstrap_lazy_draw_w()).
+			rng_kind = RNGkind()
 			draws = lapply(seq_len(B), function(b) {
 				boot_draw = private$bootstrap_sample_indices(private$n, bootstrap_type)
 				draw = if (is.list(boot_draw)) {
@@ -666,9 +863,8 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 				} else {
 					list(i_b = as.integer(boot_draw), m_vec_b = NULL, w_b = NULL)
 				}
-				if (isTRUE(materialize_w)) {
-					draw$w_seed = sample.int(.Machine$integer.max, 1L)
-				}
+				draw$w_seed = w_seeds[[b]]
+				draw$w_rng_kind = rng_kind
 				draw
 			})
 			if (isTRUE(materialize_w) && B > 0L) {
@@ -716,8 +912,8 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		# backed_worker()`) already replaces the worker's whole `cached_values` with a fresh
 		# list, so this operation never had the stale-per-class-cache-key defect that
 		# `load_randomization_perm_into_worker()` did (stale_worker_cache_resampling.md
-		# TODO-2); the named resets in `load_rand_bootstrap_assignment_into_worker()` below
-		# are redundant belt-and-braces kept for readers of that function in isolation.
+		# TODO-2); the private-cache reset in `load_rand_bootstrap_assignment_into_worker()`
+		# also protects callers that invoke the assignment loader in isolation.
 		load_rand_bootstrap_draw_into_worker = function(worker_state, draw, delta, transform_responses, y0_full, zero_one_logit_clamp = .Machine$double.eps){
 			private$load_bootstrap_sample_into_worker(worker_state, list(i_b = draw$i_b, m_vec_b = draw$m_vec_b))
 			private$load_rand_bootstrap_assignment_into_worker(
@@ -745,8 +941,7 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 				as.numeric(draw$w_b)
 			} else {
 				if (is.null(des_obj)) stop("Reusable BRT worker has no design object to draw assignments from.")
-				des_obj$prepare_for_resampling_replay()
-				as.numeric(des_obj$draw_ws_according_to_design(1L)[, 1L])
+				rand_bootstrap_lazy_draw_w(des_obj, draw)
 			}
 			if (length(w_new) != length(draw$i_b)) stop("Fresh assignment length does not match the bootstrap sample size.")
 			response_type_sim = if (!is.null(des_priv)) des_priv$response_type else private$des_obj_priv_int$response_type
@@ -775,6 +970,10 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 					if (!isTRUE(private$has_general_censoring)) {
 						des_priv$y_L = ifelse(dead_sim == 0, y_sim, NA_real_)
 						des_priv$y_R = ifelse(dead_sim == 0, Inf, NA_real_)
+					} else if (delta != 0) {
+						bounds = private$rand_bootstrap_null_censoring_bounds(draw$i_b, w_new, delta, transform_responses, response_type_sim, zero_one_logit_clamp)
+						des_priv$y_L = bounds$y_L
+						des_priv$y_R = bounds$y_R
 					}
 				}
 			}
@@ -793,13 +992,9 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 			inf_priv$cached_values$nonestimable_reason = NULL
 			inf_priv$cached_values$nonestimable_stage = NULL
 			inf_priv$likelihood_null_warm_cache = list()
-			inf_priv$cached_design_matrix = NULL
-			inf_priv$cached_w_for_design_matrix = NULL
-			inf_priv$cached_harden_for_design_matrix = NULL
-			inf_priv$cached_reduced_X = NULL
-			inf_priv$cached_X_full_for_reduced = NULL
-			inf_priv$cached_keep_for_reduced = NULL
-			inf_priv$cached_j_treat_for_reduced = NULL
+			# The ordinary reused worker supplies an R6 private environment. A
+			# design-only direct call has no inference worker to reset.
+			if (is.environment(inf_priv)) reset_reused_worker_private_caches(inf_priv, changed = "sample")
 			if (!is.null(inf_priv$compute_basic_match_data)) inf_priv$compute_basic_match_data()
 			invisible(NULL)
 		},
@@ -869,7 +1064,21 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		# lies entirely above or below mc_stop_threshold, the current p-value estimate is
 		# returned. Returns NULL when SMC is disabled, draws lack materialized w_b, or the
 		# batch size is >= B (which would be no batching at all).
-		compute_two_sided_brt_pval_with_sequential_mc = function(t, B, delta, transform_arg, y0_full, draws, zero_one_logit_clamp){
+		# v1.0.6-TODO-214: with na.rm = FALSE the first evaluated prefix (or cached full
+		# distribution) holding a non-finite draw ends the loop with NA carrying the
+		# attributes nonfinite_draws = TRUE and t0s (so the caller can warn): the full B draws
+		# hold that draw too, so this is the answer the one-shot path gives. A run that stops
+		# early on an all-finite prefix never sees the later draws, so it can return a finite
+		# p-value where the one-shot path (all B draws) would return NA; early stopping is
+		# exactly not evaluating those draws.
+		# v1.0.6-TODO-219: with na.rm = TRUE a prefix holding fewer than
+		# min_fraction_usable_samples (v1.0.6-TODO-12) valid draws is not a stopping point;
+		# the loop draws the next batch. At the full B draws (or a cached full distribution)
+		# the check is the one-shot path's: when it fails, NA is returned with the attributes
+		# too_few_valid_fraction = TRUE, n_valid and n_total, so the caller records and warns.
+		# A prefix that clears the check can still stop early (early stopping does not see
+		# the later draws).
+		compute_two_sided_brt_pval_with_sequential_mc = function(t, B, delta, transform_arg, y0_full, draws, zero_one_logit_clamp, na.rm = TRUE, min_fraction_usable_samples = 0.95){
 			mc_ctrl = private$brt_mc_control
 			if (!private$sequential_mc_control_enabled(mc_ctrl)) return(NULL)
 			# Scope the reusable-worker cache (see `compute_reusable_bootstrap_worker_
@@ -887,25 +1096,48 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 			conf_level = mc_ctrl$mc_conf_level
 			threshold = mc_ctrl$mc_stop_threshold
 			# Short-circuit: if the full B-draw distribution is already cached, skip batching.
+			nonfinite_na = function(t0s) structure(NA_real_, nonfinite_draws = TRUE, t0s = as.numeric(t0s))
+			# The one-shot path's v1.0.6-TODO-12 check (brt_valid_fraction_short() in the caller):
+			# below the randomization floor max(10, 10%) the floor's own reason stands.
+			fraction_short = function(t0s) {
+				n_valid = sum(is.finite(t0s))
+				n_total = length(t0s)
+				isTRUE(na.rm) && n_valid >= max(10L, as.integer(n_total * 0.10)) &&
+					bootstrap_valid_fraction_too_low(n_valid, n_total, min_fraction_usable_samples)
+			}
+			full_draws_result = function(t0s) {
+				if (fraction_short(t0s)) {
+					return(structure(NA_real_, too_few_valid_fraction = TRUE, n_valid = sum(is.finite(t0s)), n_total = length(t0s)))
+				}
+				private$compute_two_sided_randomization_pval_from_t0s(t0s, t, procedure = "randomization-bootstrap p-value")
+			}
 			draws_id = attr(draws, "draws_id")
 			if (!is.null(draws_id)) {
 				delta_key = formatC(as.numeric(delta), digits = 17L, format = "fg", flag = "#")
 				full_key = paste(B_int, delta_key, transform_arg, draws_id, sep = "|")
 				full_distr = private$get_cached_resampling_distribution("rand_bootstrap", full_key)
 				if (!is.null(full_distr) && length(full_distr) >= B_int) {
-					return(private$compute_two_sided_randomization_pval_from_t0s(full_distr, t))
+					if (!isTRUE(na.rm) && any(!is.finite(full_distr))) return(nonfinite_na(full_distr))
+					return(full_draws_result(full_distr))
 				}
 			}
 			target = 0L
 			repeat {
 				target = min(B_int, target + batch_size)
 				t0s = private$get_brt_distribution_prefix(draws, target, delta, transform_arg, y0_full, zero_one_logit_clamp)
-				p_hat = private$compute_two_sided_randomization_pval_from_t0s(t0s, t)
-				if (target >= B_int || !is.finite(p_hat)) return(p_hat)
+				if (!isTRUE(na.rm) && any(!is.finite(t0s))) return(nonfinite_na(t0s))
+				if (target >= B_int) return(full_draws_result(t0s))
+				# v1.0.6-TODO-166: a prefix with too few finite draws is not a final
+				# answer; draw the next batch instead of returning NA (the full B draws
+				# may have enough). The second check is the finite-draw minimum of
+				# compute_two_sided_randomization_pval_from_t0s(), applied here so a
+				# short prefix neither warns nor records a hardened failure.
 				n_valid = sum(is.finite(t0s))
-				if (n_valid >= min_draws_mc) {
-					if (private$sequential_mc_band_excludes_threshold(t0s, t, threshold, conf_level)) return(p_hat)
-				}
+				if (n_valid < min_draws_mc || n_valid < max(10L, as.integer(length(t0s) * 0.10))) next
+				# v1.0.6-TODO-219: too small a valid fraction on this prefix: draw more.
+				if (isTRUE(na.rm) && bootstrap_valid_fraction_too_low(n_valid, length(t0s), min_fraction_usable_samples)) next
+				p_hat = private$compute_two_sided_randomization_pval_from_t0s(t0s, t, procedure = "randomization-bootstrap p-value")
+				if (is.finite(p_hat) && private$sequential_mc_band_excludes_threshold(t0s, t, threshold, conf_level)) return(p_hat)
 			}
 		},
 		# One null draw returning c(t0, se0): same setup as run_rand_bootstrap_iteration but
@@ -920,8 +1152,7 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 			w_new = if (!is.null(draw$w_b)) {
 				as.numeric(draw$w_b)
 			} else {
-				sub_des$prepare_for_resampling_replay()
-				as.numeric(sub_des$draw_ws_according_to_design(1L)[, 1L])
+				rand_bootstrap_lazy_draw_w(sub_des, draw)
 			}
 			if (length(w_new) != length(draw$i_b)) return(c(t0 = NA_real_, se0 = NA_real_))
 			sub_des_priv$w = w_new
@@ -946,6 +1177,10 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 				if (!isTRUE(private$has_general_censoring)) {
 					sub_des_priv$y_L = ifelse(dead_sim == 0, y_sim, NA_real_)
 					sub_des_priv$y_R = ifelse(dead_sim == 0, Inf, NA_real_)
+				} else if (delta != 0) {
+					bounds = private$rand_bootstrap_null_censoring_bounds(draw$i_b, w_new, delta, transform_responses, sub_des_priv$response_type, zero_one_logit_clamp)
+					sub_des_priv$y_L = bounds$y_L
+					sub_des_priv$y_R = bounds$y_R
 				}
 			}
 			private$sync_randomization_worker_state(sub_des, sub_inf)
@@ -1023,7 +1258,10 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 		#   p = 2 * min(P(z0 >= z_obs), P(z0 <= z_obs)). Yields asymmetric CI under inversion.
 		# symmetric = TRUE ("symmetric-percentile-t"): absolute pivot |t0_b - delta| / se0_b;
 		#   p = P(|z0| >= |z_obs|). CI is symmetric around the observed estimate.
-		# Draws with non-finite t0_b or se0_b excluded; 2/n floor on finite draw count.
+		# Draws with non-finite t0_b or se0_b excluded; n = finite draw count. Both rules count the
+		# observed statistic as one draw (v1.2.0-TODO-207): (1 + #{|z0| >= |z_obs|}) / (1 + n) for
+		# the symmetric pivot (smallest 1/(n+1)), min(1, 2 * (1 + min tail count) / (1 + n)) for the
+		# signed one (smallest 2/(n+1)).
 		compute_two_sided_brt_pval_studentized = function(t, t0_b, se0_b, delta, se_obs, symmetric = FALSE){
 			if (!is.finite(se_obs) || se_obs <= 0 || !is.finite(t)) return(NA_real_)
 			ok = is.finite(t0_b) & is.finite(se0_b) & se0_b > 0
@@ -1032,11 +1270,13 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 			if (isTRUE(symmetric)) {
 				z0 = abs(t0_b[ok] - delta) / se0_b[ok]
 				z_obs = abs(t - delta) / se_obs
-				min(1, max(2 / n_ok, mean(z0 >= z_obs)))
+				# Ties within EDI_TIE_REL_TOL count as extreme (rand_tail_counts(), TODO-3).
+				rand_pval_from_abs_count(rand_tail_counts(z0, z_obs)[["ge"]], n_ok)
 			} else {
 				z0 = (t0_b[ok] - delta) / se0_b[ok]
 				z_obs = (t - delta) / se_obs
-				min(1, max(2 / n_ok, 2 * min(mean(z0 >= z_obs), mean(z0 <= z_obs))))
+				tails = rand_tail_counts(z0, z_obs)
+				rand_pval_from_tail_counts(tails[["ge"]], tails[["le"]], n_ok)
 			}
 		},
 		# One null draw: build the resampled sub-design/sub-inference, draw (or inject) a fresh
@@ -1050,8 +1290,7 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 			w_new = if (!is.null(draw$w_b)) {
 				as.numeric(draw$w_b)
 			} else {
-				sub_des$prepare_for_resampling_replay()
-				as.numeric(sub_des$draw_ws_according_to_design(1L)[, 1L])
+				rand_bootstrap_lazy_draw_w(sub_des, draw)
 			}
 			if (length(w_new) != length(draw$i_b)) return(NA_real_)
 			sub_des_priv$w = w_new
@@ -1081,6 +1320,10 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 				if (!isTRUE(private$has_general_censoring)) {
 					sub_des_priv$y_L = ifelse(dead_sim == 0, y_sim, NA_real_)
 					sub_des_priv$y_R = ifelse(dead_sim == 0, Inf, NA_real_)
+				} else if (delta != 0) {
+					bounds = private$rand_bootstrap_null_censoring_bounds(draw$i_b, w_new, delta, transform_responses, sub_des_priv$response_type, zero_one_logit_clamp)
+					sub_des_priv$y_L = bounds$y_L
+					sub_des_priv$y_R = bounds$y_R
 				}
 			}
 			private$sync_randomization_worker_state(sub_des, sub_inf)
@@ -1093,6 +1336,48 @@ InferenceRandBootstrap = R6::R6Class("InferenceRandBootstrap",
 			}
 			if (is.list(estimate) && "b" %in% names(estimate)) estimate = estimate$b[1]
 			as.numeric(estimate)[1L]
+		},
+		# v1.0.6-TODO-143: under general (left-/interval-) censoring the censored subjects'
+		# y is NA, so shifting y alone imposes the sharp null on exact times only and the
+		# bounds keep the observed treated/control effect. Apply the same shift to y_L / y_R
+		# that y gets: remove it from the observed treated (inverse, at the observed w), take
+		# the draw's rows, re-impose it on the freshly treated. The shift is the one
+		# shift_randomization_responses() uses for y (multiplicative exp(delta) on the "log"
+		# scale, the BRT default for survival), so 0 and Inf bounds stay 0 and Inf.
+		# The shift itself is RandomizationTest's randomization_null_censoring_bounds(),
+		# shared with the plain randomization test/CI (which use all rows, i_b = NULL).
+		rand_bootstrap_null_censoring_bounds = function(i_b, w_new, delta, transform_responses, response_type, zero_one_logit_clamp = .Machine$double.eps){
+			private$randomization_null_censoring_bounds(
+				w_new = w_new, delta = delta, transform_responses = transform_responses,
+				response_type = response_type, i_b = i_b, zero_one_logit_clamp = zero_one_logit_clamp
+			)
 		}
 	)
 )
+
+# Draws a bootstrap-randomization replicate's fresh assignment lazily (materialize_w =
+# FALSE), replaying the draw's own w_seed under the RNG kind it was generated with, then
+# restoring the caller's RNG kind and stream. Without the seed the w came from whatever
+# stream the executing process held (the parent, or a fork worker's L'Ecuyer-CMRG
+# stream), so the draws changed with set_num_cores() (v1.0.6-TODO-53).
+rand_bootstrap_lazy_draw_w = function(des_obj, draw){
+	seed = draw[["w_seed"]]
+	if (!is.null(seed)) {
+		old_kind = RNGkind()
+		had_seed = exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+		old_seed = if (had_seed) get(".Random.seed", envir = .GlobalEnv, inherits = FALSE) else NULL
+		on.exit({
+			suppressWarnings(RNGkind(old_kind[1L], old_kind[2L], old_kind[3L]))
+			if (had_seed) {
+				assign(".Random.seed", old_seed, envir = .GlobalEnv)
+			} else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+				rm(".Random.seed", envir = .GlobalEnv)
+			}
+		}, add = TRUE)
+		kind = draw[["w_rng_kind"]] %||% old_kind
+		suppressWarnings(RNGkind(kind[1L], kind[2L], kind[3L]))
+		set.seed(seed)
+	}
+	des_obj$prepare_for_resampling_replay()
+	as.numeric(des_obj$draw_ws_according_to_design(1L)[, 1L])
+}

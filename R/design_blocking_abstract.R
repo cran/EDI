@@ -93,6 +93,12 @@ DESIGN_BLOCKING_STRUCTURE_PUBLIC = list(
 			if (!is.null(private$m) && length(private$m) == length(private$y)) {
 				return(private$m)
 			}
+			# A sequential design pre-allocates y to the full n but holds match ids only for the
+			# t subjects enrolled so far, so mid-trial the ids are sized to t, not n
+			# (v1.0.6-TODO-46: get_block_ids() errored "improperly sized" until the trial was full).
+			if (!is.null(private$m) && !is.null(private$t) && length(private$m) == private$t) {
+				return(private$m)
+			}
 			block_ids = private$m
 			Xraw = private$Xraw
 			if (is.null(block_ids) && private$has_private_method("get_or_compute_block_ids")) {
@@ -174,6 +180,10 @@ DESIGN_BLOCKING_STRUCTURE_PUBLIC = list(
 		}
 	)
 
+# Numeric strata columns that are integer-valued with at most this many distinct
+# values are treated as categorical (one stratum per value) rather than binned.
+BLOCKING_MAX_INTEGER_LEVELS_AS_CATEGORICAL = 10L
+
 DESIGN_BLOCKING_STRUCTURE_PRIVATE = list(
 		assert_min_block_size = function(n, B) {
 			if (should_run_asserts() && floor(n / B) < 2L) {
@@ -189,7 +199,12 @@ DESIGN_BLOCKING_STRUCTURE_PRIVATE = list(
 		preferred_num_bins_for_continuous_covariate = NULL,
 		B_target = NULL,
 		exact_num_blocks = FALSE,
-		equal_block_sizes = TRUE,
+		# FALSE unless the class's constructor takes equal_block_sizes and the user asks for it
+		# (DesignFixedBlocking defaults it to TRUE). Classes without the argument, notably
+		# DesignFixedBlockedCluster, whose randomization unit is the cluster, accept unequal
+		# strata (v1.0.6-TODO-73: the old TRUE default rejected real cluster trials and told
+		# the user to set an argument the class does not have).
+		equal_block_sizes = FALSE,
 		blocking_capable = FALSE,
 		cmh_se_w_mat = NULL,
 		get_strata_keys = function(){
@@ -201,9 +216,17 @@ DESIGN_BLOCKING_STRUCTURE_PRIVATE = list(
 			} else {
 				NULL
 			}
-			col_to_str = function(col, num_bins = private$preferred_num_bins_for_continuous_covariate) {
+			# TODO-105: integer-valued numeric columns with few distinct values (e.g. a
+			# site code 1..4) are categorical labels, not continuous covariates.
+			is_few_level_integer = function(vec) {
+				if (!is.numeric(vec)) return(FALSE)
+				v = vec[is.finite(vec)]
+				if (length(v) == 0L || any(v != round(v))) return(FALSE)
+				length(unique(v)) <= BLOCKING_MAX_INTEGER_LEVELS_AS_CATEGORICAL
+			}
+			col_to_str = function(col, num_bins = private$preferred_num_bins_for_continuous_covariate, categorical_ok = TRUE) {
 				vec = private$Xraw[[col]]
-				if (is.numeric(vec)) {
+				if (is.numeric(vec) && !(categorical_ok && is_few_level_integer(vec))) {
 					probs = seq(0, 1, length.out = num_bins + 1)
 					breaks = unique(stats::quantile(vec, probs = probs, na.rm = TRUE))
 					s = if (length(breaks) > 1) as.character(cut(vec, breaks = breaks, include.lowest = TRUE)) else as.character(vec)
@@ -222,8 +245,14 @@ DESIGN_BLOCKING_STRUCTURE_PRIVATE = list(
 			}
 			choose_column_keys = function(keys, col) {
 				vec = private$Xraw[[col]]
+				# few-level integer column: categorical if that fits the target,
+				# otherwise fall back to quantile binning (target-driven if exact)
+				if (is_few_level_integer(vec)) {
+					cat_keys = append_key(keys, col_to_str(col))
+					if (is.null(target) || length(unique(cat_keys)) <= target) return(cat_keys)
+				}
 				if (!isTRUE(private$exact_num_blocks) || is.null(target) || !is.numeric(vec)) {
-					return(append_key(keys, col_to_str(col)))
+					return(append_key(keys, col_to_str(col, categorical_ok = FALSE)))
 				}
 				max_bins = max(1L, min(n, target))
 				candidate_bins = unique(c(
@@ -233,7 +262,7 @@ DESIGN_BLOCKING_STRUCTURE_PRIVATE = list(
 				best_keys = keys
 				best_num_blocks = length(unique(keys))
 				for (num_bins in candidate_bins) {
-					candidate_keys = append_key(keys, col_to_str(col, num_bins = num_bins))
+					candidate_keys = append_key(keys, col_to_str(col, num_bins = num_bins, categorical_ok = FALSE))
 					num_blocks = length(unique(candidate_keys))
 					if (num_blocks > target) next
 					if (isTRUE(private$equal_block_sizes) && !has_equal_block_sizes(candidate_keys)) next
@@ -262,9 +291,39 @@ DESIGN_BLOCKING_STRUCTURE_PRIVATE = list(
 			if (isTRUE(private$equal_block_sizes)) {
 				block_counts = as.integer(table(keys))
 				if (length(block_counts) > 1L && any(block_counts != block_counts[1L])) {
-					stop("equal_block_sizes = TRUE but the strata produced unequal block sizes (",
+					# Name only the arguments this class's constructor takes (v1.0.6-TODO-73).
+					ctor_args = names(formals(self$initialize))
+					# The advice depends on whether B_target was given and on whether any stratum is
+					# binned (continuous): B_target cannot equalise the categories of a categorical
+					# stratum (factorial F6: B_target = 2 with blocks of 100 and 98).
+					all_categorical = all(vapply(strata_cols, function(col) {
+						vec = private$Xraw[[col]]
+						!is.numeric(vec) || is_few_level_integer(vec)
+					}, logical(1)))
+					advice = if (all(c("equal_block_sizes", "B_target") %in% ctor_args)) {
+						how = if (all_categorical) {
+							"adjust the strata_cols so that every block has the same size"
+						} else if (is.null(private$B_target)) {
+							"adjust the strata_cols / covariate binning (or pass an explicit B_target) so that every block has the same size"
+						} else {
+							"adjust the strata_cols / covariate binning or B_target so that every block has the same size"
+						}
+						lead = if (is.null(private$B_target)) {
+							"Because strata_cols was named without B_target, all of it is used and the block sizes are determined by the data."
+						} else if (all_categorical) {
+							paste0("B_target = ", private$B_target, " was given, but the strata are categorical, so their ",
+								"categories fix the block sizes and B_target cannot make them equal.")
+						} else {
+							paste0("With B_target = ", private$B_target, " the chosen blocks still have unequal sizes.")
+						}
+						paste0(lead, " Set equal_block_sizes = FALSE to allow unequal blocks, or ", how, ".")
+					} else {
+						"Adjust the blocking covariates or their binning so that every block has the same size."
+					}
+					stop("This design requires equal block sizes but the strata produced unequal block sizes (",
 						paste(sort(unique(block_counts)), collapse = ", "),
-						"). Set equal_block_sizes = FALSE or adjust your covariate binning.")
+						") for n = ", n, " (", length(block_counts), " blocks from strata_cols = ",
+						paste(strata_cols, collapse = ", "), "). ", advice)
 				}
 			}
 			if (isTRUE(private$exact_num_blocks)) {

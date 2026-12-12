@@ -25,11 +25,14 @@
 #include "result_map_rcpp.h"
 #include <RcppEigen.h>
 #endif
+#include "internal_fn_decls.h"
+#include "_glmm_engine.h"
 #include <cmath>
 #include <vector>
 #include <algorithm>
 #include <numeric>
 #include <limits>
+#include <stdexcept>
 
 #ifndef EDI_CORE_ONLY
 using namespace Rcpp;
@@ -37,48 +40,14 @@ using namespace Rcpp;
 
 namespace {
 
-struct GHRuleP {
-	Eigen::VectorXd nodes;
-	Eigen::VectorXd log_norm_weights;
-};
-
-GHRuleP gauss_hermite_rule_poisson(int n) {
-	Eigen::MatrixXd J = Eigen::MatrixXd::Zero(n, n);
-	for (int i = 0; i < n - 1; ++i) {
-		const double v = std::sqrt((i + 1.0) / 2.0);
-		J(i, i + 1) = v;
-		J(i + 1, i) = v;
-	}
-	Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(J);
-	GHRuleP rule;
-	rule.nodes = es.eigenvalues();
-	rule.log_norm_weights = (std::sqrt(M_PI) * es.eigenvectors().row(0).array().square()).log()
-		                    - 0.5 * std::log(M_PI);
-	return rule;
-}
+// The Gauss-Hermite rule and the soft log_sigma barrier are the shared
+// glmm:: versions from _glmm_engine.h (v1.0.6-TODO-193).
+using GHRuleP = glmm::GHRule;
 
 inline double log_sum_exp_p(const Eigen::VectorXd& x) {
 	const double m = x.maxCoeff();
 	if (!std::isfinite(m)) return m;
 	return m + std::log((x.array() - m).exp().sum());
-}
-
-inline double soft_barrier(double log_sigma, double center = 5.0, double scale = 10.0) {
-	const double d = std::abs(log_sigma) - center;
-	if (d <= 0.0) return 0.0;
-	return scale * d * d;
-}
-
-inline double soft_barrier_grad(double log_sigma, double center = 5.0, double scale = 10.0) {
-	const double d = std::abs(log_sigma) - center;
-	if (d <= 0.0) return 0.0;
-	return 2.0 * scale * d * (log_sigma > 0 ? 1.0 : -1.0);
-}
-
-inline double soft_barrier_hessian(double log_sigma, double center = 5.0, double scale = 10.0) {
-	const double d = std::abs(log_sigma) - center;
-	if (d <= 0.0) return 0.0;
-	return 2.0 * scale;
 }
 
 inline Eigen::ArrayXd clamp_eta_pg(const Eigen::ArrayXd& eta) {
@@ -101,7 +70,7 @@ struct PoissonGLMMData {
 		const std::vector<int>& group_id,
 		int n_gh,
 		const Eigen::VectorXd* row_weights = nullptr
-	) : n(X.rows()), p(X.cols()), gh(gauss_hermite_rule_poisson(n_gh)) {
+	) : n(X.rows()), p(X.cols()), gh(glmm::gauss_hermite_rule(n_gh)) {
 
 		std::vector<int> ord(n);
 		std::iota(ord.begin(), ord.end(), 0);
@@ -204,7 +173,7 @@ public:
 			}
 		}
 
-		double total_nll = soft_barrier(log_sigma);
+		double total_nll = glmm::soft_barrier(log_sigma);
 		for (int gi = 0; gi < dat.G; ++gi) {
 			m_ll_g_vec[gi] = log_sum_exp_p(m_log_terms_mat.row(gi));
 			if (!std::isfinite(m_ll_g_vec[gi])) { grad.setZero(m_total); return 1e100; }
@@ -265,7 +234,7 @@ public:
 		for (int gi = 0; gi < dat.G; ++gi) m_ll_g_vec[gi] = log_sum_exp_p(m_log_terms_mat.row(gi));
 
 		Eigen::MatrixXd H = Eigen::MatrixXd::Zero(m_total, m_total);
-		H(dat.p, dat.p) = soft_barrier_hessian(log_sigma);
+		H(dat.p, dat.p) = glmm::soft_barrier_hessian(log_sigma);
 
 		m_E_Hik_sum.setZero();
 		m_E_GiGiT_sum.setZero();
@@ -339,7 +308,7 @@ edi::ResultMap fast_poisson_glmm_internal(
 	std::optional<Eigen::VectorXd> warm_start_params = std::nullopt,
 	bool smart_cold_start = true,
 	bool estimate_only = false,
-	int n_gh = 20,
+	int n_gh = 60,
 	int maxit = 300,
 	double eps_g = 1e-6,
 	std::optional<Eigen::VectorXi> fixed_idx = std::nullopt,
@@ -372,21 +341,21 @@ edi::ResultMap fast_poisson_glmm_internal(
 
 	// Initialize
 	Eigen::VectorXd par(total);
+	par.setZero();
+	par[total - 1] = -3.0;
 	if (warm_start_params.has_value()) {
 		const Eigen::VectorXd& sp = *warm_start_params;
-		if (sp.size() == total) {
-			for (int i = 0; i < total; ++i) par[i] = sp[i];
-		}
+		if (sp.size() != total)
+			throw std::invalid_argument("warm_start_params must have length ncol(X) + 1");
+		if (!sp.allFinite())
+			throw std::invalid_argument("warm_start_params must contain only finite values");
+		par = sp;
 	} else if (smart_cold_start) {
 		// Init: beta via OLS on log(y+0.5), log_sigma = -3
 		Eigen::VectorXd log_y_safe = (y.array() + 0.5).log().matrix();
 		Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(X);
 		Eigen::VectorXd beta_init = qr.solve(log_y_safe);
 		par.head(p) = beta_init;
-		par[total - 1] = -3.0;
-	} else {
-		par.head(p).setZero();
-		par[total - 1] = -3.0;
 	}
 
 	PoissonGLMMObjective obj(dat);
@@ -396,6 +365,10 @@ edi::ResultMap fast_poisson_glmm_internal(
 	Eigen::MatrixXd* info_start_ptr = nullptr;
 	if (warm_start_fisher_info.has_value()) {
 		info_start = *warm_start_fisher_info;
+		if (info_start.rows() != total || info_start.cols() != total)
+			throw std::invalid_argument("warm_start_fisher_info must be square with ncol(X) + 1 rows");
+		if (!info_start.allFinite())
+			throw std::invalid_argument("warm_start_fisher_info must contain only finite values");
 		info_start_ptr = &info_start;
 	}
 
@@ -405,13 +378,65 @@ edi::ResultMap fast_poisson_glmm_internal(
 	bool hit_iteration_cap = false;
 	double gradient_norm = std::numeric_limits<double>::quiet_NaN();
 	try {
-		LikelihoodFitResult fit = optimize_fixed_likelihood(obj, par, fixed_spec, maxit, eps_g, optimization_alg, "lbfgs", 0, info_start_ptr);
-		par       = fit.params;
-		neg_ll    = fit.value;
-		converged = std::isfinite(neg_ll) && fit.converged;
-		hit_iteration_cap = std::isfinite(neg_ll) && fit.hit_iteration_cap;
-		niter = fit.niter;
-		gradient_norm = fit.gradient_norm;
+		bool log_sigma_is_fixed = false;
+		for (int ii = 0; ii < fixed_spec.fixed_idx.size(); ++ii)
+			if (fixed_spec.fixed_idx[ii] == total - 1) log_sigma_is_fixed = true;
+		std::vector<Eigen::VectorXd> beta_starts{par};
+		if (!warm_start_params.has_value() && smart_cold_start) {
+			// The log(y + 0.5) start can land in a worse basin. Add the ordinary
+			// fixed-effects Poisson fit as another beta start; keep the existing
+			// cold start and log-sigma candidates, then select by the GLMM objective.
+			ModelResult glm_fit = fast_poisson_regression_internal(
+				X, y, rw_vec, std::nullopt, true, maxit, eps_g,
+				std::nullopt, std::nullopt, "irls", std::nullopt,
+				std::nullopt, true);
+			if (glm_fit.converged && glm_fit.b.size() == p && glm_fit.b.allFinite()) {
+				Eigen::VectorXd glm_start = par;
+				glm_start.head(p) = glm_fit.b;
+				beta_starts.push_back(glm_start);
+			}
+		}
+
+		std::vector<Eigen::VectorXd> starts;
+		for (const auto& beta_start : beta_starts) {
+			Eigen::VectorXd initial = apply_fixed_values(beta_start, fixed_spec);
+			bool duplicate_initial = false;
+			for (const auto& existing : starts)
+				if ((existing - initial).cwiseAbs().maxCoeff() < 1e-12) duplicate_initial = true;
+			if (!duplicate_initial) starts.push_back(initial);
+			if (!log_sigma_is_fixed) {
+				for (double z : std::vector<double>{-1.0, 0.0, 1.0, -5.0}) {
+					Eigen::VectorXd candidate = beta_start;
+					candidate[total - 1] = z;
+					candidate = apply_fixed_values(candidate, fixed_spec);
+					bool duplicate = false;
+					for (const auto& existing : starts)
+						if ((existing - candidate).cwiseAbs().maxCoeff() < 1e-12) duplicate = true;
+					if (!duplicate) starts.push_back(candidate);
+				}
+			}
+		}
+
+		LikelihoodFitResult best_fit;
+		bool have_finite_fit = false;
+		for (const auto& start_candidate : starts) {
+			LikelihoodFitResult fit = optimize_fixed_likelihood(
+				obj, start_candidate, fixed_spec, maxit, eps_g,
+				optimization_alg, "lbfgs", 0, info_start_ptr);
+			if (!std::isfinite(fit.value) || !fit.params.allFinite()) continue;
+			if (!have_finite_fit || fit.value < best_fit.value) {
+				best_fit = fit;
+				have_finite_fit = true;
+			}
+		}
+		if (!have_finite_fit)
+			throw std::runtime_error("Poisson GLMM produced no finite multistart fit");
+		par = best_fit.params;
+		neg_ll = best_fit.value;
+		converged = std::isfinite(neg_ll) && best_fit.converged;
+		hit_iteration_cap = std::isfinite(neg_ll) && best_fit.hit_iteration_cap;
+		niter = best_fit.niter;
+		gradient_norm = best_fit.gradient_norm;
 	} catch (...) {
 		return edi::ResultMap()
 			.set("b", par.head(p))
@@ -422,7 +447,7 @@ edi::ResultMap fast_poisson_glmm_internal(
 			.set("neg_loglik", std::numeric_limits<double>::quiet_NaN());
 	}
 
-	const double pen = soft_barrier(par[total - 1]);
+	const double pen = glmm::soft_barrier(par[total - 1]);
 	const double true_neg_ll = neg_ll - pen;
 	if (estimate_only) {
 		return edi::ResultMap()
@@ -439,7 +464,7 @@ edi::ResultMap fast_poisson_glmm_internal(
 	}
 
 	Eigen::MatrixXd information = obj.hessian(par);
-	information(total - 1, total - 1) -= soft_barrier_hessian(par[total - 1]);
+	information(total - 1, total - 1) -= glmm::soft_barrier_hessian(par[total - 1]);
 
 	double ssq_b_T = std::numeric_limits<double>::quiet_NaN();
 	Eigen::MatrixXd vcov = Eigen::MatrixXd::Constant(total, total, std::numeric_limits<double>::quiet_NaN());
@@ -476,7 +501,7 @@ List fast_poisson_glmm_cpp(
 	Nullable<NumericVector> warm_start_params = R_NilValue,
 	bool smart_cold_start = true,
 	bool estimate_only = false,
-	int n_gh = 20,
+	int n_gh = 60,
 	int maxit = 300,
 	double eps_g = 1e-6,
 	Rcpp::Nullable<Rcpp::IntegerVector> fixed_idx = R_NilValue,
@@ -517,7 +542,7 @@ Eigen::VectorXd get_poisson_glmm_score_cpp(
 	const NumericVector& y_r,
 	const IntegerVector& group_id_r,
 	const NumericVector& par_r,
-	int n_gh = 20
+	int n_gh = 60
 ) {
 	if (X_r.rows() != y_r.size() || X_r.rows() != group_id_r.size()) {
 		Rcpp::stop("Dimension mismatch: X_r has %d rows, y_r has %d elements, group_id_r has %d elements",
@@ -540,14 +565,19 @@ Eigen::VectorXd get_poisson_glmm_score_cpp(
 	return -grad;
 }
 
-// ── R-exported: observed information (Hessian of neg_ll) at par ─────────────
+// ── R-exported: Hessian of the LOG-LIKELIHOOD at par ────────────────────────
+// TODO-121: this returns -obj.hessian(par) = -Hess(neg_ll) = Hess(log-lik), i.e.
+// the NEGATIVE of the observed information (the old comment said "Hessian of
+// neg_ll", which is the opposite sign). Comment-only change: the returned sign
+// is deliberately unchanged because R already negates it
+// (inference_count_KK_combined.R).
 // [[Rcpp::export]]
 Eigen::MatrixXd get_poisson_glmm_hessian_cpp(
 	const NumericMatrix& X_r,
 	const NumericVector& y_r,
 	const IntegerVector& group_id_r,
 	const NumericVector& par_r,
-	int n_gh = 20
+	int n_gh = 60
 ) {
 	if (X_r.rows() != y_r.size() || X_r.rows() != group_id_r.size()) {
 		Rcpp::stop("Dimension mismatch: X_r has %d rows, y_r has %d elements, group_id_r has %d elements",

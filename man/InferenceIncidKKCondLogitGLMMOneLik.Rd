@@ -2,32 +2,138 @@
 % Please edit documentation in R/inference_incidence_KK_cond_logit_glmm.R
 \name{InferenceIncidKKCondLogitGLMMOneLik}
 \alias{InferenceIncidKKCondLogitGLMMOneLik}
-\title{Conditional Logistic Plus GLMM Combined-Likelihood Inference for KK Designs}
+\title{Conditional Logistic Plus Reservoir Logistic Inference for KK Designs}
 \description{
-Fits a combined conditional-logit-plus-random-intercept-GLMM likelihood for
-incidence responses under a KK matching-on-the-fly design, where
-\strong{reservoir (unmatched) subjects are included in the GLMM component}
-(\code{private$combine_reservoir_into_glmm() == TRUE}), so all subjects
-(discordant matched pairs, concordant matched pairs, and reservoir) enter
-one joint likelihood with a single treatment coefficient \eqn{\beta_T}. See
-\code{\link[EDI:InferencePropKKGLMM]{InferencePropKKGLMM}} for the full
-model form (conditional-logit-on-discordant plus random-intercept-GLMM,
-jointly maximized) and
-\code{\link[EDI:InferenceAbstractKKCondLogitGLMM]{InferenceAbstractKKCondLogitGLMM}}
-for the shared fitting/caching contract. Contrast with the sibling
-\code{\link[EDI:InferenceIncidKKCondLogitGLMMIVWC]{InferenceIncidKKCondLogitGLMMIVWC}},
-which excludes reservoir subjects from the GLMM component.
+Fits one likelihood for an incidence response under a KK
+matching-on-the-fly design, made of two parts that share the treatment
+coefficient \eqn{\beta_T} and the covariate coefficients \eqn{\beta_x}:
+\itemize{
+  \item \strong{Discordant matched pairs:} conditional logit,
+    \eqn{P(\mathrm{treated\ member\ is\ the\ success}) =
+    \mathrm{logistic}(\beta_T + \beta_x^\top(x_T - x_C))}. The pair's own
+    intercept cancels. Concordant pairs carry no information under this
+    model and are left out.
+  \item \strong{Reservoir (unmatched) subjects:} ordinary logistic
+    regression, \eqn{\mathrm{logit}\,P(y = 1) = \alpha + \beta_T w +
+    \beta_x^\top x}, with its own intercept \eqn{\alpha}
+    (\code{private$combine_reservoir_into_glmm() == TRUE}).
 }
+The two parts are independent (disjoint subjects; KK matching depends on
+covariates, not on a subject's own outcome), so their log-likelihoods add.
+The joint maximum is one logistic regression on stacked rows, and Wald,
+score, gradient and likelihood-ratio inference use its ordinary
+information. When the reservoir's outcomes do not vary, its intercept
+estimate is infinite and it carries no information about the coefficients,
+so it is left out and the fit is conditional logit alone. With
+\code{DesignFixedBinaryMatch} (no reservoir) this class equals
+\code{\link[EDI:InferenceIncidKKCondLogitGLMMIVWC]{InferenceIncidKKCondLogitGLMMIVWC}}.
+
+\strong{Caveat: two estimands are pooled.} Conditional logit estimates a
+pair-conditional log odds ratio. Logistic regression on the reservoir
+estimates a log odds ratio given only the modeled covariates. Because the
+odds ratio is non-collapsible, these are the same number only if the linear
+logistic model in \eqn{x} is correct, i.e. no outcome-relevant variation is
+left between pairs beyond what \eqn{\beta_x^\top x} explains. With residual
+pair-level heterogeneity of standard deviation \eqn{\sigma}, the reservoir's
+coefficient is attenuated toward zero, roughly
+\eqn{\beta_{cond} / \sqrt{1 + 0.35\sigma^2}} (Zeger, Liang and Albert,
+1988). The joint estimate is then a precision-weighted mix of two different
+estimands. The test of no treatment effect is unaffected: under
+\eqn{H_0: \beta_T = 0} with randomized treatment both parts are centred at
+zero even when the logistic model in \eqn{x} is wrong. KK reservoir
+subjects are the ones that found no close match, so they tend to lie in
+sparse regions of \eqn{x}, where a linear logistic model is most likely to
+be wrong. The reservoir is usually a small share of \eqn{n}, so its weight
+in the pooled estimate is usually small.
+
+Up to v1.0.4 the concordant pairs (and, for the OneLik variant, the
+reservoir) entered a random-intercept logistic GLMM. Concordant pairs agree
+on outcome by definition, so with pairs grouped correctly the
+random-intercept variance estimate diverges, the GLMM term stops depending
+on the coefficients, and the fit reduces to conditional logit (it was often
+reported nonestimable at the variance bound). Under a free pair effect a
+concordant pair's conditional likelihood is 1, so dropping them loses no
+information. The class name is kept for compatibility; \code{max_abs_log_sigma}
+is accepted but unused.
+
+See \code{\link[EDI:InferenceAbstractKKCondLogitGLMM]{InferenceAbstractKKCondLogitGLMM}}'s
+known estimability limitation at high covariate counts, which applies
+here too.
+}
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab pairs + reservoir \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab pairs + reservoir \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab pairs + reservoir \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{score} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab pairs + reservoir \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{lik_ratio} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab pairs + reservoir \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{gradient} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab pairs + reservoir \tab regular \tab assumed default \tab [Terrell2002], [Lemonte2016] \cr
+\code{lik_ratio_bartlett_approx} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab pairs + reservoir \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{lik_ratio_bartlett_exact} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab pairs + reservoir \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab pairs + reservoir \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab pairs + reservoir \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab pairs + reservoir \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+
+The procedure list is by declared capability; an object can still report a procedure
+(for example a Bartlett correction) as unavailable through \code{get_supported_testing_types()}.
+}
+
 \examples{
+seq_des = DesignSeqOneByOneKK14$new(n = 30, response_type = 'incidence')
 \donttest{
-seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'incidence')
-for (i in 1:10) {
+for (i in 1:30) {
   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1), x2 = rnorm(1)))
 }
-seq_des$add_all_subject_responses(rbinom(10, 1, 0.5))
+seq_des$add_all_subject_responses(rbinom(30, 1, 0.5))
 inf = InferenceIncidKKCondLogitGLMMOneLik$new(seq_des)
 inf$compute_estimate()
 }
+}
+\references{
+Zeger, S. L., Liang, K.-Y. and Albert, P. S. (1988). Models for
+  longitudinal data: a generalized estimating equation approach.
+  \emph{Biometrics}, 44(4), 1049--1060.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[BarndorffNielsenCox1994] Barndorff-Nielsen, O. E., and Cox, D. R. (1994). \emph{Inference and Asymptotics}. Chapman and Hall.
+
+[Terrell2002] Terrell, G. R. (2002). "The gradient statistic." \emph{Computing Science and Statistics}, 34, 206-215.
+
+[Lemonte2016] Lemonte, A. J. (2016). \emph{The Gradient Test: Another Likelihood-Based Test}. Academic Press.
+
+[Lawley1956] Lawley, D. N. (1956). "A General Method for Approximating to the Distribution of Likelihood Ratio Criteria." \emph{Biometrika}, 43(3-4), 295-303.
+
+[BarndorffNielsenHall1988] Barndorff-Nielsen, O. E., and Hall, P. (1988). "On the Level-Error after Bartlett Adjustment of the Likelihood Ratio Statistic." \emph{Biometrika}, 75(2), 374-378.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \section{Super classes}{
 \code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceAbstractKKCondLogitGLMM]{InferenceAbstractKKCondLogitGLMM}} -> \code{InferenceIncidKKCondLogitGLMMOneLik}
@@ -94,7 +200,6 @@ inf$compute_estimate()
   <li><a href='../../EDI/html/InferenceAbstractKKCondLogitGLMM.html#method-InferenceAbstractKKCondLogitGLMM-get_last_param_bootstrap_diagnostics'><code>InferenceAbstractKKCondLogitGLMM$get_last_param_bootstrap_diagnostics()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKCondLogitGLMM.html#method-InferenceAbstractKKCondLogitGLMM-get_last_param_bootstrap_estimate_diagnostics'><code>InferenceAbstractKKCondLogitGLMM$get_last_param_bootstrap_estimate_diagnostics()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKCondLogitGLMM.html#method-InferenceAbstractKKCondLogitGLMM-get_mod'><code>InferenceAbstractKKCondLogitGLMM$get_mod()</code></a></li>
-  <li><a href='../../EDI/html/InferenceAbstractKKCondLogitGLMM.html#method-InferenceAbstractKKCondLogitGLMM-get_summary'><code>InferenceAbstractKKCondLogitGLMM$get_summary()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKCondLogitGLMM.html#method-InferenceAbstractKKCondLogitGLMM-get_supported_bayesian_bootstrap_ci_types'><code>InferenceAbstractKKCondLogitGLMM$get_supported_bayesian_bootstrap_ci_types()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKCondLogitGLMM.html#method-InferenceAbstractKKCondLogitGLMM-get_supported_bayesian_bootstrap_pval_types'><code>InferenceAbstractKKCondLogitGLMM$get_supported_bayesian_bootstrap_pval_types()</code></a></li>
   <li><a href='../../EDI/html/InferenceAbstractKKCondLogitGLMM.html#method-InferenceAbstractKKCondLogitGLMM-get_supported_bootstrap_ci_types'><code>InferenceAbstractKKCondLogitGLMM$get_supported_bootstrap_ci_types()</code></a></li>
@@ -114,20 +219,26 @@ inf$compute_estimate()
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -137,9 +248,9 @@ inf$compute_estimate()
 \if{html}{\out{<a id="method-InferenceIncidKKCondLogitGLMMOneLik-initialize"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceIncidKKCondLogitGLMMOneLik-initialize}{}}}
 \subsection{\code{InferenceIncidKKCondLogitGLMMOneLik$new()}}{
-  Initialize inference for the combined conditional-logit
-  (discordant matched pairs) plus random-intercept-GLMM (concordant pairs
-  and reservoir subjects) incidence model; see
+  Initialize inference for the conditional-logit
+  (discordant matched pairs) plus logistic-regression (reservoir
+  subjects) incidence model; see
   \code{\link[EDI:InferenceIncidKKCondLogitGLMMOneLik]{InferenceIncidKKCondLogitGLMMOneLik}}
   for the model form. Does not fit the model; the fit is deferred to the
   first call to \code{compute_estimate()} or a method that requires it.
@@ -164,7 +275,8 @@ inf$compute_estimate()
       \item{\code{model_formula}}{Optional formula for covariate adjustment.}
       \item{\code{max_abs_reasonable_coef}}{Cap for reasonable coefficient estimates.}
       \item{\code{max_abs_reasonable_se}}{Cap for reasonable treatment standard errors.}
-      \item{\code{max_abs_log_sigma}}{Cap for reasonable log random effect variance.}
+      \item{\code{max_abs_log_sigma}}{Unused since v1.0.5 (the model has no random
+effect); accepted for compatibility.}
       \item{\code{verbose}}{Whether to print progress messages.}
       \item{\code{smart_cold_start_default}}{Whether to use smart optimizer start values.}
       \item{\code{optimization_alg}}{Character. Optimization algorithm (default "lbfgs").}

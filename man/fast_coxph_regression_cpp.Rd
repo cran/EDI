@@ -11,7 +11,7 @@ fast_coxph_regression_cpp(
   warm_start_beta = NULL,
   smart_cold_start = TRUE,
   estimate_only = FALSE,
-  maxit = 20L,
+  maxit = 100L,
   tol = 1e-9,
   cluster = NULL,
   fixed_idx = NULL,
@@ -69,11 +69,15 @@ A list containing the following components:
   omitted/not computed when \code{estimate_only = TRUE}.}
 \item{neg_ll}{The negative Cox partial log-likelihood at the final iteration.}
 \item{converged}{A logical value indicating whether the algorithm converged.}
-\item{iterations}{The number of optimizer iterations performed.}
+\item{num_iter}{The number of optimizer iterations performed.}
+\item{hit_iteration_cap}{Logical; \code{TRUE} if the optimizer stopped at
+  \code{maxit} without meeting the convergence tolerance.}
 \item{fisher_information}{The Hessian of the negative partial log-likelihood at
   the fitted coefficients (the observed information matrix).}
 \item{gradient_norm}{The norm of the score (gradient) vector at convergence, a
   diagnostic of how tightly the convergence criterion was met.}
+\item{min_eigenvalue_information}{The smallest eigenvalue of the information
+  matrix at the fitted coefficients, a diagnostic of near-singularity.}
 }
 }
 \description{
@@ -86,8 +90,8 @@ afterward. Use this entry point for a one-off fit; use
 \code{\link{fast_coxph_regression_prebuilt_cpp}} instead when fitting the same
 \code{(X, y, dead)} repeatedly (e.g. across bootstrap/randomization replicates),
 to avoid rebuilding the risk-set cache on every call. \code{\link{fast_coxph_regression}}
-is the R-level wrapper around this backend (with an \pkg{survival}-free-of-Rcpp
-fallback path via \pkg{glmnet}).
+is the R-level wrapper around this backend (with a non-Rcpp fallback path via
+\pkg{glmnet}, used when \code{use_rcpp = FALSE}).
 }
 \seealso{
 \code{\link{build_cox_data_cache_cpp}} for the full Cox partial-likelihood

@@ -1,3 +1,27 @@
+# DeLong (1988) standard error of the Mann-Whitney contrast theta - 1/2, where
+# theta = P(Y_T > Y_C) + 0.5 P(Y_T = Y_C): Var(V10)/n_T + Var(V01)/n_C, with V10_i the
+# control-CDF midrank (ridit) of treated subject i and V01_j = 1 - the treated-CDF
+# midrank of control subject j. The pooled-reference ridit contrast equals
+# (n_C / N) (theta - 1/2), so its SE is (n_C / N) times the DeLong SE.
+ridit_delong_se = function(y, w, reference = "control"){
+	y_t = y[w == 1L]
+	y_c = y[w == 0L]
+	n_t = length(y_t)
+	n_c = length(y_c)
+	if (n_t < 1L || n_c < 1L) return(NA_real_)
+	if (n_t < 2L || n_c < 2L) return(0)
+	cats = sort(unique(y))
+	cdf_mid = function(ref_y) {
+		p = tabulate(match(ref_y, cats), nbins = length(cats)) / length(ref_y)
+		cumsum(p) - p / 2
+	}
+	v10 = cdf_mid(y_c)[match(y_t, cats)]
+	v01 = 1 - cdf_mid(y_t)[match(y_c, cats)]
+	se = sqrt(stats::var(v10) / n_t + stats::var(v01) / n_c)
+	if (identical(reference, "pooled")) se = se * n_c / (n_t + n_c)
+	se
+}
+
 #' Ridit Analysis for Ordinal Responses
 #'
 #' Performs Ridit analysis (Relative to an Identified Distribution unit) for
@@ -9,24 +33,31 @@
 #' point probabilities. The \code{reference} distribution — controlled by the
 #' \code{reference} constructor argument — may be the \strong{control} arm
 #' (default), the \strong{treatment} arm, or the \strong{pooled} sample. The
-#' treatment effect is the mean ridit score among treated subjects minus
-#' \eqn{0.5} (the value it would take under the null of no group difference,
-#' since a group's own ridit scores against itself as reference always average
-#' to 0.5); this mean ridit score also has a direct interpretation as (an
+#' treatment effect is oriented as treated-versus-control stochastic superiority:
+#' with a control or pooled reference it is the treated mean ridit minus
+#' \eqn{0.5}; with a treatment reference it is \eqn{0.5} minus the control
+#' mean ridit. The latter orientation is essential because the reference
+#' group's own mean ridit is \eqn{0.5} by construction. For a two-arm sample,
+#' the control- and treatment-reference formulas are the same empirical
+#' Mann-Whitney contrast, while retaining the requested group's scores for
+#' inspection. The mean ridit has a direct interpretation as (an
 #' estimate of) the probability that a randomly selected treated subject's
-#' outcome exceeds a randomly selected reference-distribution subject's outcome
+#' outcome exceeds a randomly selected control subject's outcome
 #' (a Mann-Whitney-type stochastic superiority probability), similar in spirit
 #' to \code{\link[EDI:InferenceOrdinalJonckheereTerpstraTest]{InferenceOrdinalJonckheereTerpstraTest}}'s
 #' superiority measure but referenced against a chosen distribution rather than
 #' always symmetric between the two arms. Standard errors and p-values come
-#' from \code{fast_ridit_analysis_cpp}'s asymptotic formula, not a resampling
-#' approximation.
+#' from the DeLong (1988) asymptotic variance of the underlying Mann-Whitney
+#' contrast, Var(V10)/n_T + Var(V01)/n_C (times n_C/N for a pooled reference),
+#' which accounts for the sampling variability of the reference arm; they are
+#' not a resampling approximation.
 #'
 #' @references Bross, I. D. J. (1958). "How to Use Ridit Analysis."
 #'   \emph{Biometrics}, 14(1), 18-38, \doi{10.2307/2527727}, for the ridit
 #'   transformation and its interpretation used here.
 #'
 #' @concept ridit analysis
+#' @eval rd_small_sample_section("InferenceOrdinalRidit")
 #' @export
 #' @examples
 #' set.seed(1)
@@ -43,11 +74,19 @@
 #' infer <- InferenceOrdinalRidit$
 #'   new(seq_des, verbose = FALSE)
 #' infer
+#' infer$compute_estimate()
+#' infer$compute_asymp_confidence_interval()
 #'
 InferenceOrdinalRidit = define_inference_class(
 	classname = "InferenceOrdinalRidit",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -56,8 +95,11 @@ InferenceOrdinalRidit = define_inference_class(
 		#'   completed design with an ordinal, uncensored response.
 		#' @param des_obj A DesignSeqOneByOne object whose entire n subjects are assigned and
 		#'   response y is recorded within.
-		#' @param reference The group to use as the "Identified Distribution" (reference).
-		#'   Must be one of "control", "treatment", or "pooled". Default is "control".
+		#' @param reference The group to use as the "Identified Distribution"
+		#'   when constructing ridit scores. Must be one of "control", "treatment",
+		#'   or "pooled". The reported contrast is always oriented so positive values
+		#'   mean higher treated outcomes: treated mean minus 0.5 for control/pooled,
+		#'   and 0.5 minus control mean for treatment. Default is "control".
 		#' @param model_formula   Optional formula for covariate adjustment. If \code{NULL} (default),
 		#'   the formula from the design object is used and its pre-computed design matrix is
 		#'   reused. If a formula is provided, a new design matrix is constructed from the
@@ -80,9 +122,10 @@ InferenceOrdinalRidit = define_inference_class(
 				assertNoCensoring(private$any_censoring)
 			}
 		},
-		#' @description Returns the estimated treatment effect: the mean ridit
-		#'   score among treated subjects minus 0.5 (see class documentation for
-		#'   the full ridit-score definition and reference-distribution choice).
+		#' @description Returns the estimated treated-versus-control stochastic
+		#'   superiority contrast. This is treated mean ridit minus 0.5 for a
+		#'   control/pooled reference and 0.5 minus control mean ridit for a treatment
+		#'   reference (see class documentation).
 		#' @return The numeric estimate.
 		#' @param estimate_only If TRUE, skip variance component calculations.
 		compute_estimate = function(estimate_only = FALSE){
@@ -92,8 +135,7 @@ InferenceOrdinalRidit = define_inference_class(
 		#' @description Recomputes the ridit treatment estimate under subject/block
 		#'   bootstrap weights: the reference distribution's category proportions
 		#'   and every subject's ridit score are recomputed using the weights, then
-		#'   the weighted mean ridit score among treated subjects (minus 0.5) is
-		#'   returned. Used by the Bayesian bootstrap and related
+		#'   the oriented weighted ridit contrast is returned. Used by the Bayesian bootstrap and related
 		#'   weighted-resampling machinery. Always leaves the standard error and
 		#'   degrees of freedom unavailable (\code{NA}) regardless of
 		#'   \code{estimate_only} — this weighted path never computes the
@@ -151,14 +193,18 @@ InferenceOrdinalRidit = define_inference_class(
 			private$cached_values$mean_ridit_t = mean_t
 			private$cached_values$mean_ridit_c = mean_c
 			private$cached_values$scores = scores
-			private$cached_values$beta_hat_T = as.numeric(mean_t - 0.5)
+			private$cached_values$beta_hat_T = if (identical(private$reference, "treatment")) {
+				as.numeric(0.5 - mean_c)
+			} else {
+				as.numeric(mean_t - 0.5)
+			}
 			private$cached_values$s_beta_hat_T = NA_real_
 			private$cached_values$df = NA_real_
 			private$cached_values$beta_hat_T
 		},
 		#' @description Returns the mean ridit score among treated subjects (not
-		#'   centered — this is the raw mean, unlike \code{$compute_estimate()}
-		#'   which subtracts 0.5).
+		#'   centered). With a treatment reference this is 0.5 by construction;
+		#'   \code{$compute_estimate()} therefore uses the control mean instead.
 		#' @return The numeric Mean Ridit.
 		get_mean_ridit_treatment = function(){
 			private$shared()
@@ -172,23 +218,22 @@ InferenceOrdinalRidit = define_inference_class(
 			private$cached_values$scores
 		},
 		#' @description Computes the asymptotic confidence interval for the
-		#'   treatment effect (mean ridit \eqn{- 0.5}), using
-		#'   \code{fast_ridit_analysis_cpp}'s asymptotic standard error.
+		#'   oriented ridit treatment effect, using
+		#'   the DeLong asymptotic standard error.
 		#' @param alpha Significance level.
 		#' @return A numeric vector of length 2.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			private$shared()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
 		},
-		#' @description Computes a two-sided Wald p-value testing \eqn{H_0:
-		#'   \text{mean ridit} - 0.5 = \code{delta}} (i.e. \code{delta = 0} tests
-		#'   the null of no group difference, mean ridit \eqn{= 0.5}), using
-		#'   \code{fast_ridit_analysis_cpp}'s asymptotic standard error.
+		#' @description Computes a two-sided Wald p-value for the oriented ridit
+		#'   contrast (i.e. \code{delta = 0} tests the null of no group difference), using
+		#'   the DeLong asymptotic standard error.
 		#' @param delta The null value (centered at 0, so delta=0 means Ridit=0.5).
 		#' @return The p-value.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
@@ -205,7 +250,8 @@ InferenceOrdinalRidit = define_inference_class(
 			mats = private$rand_bootstrap_draw_matrices(rand_bootstrap_draws)
 			if (is.null(mats)) return(NULL)
 			compute_ridit_rand_bootstrap_parallel_cpp(
-				as.integer(y0_full), mats$i_mat, mats$w_mat, private$reference,
+				as.integer(y0_full), mats$i_mat, mats$w_mat,
+				if (identical(private$reference, "treatment")) "control" else private$reference,
 				private$n_cpp_threads(ncol(mats$w_mat))
 			)
 		},
@@ -227,8 +273,20 @@ InferenceOrdinalRidit = define_inference_class(
 			}
 			private$cached_values$mean_ridit_t = res$mean_ridit_t
 			private$cached_values$mean_ridit_c = res$mean_ridit_c
-			private$cached_values$beta_hat_T   = res$estimate
-			if (!estimate_only) private$cached_values$s_beta_hat_T = res$se
+			# The estimate is the same Mann-Whitney contrast theta - 1/2 under the control and
+			# treatment references (theta - 1/2 scaled by n_C / N under the pooled one), so
+			# the SE must be the DeLong one that includes the reference arm's sampling
+			# variability; sd(target-arm scores) / sqrt(n) treats the reference CDF as known.
+			if (identical(private$reference, "treatment")) {
+				private$cached_values$beta_hat_T = as.numeric(0.5 - res$mean_ridit_c)
+			} else {
+				private$cached_values$beta_hat_T = res$estimate
+			}
+			if (!estimate_only) {
+				private$cached_values$s_beta_hat_T = ridit_delong_se(
+					as.integer(private$y), as.integer(private$w), private$reference
+				)
+			}
 			private$cached_values$scores       = res$scores
 		},
 		compute_fast_randomization_distr = function(y, permutations, delta, transform_responses, zero_one_logit_clamp = .Machine$double.eps){
@@ -236,7 +294,7 @@ InferenceOrdinalRidit = define_inference_class(
 			compute_ridit_distr_parallel_cpp(
 			        as.integer(y),
 			        matrix(as.integer(permutations$w_mat), nrow = nrow(permutations$w_mat)),
-			        private$reference,
+			        if (identical(private$reference, "treatment")) "control" else private$reference,
 			        private$n_cpp_threads(ncol(permutations$w_mat))
 			)
 
@@ -271,7 +329,7 @@ InferenceOrdinalRidit = define_inference_class(
 				as.integer(w),
 				as.integer(y),
 				indices_mat,
-				private$reference,
+				if (identical(private$reference, "treatment")) "control" else private$reference,
 				private$n_cpp_threads(B)
 			)
 		}

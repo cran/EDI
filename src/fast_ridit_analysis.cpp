@@ -47,6 +47,7 @@ RiditScoreData fast_ridit_scores_from_ref_indices(const int* y_ptr,
     const int K = static_cast<int>(levels.size());
     std::vector<double> ref_p(static_cast<std::size_t>(K));
     std::vector<double> ridit_values(static_cast<std::size_t>(K));
+    std::vector<double> cumulative_masses(static_cast<std::size_t>(K));
 
     // 2. Calculate Ridit scores for each category
     // R_k = sum_{j < k} p_j + 0.5 * p_k
@@ -57,6 +58,7 @@ RiditScoreData fast_ridit_scores_from_ref_indices(const int* y_ptr,
         const double ridit = cumulative_p + 0.5 * pk;
         ridit_values[static_cast<std::size_t>(k)] = ridit;
         cumulative_p += pk;
+        cumulative_masses[static_cast<std::size_t>(k)] = cumulative_p;
     }
 
     // 3. Assign scores to all subjects
@@ -73,17 +75,77 @@ RiditScoreData fast_ridit_scores_from_ref_indices(const int* y_ptr,
             } else if (level_it == levels.end()) {
                 scores[static_cast<std::size_t>(i)] = 1.0; // Extremely high
             } else {
-                // Average of the ridits of the categories it falls between
+                // A missing interior category has no reference mass of its
+                // own, so its ridit is exactly the reference mass below it.
                 const int idx = static_cast<int>(std::distance(levels.begin(), level_it));
-                scores[static_cast<std::size_t>(i)] = 0.5 * (
-                    ridit_values[static_cast<std::size_t>(idx - 1)] +
-                    ridit_values[static_cast<std::size_t>(idx)]
-                );
+                scores[static_cast<std::size_t>(i)] =
+                    cumulative_masses[static_cast<std::size_t>(idx - 1)];
             }
         }
     }
 
     return RiditScoreData{scores, levels, ref_p};
+}
+
+// TODO-106: DeLong (1988) standard error of the Mann-Whitney contrast
+// theta - 1/2, a line-for-line port of ridit_delong_se() in
+// R/EDI/R/inference_ordinal_ridit.R:
+//   Var(V10)/n_T + Var(V01)/n_C, V10_i = control-CDF midrank (ridit) of treated
+//   subject i, V01_j = 1 - treated-CDF midrank of control subject j, sample
+//   variances (n - 1). A pooled reference is scaled by n_C / N.
+// ridit scores under the control (resp. treatment) reference ARE the CDF
+// midranks above (cumsum(p) - p/2, unseen categories scored by the mass below),
+// so they are taken from fast_ridit_scores_from_ref_indices. `cur_ref` holds the
+// scores already computed for `reference` (control/treatment) and is reused.
+// Returns NA when either arm is empty and 0 when either arm has a single subject
+// (same conventions as the R function).
+double ridit_delong_se_from_scores(const int* y_ptr,
+                                   const int* w_ptr,
+                                   int n,
+                                   const std::string& reference,
+                                   const RiditScoreData& cur_ref) {
+    std::vector<int> idx_t, idx_c;
+    idx_t.reserve(static_cast<std::size_t>(n));
+    idx_c.reserve(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        if (w_ptr[i] == 1) idx_t.push_back(i);
+        else if (w_ptr[i] == 0) idx_c.push_back(i);
+    }
+    const int n_t = static_cast<int>(idx_t.size());
+    const int n_c = static_cast<int>(idx_c.size());
+    if (n_t < 1 || n_c < 1) return NA_REAL;
+    if (n_t < 2 || n_c < 2) return 0.0;
+
+    RiditScoreData tmp_ctrl, tmp_trt;
+    const RiditScoreData* ctrl_ref = &cur_ref;  // scores w.r.t. the control CDF
+    const RiditScoreData* trt_ref = &cur_ref;   // scores w.r.t. the treated CDF
+    if (reference != "control") {
+        tmp_ctrl = fast_ridit_scores_from_ref_indices(y_ptr, n, idx_c);
+        ctrl_ref = &tmp_ctrl;
+    }
+    if (reference != "treatment") {
+        tmp_trt = fast_ridit_scores_from_ref_indices(y_ptr, n, idx_t);
+        trt_ref = &tmp_trt;
+    }
+
+    // Sample variance (denominator m - 1) of v, two-pass like stats::var.
+    auto sample_var = [](const std::vector<double>& v) {
+        double mean = 0.0;
+        for (double x : v) mean += x;
+        mean /= static_cast<double>(v.size());
+        double ss = 0.0;
+        for (double x : v) ss += (x - mean) * (x - mean);
+        return ss / static_cast<double>(v.size() - 1);
+    };
+    std::vector<double> v10, v01;
+    v10.reserve(idx_t.size());
+    v01.reserve(idx_c.size());
+    for (int i : idx_t) v10.push_back(ctrl_ref->scores[static_cast<std::size_t>(i)]);
+    for (int j : idx_c) v01.push_back(1.0 - trt_ref->scores[static_cast<std::size_t>(j)]);
+
+    double se = std::sqrt(sample_var(v10) / n_t + sample_var(v01) / n_c);
+    if (reference == "pooled") se *= static_cast<double>(n_c) / static_cast<double>(n_t + n_c);
+    return se;
 }
 
 }  // namespace
@@ -145,19 +207,16 @@ RiditAnalysisResult fast_ridit_analysis_result(const Eigen::Ref<const Eigen::Vec
     double mean_ridit_t = (n_t > 0) ? sum_t / n_t : NA_REAL;
     double mean_ridit_c = (n_c > 0) ? sum_c / n_c : NA_REAL;
 
-    double var_t = 0.0;
-    if (n_t > 1) {
-        for (int i = 0; i < n; ++i) {
-            if (w[i] == 1) {
-                const double diff = scores[static_cast<std::size_t>(i)] - mean_ridit_t;
-                var_t += diff * diff;
-            }
-        }
-        var_t /= (n_t - 1);
-    }
+    const bool treatment_reference = (reference == "treatment");
+    // TODO-106: was sd(target-arm scores)/sqrt(n), which treats the reference
+    // CDF as known (type-I error 14.75% vs 3.75% for DeLong at alpha = .05).
+    const double se_delong = ridit_delong_se_from_scores(
+        y.data(), w.data(), n, reference, ridit_data);
 
     return RiditAnalysisResult{
-        mean_ridit_t, mean_ridit_c, mean_ridit_t - 0.5, std::sqrt(var_t / n_t),
+        mean_ridit_t, mean_ridit_c,
+        treatment_reference ? 0.5 - mean_ridit_c : mean_ridit_t - 0.5,
+        se_delong,
         ridit_data.scores, ridit_data.levels, ridit_data.ref_p
     };
 }

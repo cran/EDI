@@ -13,11 +13,19 @@
 #' term, it fits an ordinary (working-independence) Weibull AFT model and
 #' corrects the treatment-effect standard error post hoc for the within-pair
 #' dependence. The model is fit via the package's fast C++ Weibull AFT backend
-#' (\code{fast_weibull_regression_general_cpp}) and the cluster-robust sandwich is
+#' (\code{fast_weibull_regression_cpp}) and the cluster-robust sandwich is
 #' assembled from per-subject dfbeta contributions collapsed within clusters,
 #' which is numerically equivalent to
 #' \code{survival::survreg(..., cluster = ..., robust = TRUE)} (retained as a
 #' fallback if the C++ fit fails to converge).
+#'
+#' \strong{Small samples.} With covariate adjustment at n = 50, the
+#' cluster-robust Wald test can reject a true null up to about 8.5\% of the
+#' time at a nominal 5\% level (intervals can cover as little as about
+#' 91.5\%), since its normal reference is only an asymptotic approximation.
+#' The excess shrinks as n grows and is close to nominal by n = 200. With
+#' samples this small, use a larger sample or a randomization or bootstrap
+#' test.
 #'
 #' @examples
 #' \donttest{
@@ -59,12 +67,19 @@ SurvivalKKWeibullMarginalSource = list(
 		},
 		#' @description Recomputes the treatment estimate under Bayesian-bootstrap weights.
 		#' @param subject_or_block_weights Bootstrap weights at the subject or block level.
-		#' @param estimate_only If TRUE, compute only the weighted point estimate.
+		#' @param estimate_only If TRUE, cache only the weighted point estimate.
+		#'   Otherwise, also cache the cluster-robust surrogate-fit standard error.
 		compute_estimate_with_bootstrap_weights = function(subject_or_block_weights, estimate_only = FALSE){
 			row_weights = private$expand_subject_or_block_weights_to_row_weights(subject_or_block_weights)
 			if (weights_are_effectively_constant(row_weights)) {
-				beta_hat_T = as.numeric(self$compute_estimate(estimate_only = TRUE))[1L]
+				beta_hat_T = as.numeric(self$compute_estimate(estimate_only = estimate_only))[1L]
 				if (is.finite(beta_hat_T)) return(beta_hat_T)
+			}
+			if (!private$treatment_arms_have_events(row_weights)) {
+				private$cache_nonestimable_estimate("kk_weibull_marginal_treatment_arm_no_events")
+				private$cached_values$beta_hat_T = NA_real_
+				private$cached_values$s_beta_hat_T = NA_real_
+				return(NA_real_)
 			}
 			X_cov = private$get_X()
 			X_fit = if (!is.null(X_cov) && ncol(as.matrix(X_cov)) > 0L) {
@@ -77,14 +92,14 @@ SurvivalKKWeibullMarginalSource = list(
 				warm_start_params = private$get_fit_warm_start_for_length("params", ncol(X_fit) + 2L)
 			)
 			private$cached_values$beta_hat_T = if (is.null(fit)) NA_real_ else as.numeric(fit$beta_hat)
-			private$cached_values$s_beta_hat_T = NA_real_
+			private$cached_values$s_beta_hat_T = if (!estimate_only && !is.null(fit)) as.numeric(fit$se) else NA_real_
 			private$cached_values$beta_hat_T
 		},
 		#' @description Computes the asymptotic (cluster-robust) confidence interval.
 		#' @param alpha The significance level. Default 0.05.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared(estimate_only = FALSE)
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -93,7 +108,7 @@ SurvivalKKWeibullMarginalSource = list(
 		#' @param delta Null treatment effect value. Default 0.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared(estimate_only = FALSE)
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
@@ -116,6 +131,22 @@ SurvivalKKWeibullMarginalSource = list(
 		# KKPassThrough component; only leaf-specific state is declared here.
 		max_abs_reasonable_coef = 1e4,
 		compute_basic_match_data = function() private$compute_basic_kk_match_data_impl(),
+		treatment_arms_have_events = function(row_weights = NULL){
+			w = as.numeric(private$w)
+			dead = as.numeric(private$dead)
+			keep = is.finite(w) & is.finite(dead)
+			if (!is.null(row_weights)) {
+				row_weights = as.numeric(row_weights)
+				if (length(row_weights) != length(w)) return(FALSE)
+				keep = keep & is.finite(row_weights) & row_weights > 0
+			}
+			arms = sort(unique(w[keep]))
+			length(arms) == 2L && all(vapply(
+				arms,
+				function(arm) any(keep & w == arm & dead > 0),
+				logical(1L)
+			))
+		},
 		# Wald only: this class fits a working-independence AFT and corrects the SE post hoc,
 		# so the sandwich-corrected likelihood is not a true likelihood to test against. The
 		# KK passthrough mixin's get_supported_testing_types_impl() calls this, so it must be
@@ -260,6 +291,10 @@ SurvivalKKWeibullMarginalSource = list(
 				private$cache_nonestimable_estimate("kk_weibull_marginal_no_events")
 				return(invisible(NULL))
 			}
+			if (!private$treatment_arms_have_events()) {
+				private$cache_nonestimable_estimate("kk_weibull_marginal_treatment_arm_no_events")
+				return(invisible(NULL))
+			}
 
 			X_cov = private$get_X()
 			X_full = if (is.null(X_cov) || ncol(as.matrix(X_cov)) == 0L) {
@@ -386,11 +421,19 @@ SurvivalKKWeibullMarginalSource = list(
 	)
 )
 
+#' @eval rd_small_sample_section("InferenceSurvivalKKWeibullMarginal")
 #' @export
 InferenceSurvivalKKWeibullMarginal = define_inference_class(
 	classname = "InferenceSurvivalKKWeibullMarginal",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "SurvivalKKWeibullMarginal"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"SurvivalKKWeibullMarginal"
+	),
 	public = list(
 		# Pinned from InferenceRand, NOT InferenceRandCI: RandCI's richer version
 		# calls super$compute_rand_two_sided_pval(), which resolves against this

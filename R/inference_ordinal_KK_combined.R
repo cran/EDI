@@ -24,6 +24,15 @@
 #' disabled until the weighted ordinal-GEE implementation planned for v1.1.0
 #' is complete.
 #'
+#' Under (quasi-)complete separation (for example every treated subject in the
+#' top category), the fit has no finite solution and the sandwich standard error
+#' collapses. The class then warns once (\code{edi_logistic_separation_warning})
+#' and returns \code{NA} for the asymptotic p-value and confidence interval, and
+#' the jackknife methods return \code{NA} with an \code{edi_procedure_na_warning}
+#' (reason \code{jackknife_full_data_separation}); the point estimate is
+#' unchanged. Use the randomization test, merge sparse categories, or fit fewer
+#' covariates.
+#'
 #' @references Touloumis, A. (2015). "R Package multgee: A Generalized
 #'   Estimating Equations Solver for Multinomial Responses." \emph{Journal of
 #'   Statistical Software}, 64(8), 1-14, \doi{10.18637/jss.v064.i08}, for the
@@ -33,6 +42,7 @@
 #'   underlying GEE estimating-equation framework.
 #'
 #' @examples
+#' if (requireNamespace("multgee", quietly = TRUE)) {
 #' \donttest{
 #' seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'ordinal')
 #' for (i in 1:10) {
@@ -42,11 +52,18 @@
 #' inf = InferenceOrdinalKKGEE$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' }
+#' @eval rd_small_sample_section("InferenceOrdinalKKGEE")
 #' @export
 InferenceOrdinalKKGEE = define_inference_class(
 	classname = "InferenceOrdinalKKGEE",
 	inherit = Inference,
-	components = "KKGEE",
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"Jackknife",
+		"KKGEE"
+	),
 	public = list(
 		#' @description Initialize KK ordinal GEE inference, validate the ordinal
 		#'   matched/reservoir design, and prepare the \code{multgee::ordLORgee}
@@ -70,8 +87,10 @@ InferenceOrdinalKKGEE = define_inference_class(
 			private$init_kk_gee_shared(des_obj, use_rcpp = FALSE)
 		},
 		#' @description Recomputes the KK ordinal treatment estimate under
-		#'   subject/block bootstrap weights, used by the Bayesian bootstrap and
-		#'   related weighted-resampling machinery. If the supplied weights are all
+		#'   subject/block bootstrap weights. In EDI this hook is called only by the
+		#'   Bayesian bootstrap, which is disabled for this class (see the class
+		#'   description), so no built-in inference method reaches it; it runs only
+		#'   when called directly. If the supplied weights are all
 		#'   (numerically) equal, this short-circuits to the unweighted
 		#'   \code{$compute_estimate(estimate_only = TRUE)} (the \code{multgee}
 		#'   proportional-odds GEE fit) rather than refitting. Otherwise, since
@@ -124,7 +143,7 @@ InferenceOrdinalKKGEE = define_inference_class(
 				error = function(e) NULL
 			)
 			if (!is.null(mod) && !is.null(mod$params)) {
-				private$set_fit_warm_start(as.numeric(mod$params), "params", fisher = mod$fisher_information)
+				private$set_fit_warm_start(as.numeric(mod$params), "params", fisher = mod$observed_information)
 			}
 			beta_hat_T = if (is.null(mod) || length(mod$b) < 1L) NA_real_ else as.numeric(mod$b[1L])
 			private$cached_values$beta_hat_T = beta_hat_T
@@ -230,6 +249,11 @@ InferenceOrdinalKKGEE = define_inference_class(
 			n_beta = ncol(private$gee_predictors_df()) + length(unique(private$y)) - 1L
 			bstart = private$get_fit_warm_start_for_length("beta", n_beta)
 			mod = private$fit_ordinal_gee_mod_with_fallback(bstart = bstart)
+			# v1.0.6-TODO-122: a warm start taken from a diverged (separated)
+			# earlier fit can make ordLORgee fail outright, which used to turn
+			# compute_estimate(estimate_only = TRUE) followed by any SE-based call
+			# into a silent NA fit. Retry from a cold start before giving up.
+			if (is.null(mod) && !is.null(bstart)) mod = private$fit_ordinal_gee_mod_with_fallback(bstart = NULL)
 			if (is.null(mod)){
 				private$cache_nonestimable_estimate("ordinal_kk_gee_fit_unavailable")
 				return(invisible(NULL))
@@ -250,6 +274,40 @@ InferenceOrdinalKKGEE = define_inference_class(
 			}
 			private$cached_values$df = Inf
 			private$cached_values$summary_table = summary(mod)$coefficients
+			# v1.0.6-TODO-122: the ordinal analogue of the v1.0.6-TODO-118 check in
+			# shared_gee_default(). Under (quasi-)complete separation (e.g. every
+			# treated subject in the top category) the cumulative-logit GEE has no
+			# finite solution: ordLORgee stops at a huge beta_hat_T with a sandwich
+			# SE that is not an estimate of anything (repro: estimate 23.6, CI
+			# (21.33, 25.80), p ~ 1e-95). When a subject's fitted cumulative
+			# probabilities are numerically 0 or 1, warn once per object (silent
+			# inside resampling) and make the SE, hence the asymptotic p-value and
+			# CI, NA. The estimate is left as is.
+			private$cached_values$gee_full_fit_separated = FALSE
+			s = private$cached_values$s_beta_hat_T
+			if (is.finite(s) && s > 0) {
+				eta = private$ordinal_gee_max_abs_cumulative_logit(mod)
+				n_extreme = if (length(eta)) edi_logistic_n_fitted_extreme(matrix(eta, ncol = 1L), 1) else NA_integer_
+				if (!is.na(n_extreme) && n_extreme > 0L) {
+					edi_warn_logistic_separation_once(self, private, matrix(eta, ncol = 1L), 1, advice = paste0(
+						"The sandwich standard error is degenerate, so the asymptotic p-value and confidence interval are ",
+						"returned as NA. Use a randomization test (compute_rand_two_sided_pval()), merge sparse ",
+						"categories, or use fewer covariates."
+					))
+					private$cached_values$gee_full_fit_separated = TRUE
+					private$cache_nonestimable_se("ordinal_kk_gee_separation")
+				}
+			}
+			invisible(NULL)
+		},
+		# v1.0.6-TODO-122: per subject, the largest |cumulative logit| of an
+		# ordLORgee fit (its linear.predictors, one column per cutpoint). A value
+		# beyond qlogis(1 - eps) means some fitted cumulative probability, hence
+		# some category probability, is numerically 0 or 1. NULL if unavailable.
+		ordinal_gee_max_abs_cumulative_logit = function(mod){
+			lp = tryCatch(as.matrix(mod$linear.predictors), error = function(e) NULL)
+			if (is.null(lp) || !length(lp) || anyNA(lp)) return(NULL)
+			as.numeric(apply(abs(lp), 1L, max))
 		}
 	),
 	metadata = list(likelihood_tier = "quasi"),
@@ -268,6 +326,7 @@ InferenceOrdinalKKGEE = define_inference_class(
 			"resolve_jackknife_unit",
 			"jackknife_block_size_gt_one_unsupported",
 			"mark_jackknife_nonestimable_if_block_unsupported",
+			"jackknife_full_fit_is_separated",
 			"supports_reusable_bootstrap_worker",
 			"create_bootstrap_worker_state",
 			"load_bootstrap_sample_into_worker",
@@ -306,8 +365,8 @@ InferenceOrdinalKKGEE = define_inference_class(
 #' correct specification of the fixed-effects formula.
 #'
 #' This differs from the GEE sibling
-#' \code{\link[EDI:InferenceOrdinalKKGEE]{InferenceOrdinalKKGEE}} (documented
-#' above) in estimand and inference basis: the GLMM's \eqn{\beta_T} is a
+#' \code{\link[EDI:InferenceOrdinalKKGEE]{InferenceOrdinalKKGEE}} in estimand
+#' and inference basis: the GLMM's \eqn{\beta_T} is a
 #' subject-specific (conditional) log-odds-ratio with model-likelihood-based
 #' inference, while the GEE's is a population-averaged (marginal) log-odds-ratio
 #' with sandwich-based inference; the two need not numerically agree even on the
@@ -342,6 +401,7 @@ InferenceOrdinalKKGEE = define_inference_class(
 #' inf = InferenceOrdinalKKGLMM$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceOrdinalKKGLMM")
 #' @export
 InferenceOrdinalKKGLMM = define_inference_class("InferenceOrdinalKKGLMM",
 	inherit = Inference,
@@ -353,11 +413,15 @@ InferenceOrdinalKKGLMM = define_inference_class("InferenceOrdinalKKGLMM",
 	# component directly, plus `BayesianBootstrap`/`ParametricLikelihoodBootstrap`
 	# -- same hybrid-state fix as InferenceContinKKGLMM/InferenceCountKKGLMM
 	# earlier this stretch.
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "KKGLMM"),
-	# capabilities = "likelihood_ratio" is required explicitly -- same
-	# rationale as every class composing ParametricLikelihoodBootstrap
-	# directly (bypassing StandardModelCache) this stretch.
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"KKGLMM"
+	),
+	metadata = list(likelihood_tier = "full"),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as
 		# every other KK GLMM migration this stretch.
@@ -437,17 +501,15 @@ InferenceOrdinalKKGLMM = define_inference_class("InferenceOrdinalKKGLMM",
 			private$shared(estimate_only = FALSE)
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
 		},
-		#' @description Refits the mixed model with subject/block-level weights
-		#'   applied to each row's contribution to the marginal likelihood
-		#'   (Bayesian-bootstrap or nonparametric-bootstrap draw weights, expanded
-		#'   from subject/block level to individual rows via
-		#'   \code{private$expand_subject_or_block_weights_to_row_weights()}) and
-		#'   returns the reweighted estimate \eqn{\hat\beta_T^{(w)}}. Uses
-		#'   \code{\link{fast_ordinal_regression_weighted_cpp}} — an ordinary
-		#'   (non-mixed-effects) weighted cumulative-logit fit, not a reweighted
-		#'   GLMM refit — as a fast approximation to the weighted marginal
-		#'   likelihood; this trades exact random-effects refitting for speed across
-		#'   many bootstrap replicates. When weights are effectively constant, this
+		#' @description Refits the ordinal random-intercept model with
+		#'   subject/block-level weights applied to each row's contribution to the
+		#'   marginal likelihood (Bayesian-bootstrap or nonparametric-bootstrap
+		#'   draw weights, expanded from subject/block level to individual rows via
+		#'   \code{private$expand_subject_or_block_weights_to_row_weights()}). The
+		#'   weighted refit uses \pkg{ordinal}'s cumulative-logit CLMM with 20-point
+		#'   adaptive Gauss-Hermite quadrature,
+		#'   preserving the conditional treatment-coefficient estimand reported by
+		#'   the unweighted fit. When weights are effectively constant, this
 		#'   collapses to the unweighted \code{compute_estimate()} call (returns
 		#'   \code{df = Inf} to signal a degenerate/skipped bootstrap replicate
 		#'   rather than refitting). Rows with non-finite or non-positive weight, or
@@ -468,37 +530,17 @@ InferenceOrdinalKKGLMM = define_inference_class("InferenceOrdinalKKGLMM",
 					return(private$cached_values$beta_hat_T)
 				}
 			}
-			pred_df = private$glmm_predictors_df()
-			ok = is.finite(row_weights) & row_weights > 0 & is.finite(private$y)
-			if (!any(ok)) {
-				private$cached_values$beta_hat_T = NA_real_
-				private$cached_values$s_beta_hat_T = NA_real_
-				return(NA_real_)
-			}
-			X_fit = as.matrix(pred_df[ok, , drop = FALSE])
-			y_fit = as.numeric(private$y[ok])
-			n_params = ncol(X_fit) + length(sort(unique(y_fit))) - 1L
-			mod = tryCatch(
-				fast_ordinal_regression_weighted_cpp(
-					X = X_fit,
-					y = y_fit,
-					weights = as.numeric(row_weights[ok]),
-					warm_start_params = private$get_fit_warm_start_for_length("params", n_params),
-					warm_start_fisher_info = private$get_fit_warm_start_fisher(n_params),
-					smart_cold_start = private$smart_cold_start_default
-				),
-				error = function(e) NULL
+			result = weighted_ordinal_random_intercept_fit(
+				y = private$y,
+				predictors_df = private$glmm_predictors_df(),
+				group_id = private$glmm_group_id(),
+				row_weights = row_weights,
+				link = "logit",
+				nAGQ = 20L,
+				estimate_only = estimate_only
 			)
-			mod_ok = !is.null(mod) && isTRUE(mod$converged) &&
-				!is.null(mod$params) && all(is.finite(as.numeric(mod$params))) &&
-				length(mod$b) >= 1L && is.finite(as.numeric(mod$b[1L])) &&
-				abs(as.numeric(mod$b[1L])) <= private$max_abs_reasonable_coef
-			if (mod_ok) {
-				private$set_fit_warm_start(as.numeric(mod$params), "params", fisher = mod$fisher_information)
-			}
-			beta_hat_T = if (mod_ok) as.numeric(mod$b[1L]) else NA_real_
-			private$cached_values$beta_hat_T = beta_hat_T
-			private$cached_values$s_beta_hat_T = NA_real_
+			private$cached_values$beta_hat_T = result$beta
+			private$cached_values$s_beta_hat_T = result$se
 			private$cached_values$df = Inf
 			private$cached_values$summary_table = NULL
 			private$cached_values$beta_hat_T
@@ -508,6 +550,16 @@ InferenceOrdinalKKGLMM = define_inference_class("InferenceOrdinalKKGLMM",
 		use_rcpp = TRUE,
 		glmm_response_type  = function() "ordinal",
 		glmm_family         = function() glmmTMB::cumulative(link = "logit"),
+		glmm_group_id = function(){
+			group_id = private$m
+			if (is.null(group_id)) group_id = rep(NA_integer_, private$n)
+			group_id[is.na(group_id)] = 0L
+			reservoir_idx = which(group_id == 0L)
+			if (length(reservoir_idx) > 0L) {
+				group_id[reservoir_idx] = max(group_id) + seq_along(reservoir_idx)
+			}
+			as.integer(group_id)
+		},
 		supports_likelihood_tests = function(){
 			isTRUE(private$use_rcpp)
 		},
@@ -532,7 +584,7 @@ InferenceOrdinalKKGLMM = define_inference_class("InferenceOrdinalKKGLMM",
 			if (length(reservoir_idx) > 0L)
 				group_id[reservoir_idx] = max(group_id) + seq_along(reservoir_idx)
 			# X WITHOUT intercept (cutpoints serve as intercepts)
-			if (ncol(as.matrix(private$X)) > 0){
+			if (ncol(as.matrix(private$get_X())) > 0){
 				X_fit = as.matrix(private$glmm_predictors_df())  # [w, cov1, ...]
 			} else {
 				X_fit = matrix(private$w, ncol = 1L, dimnames = list(NULL, "w"))

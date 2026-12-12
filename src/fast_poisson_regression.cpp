@@ -99,6 +99,9 @@ ModelResult fast_poisson_internal(const Eigen::Ref<const Eigen::MatrixXd>& X,
                              bool estimate_only = false) {
 	const int n = X.rows();
 	const int p = X.cols();
+    require_length(warm_start_beta, p, "warm_start_beta");
+    require_length(warm_start_weights, n, "warm_start_weights");
+    require_square_matrix(warm_start_fisher_info, p, "warm_start_fisher_info");
     bool use_weights = (weights.size() == n);
     FixedParamSpec fixed_spec = make_fixed_param_spec(p, fixed_idx, fixed_values);
     std::string alg = normalize_optimizer_algorithm(optimization_alg, "irls", true);
@@ -260,7 +263,6 @@ ModelResult fast_poisson_internal(const Eigen::Ref<const Eigen::MatrixXd>& X,
         double step_size = 1.0;
         bool step_ok = false;
         for (int s = 0; s < 10; ++s) {
-            edi_check_R_user_interrupt_every(s);
             eta_try.noalias() = eta + step_size * delta_eta;
             double try_nll = compute_neg_loglik_from_eta(eta_try);
             if (try_nll < current_nll + 1e-10) {
@@ -296,11 +298,55 @@ ModelResult fast_poisson_internal(const Eigen::Ref<const Eigen::MatrixXd>& X,
     // would have fired first otherwise -- so this blanket rule needs no
     // special-casing, matching the template's analysis.
     res.converged = (res.gradient_norm < tol);
+    // v1.0.6-TODO-170 (2026-11-20; PATCHED, needs owner build): scale-aware
+    // fallback. With a large-scale or offset covariate (colon age + 1e5) IRLS
+    // reaches the optimum but rounding keeps |score| above the absolute tol, so a
+    // correct fit was reported converged = FALSE and the classes dropped
+    // covariates. When the gradient test fails, the fit is still converged if
+    // the Newton decrement score' (X'WX)^{-1} score at the returned beta is
+    // within glm()'s relative deviance tolerance (newton_decrement_converged()
+    // in _helper_functions_core.h, the rule shared with the logistic IRLS and the
+    // L-BFGS / Newton wrappers). Not on a degenerate fit (some row with positive
+    // weight has mu < 1e-10, i.e. eta < -23: a zero cell driving eta to -Inf),
+    // where a small decrement is not an optimum. Coefficients are unchanged.
+    if (!res.converged && p_free > 0 && beta_free.allFinite() && std::isfinite(current_nll)) {
+        const VectorXd eta_c = eta_fixed + X_f * beta_free;
+        const VectorXd mu_c = eta_c.array().cwiseMin(700.0).exp().matrix();
+        bool degenerate = !mu_c.allFinite();
+        for (int i = 0; i < n && !degenerate; ++i) {
+            if (mu_c[i] < 1e-10 && (!use_weights || weights[i] > 0.0)) degenerate = true;
+        }
+        if (!degenerate) {
+            VectorXd diff_c = y - mu_c;
+            VectorXd w_c = mu_c;
+            if (use_weights) {
+                diff_c.array() *= weights.array();
+                w_c.array() *= weights.array();
+            }
+            const VectorXd score_c = X_f.transpose() * diff_c;
+            const MatrixXd info_c = weighted_crossprod(X_f, w_c);
+            res.converged = newton_decrement_converged(score_c, info_c,
+                                                       compute_neg_loglik(beta_free), tol);
+        }
+    }
     res.hit_iteration_cap = (res.num_iter >= maxit) && !res.converged;
+    // v1.0.6-TODO-394/395/396 (2026-11-23): with large counts (cell means ~2e4)
+    // the first IRLS step from the default zero start overshoots by ~1e4, no
+    // step-halving is accepted and the loop stops at beta = 0 unconverged.
+    // When the zero cold start (no warm start, no smart start) fails, refit once
+    // from the smart log(y + 0.1) start (glm()'s mustart) and keep that fit if
+    // it converges. A converged zero-start fit is never touched.
+    const bool zero_cold_start = !(warm_start_beta.has_value() && warm_start_beta->size() > 0) &&
+                                 !smart_cold_start;
+    if (!res.converged && zero_cold_start) {
+        ModelResult retry = fast_poisson_internal(X, y, weights, std::nullopt, true, maxit, tol,
+                                                  fixed_idx, fixed_values, optimization_alg,
+                                                  warm_start_weights, std::nullopt, estimate_only);
+        if (retry.converged) return retry;
+    }
     // Reuses XtWX_free, already built above (the last iteration's Fisher
     // information in free-parameter space) -- no new computation
     // (optimizer_diagnostics_report.md TODO-1).
-    set_min_eigenvalue_if_suspect(XtWX_free, res);
 
     for (int j = 0; j < p_free; ++j) res.b[fixed_spec.free_idx[j]] = beta_free[j];
     for (int j = 0; j < (int)fixed_spec.fixed_idx.size(); ++j) res.b[fixed_spec.fixed_idx[j]] = fixed_spec.fixed_values[j];

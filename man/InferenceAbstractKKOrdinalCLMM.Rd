@@ -4,7 +4,57 @@
 \alias{InferenceAbstractKKOrdinalCLMM}
 \title{Abstract class for ordinal CLMM-based Inference in KK designs}
 \description{
-Abstract class for ordinal CLMM-based Inference in KK designs
+The random-intercept standard deviation \eqn{\sigma_b} may be estimated at
+the lower boundary (\eqn{\sigma_b \to 0}, reported as a log-sigma near
+\eqn{-5}). That is a legitimate maximum-likelihood estimate when the
+likelihood decreases as \eqn{\sigma_b^2} leaves 0; the fit then equals the
+fixed-effects cumulative-link fit.
+
+The random intercept is integrated with a 60-node Gauss-Hermite rule. The
+native fit maximizes the marginal likelihood from several starts (the
+default start and a few values of \eqn{\log\sigma_b}) on a 20-node rule,
+which costs a third as much, and then refits only the start that is best
+under the 60-node rule on that rule, from its estimates; the reported fit is
+the 60-node optimum. Convergence is judged by the projected gradient: its
+norm must be at most \eqn{\max(10^{-4}, \epsilon_g)} (\eqn{\epsilon_g} is the
+kernel tolerance, \code{1e-12} here), where at the lower variance boundary the
+\eqn{\log\sigma_b} coordinate is left out when the score in
+\eqn{\sigma_b^2} points outward (a KKT point). A fit that fails that test
+after L-BFGS is polished (a tight L-BFGS restart, then damped Newton steps on
+the remaining coordinates, aiming at \eqn{10^{-5}}).
+
+A native fit is accepted only if it converged and the gradient norm is at
+most \eqn{10^{-4}}. Otherwise it is retried once with Newton-Raphson from the
+returned parameters (from that point only, unless the fit sits at the lower
+variance boundary with a gradient norm above \eqn{10^{-3}}, where the
+\eqn{\log\sigma_b} starts are rerun as well); if that also fails the gradient
+test, the estimate is \code{NA} with nonestimable reason
+\code{"kk_clmm_rcpp_not_stationary"}. With the default tolerance the retry
+rarely runs (only when the polish cannot bring the gradient below
+\eqn{10^{-4}}).
+
+\code{compute_rand_two_sided_pval(type = "score")} is an opt-in
+randomization statistic for large \eqn{n}. The default statistic refits the
+CLMM on every redraw (about a second per redraw at \eqn{n = 1000}). The
+score statistic fits the CLMM once with the treatment coefficient fixed at
+0 and takes, for each subject, the posterior mean over its pair's random
+intercept of \eqn{\partial \log p(y_i \mid \eta_i) / \partial \eta_i}; the
+statistic is \eqn{T(w) = \sum_i w_i r_i}, the score for the treatment
+coefficient, so each redraw is one inner product (a p-value with 501 draws
+takes well under a second at \eqn{n = 1000}). It uses the same draws, tail
+counting, tie rule and \eqn{(1 + b)/(1 + B)} p-value as the default. Like any
+randomization test it is exact under the sharp null of no effect, but it is
+a different statistic, so its p-values and power differ (simulated, KK14,
+\eqn{n = 50}, a 50\%-power effect: rejection rate 0.43 against 0.37 for the
+default). It tests only \eqn{\delta = 0}. These classes do not offer a
+randomization confidence interval.
+
+The \pkg{ordinal} package's \code{clmm()} (used by the weighted
+Bayesian-bootstrap refits and by \code{use_rcpp = FALSE}) fits the log-log
+model when asked for \code{link = "cloglog"} and vice versa (observed in
+\pkg{ordinal} 2026.7.26; \code{clm()} is correct). EDI detects this once per
+session with a small probe and passes \code{clmm()} the link name that fits
+the complementary log-log model.
 }
 \keyword{internal}
 \section{Super class}{
@@ -18,26 +68,33 @@ Abstract class for ordinal CLMM-based Inference in KK designs
     \item \href{#method-InferenceAbstractKKOrdinalCLMM-compute_estimate_with_bootstrap_weights}{\code{InferenceAbstractKKOrdinalCLMM$compute_estimate_with_bootstrap_weights()}}
     \item \href{#method-InferenceAbstractKKOrdinalCLMM-compute_asymp_confidence_interval}{\code{InferenceAbstractKKOrdinalCLMM$compute_asymp_confidence_interval()}}
     \item \href{#method-InferenceAbstractKKOrdinalCLMM-compute_asymp_two_sided_pval}{\code{InferenceAbstractKKOrdinalCLMM$compute_asymp_two_sided_pval()}}
+    \item \href{#method-InferenceAbstractKKOrdinalCLMM-compute_rand_two_sided_pval}{\code{InferenceAbstractKKOrdinalCLMM$compute_rand_two_sided_pval()}}
     \item \href{#method-InferenceAbstractKKOrdinalCLMM-clone}{\code{InferenceAbstractKKOrdinalCLMM$clone()}}
   }
 }
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -116,7 +173,8 @@ back to \pkg{ordinal::clmm}.}
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{subject_or_block_weights}}{Numeric vector. Row weights for bootstrap.}
+      \item{\code{subject_or_block_weights}}{Numeric vector. Subject- or block-level
+bootstrap weights (expanded internally to row weights).}
       \item{\code{estimate_only}}{Logical. If TRUE, skip variance component calculations.}
     }
     \if{html}{\out{</div>}}
@@ -159,9 +217,74 @@ back to \pkg{ordinal::clmm}.}
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{delta}}{Numeric. Null treatment effect value (default 0).}
+      \item{\code{delta}}{Numeric. Null treatment effect value (default 0); only 0 is
+supported, and a nonzero value returns \code{NA} (or errors when
+assertions are enabled).}
     }
     \if{html}{\out{</div>}}
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceAbstractKKOrdinalCLMM-compute_rand_two_sided_pval"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceAbstractKKOrdinalCLMM-compute_rand_two_sided_pval}{}}}
+\subsection{\code{InferenceAbstractKKOrdinalCLMM$compute_rand_two_sided_pval()}}{
+  Randomization p-value for the treatment effect. With
+  \code{type = NULL} (the default) it is the shared randomization test
+  (\code{InferenceRandCI$compute_rand_two_sided_pval()}): every redraw refits the
+  CLMM and the statistic is the treatment estimate. \code{type = "score"} uses the
+  score statistic at the null fit instead: the CLMM is fit once with the treatment
+  coefficient fixed at 0, and each redraw costs one inner product (see the class
+  details). Both are exact randomization tests of the sharp null of no effect; they
+  use different statistics, so their p-values and power differ.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceAbstractKKOrdinalCLMM$compute_rand_two_sided_pval(
+  r = 501,
+  delta = 0,
+  transform_responses = "none",
+  na.rm = TRUE,
+  show_progress = TRUE,
+  permutations = NULL,
+  type = NULL,
+  args_for_type = NULL,
+  zero_one_logit_clamp = .Machine$double.eps,
+  alternative = "two.sided"
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{r}}{Number of randomization draws (default 501).}
+      \item{\code{delta}}{Null treatment effect (default 0). Only 0 is supported, for both the default
+statistic and \code{type = "score"}; any other value errors: no sharp null exists on the latent
+log-odds scale, and shifting the ordinal levels by \code{delta} would test a different hypothesis.}
+      \item{\code{transform_responses}}{Response transform for the default statistic (see
+\code{InferenceRand$compute_rand_two_sided_pval()}); must be \code{"none"} with
+\code{type = "score"}.}
+      \item{\code{na.rm}}{Drop non-finite draws (they are always dropped; see
+\code{InferenceRand$compute_rand_two_sided_pval()}).}
+      \item{\code{show_progress}}{Whether to show progress (default statistic only).}
+      \item{\code{permutations}}{Optional pre-generated assignment draws: a list with element
+\code{w_mat} (an \eqn{n \times r}{n x r} 0/1 matrix, one column per draw), as for
+\code{InferenceRand$compute_rand_two_sided_pval()}. \code{NULL} draws them from the
+design; both statistics then use the same draws.}
+      \item{\code{type}}{\code{NULL} (default) or \code{"score"}. \code{"score"} selects the
+score-at-the-null-fit statistic, offered only by the KK CLMM classes; other
+values are rejected. The randomization confidence interval does not use it (and
+is not offered by these classes).}
+      \item{\code{args_for_type}}{Must be \code{NULL}.}
+      \item{\code{zero_one_logit_clamp}}{Passed to the default statistic; unused with
+\code{type = "score"}.}
+      \item{\code{alternative}}{\code{"two.sided"} (default), \code{"greater"} or \code{"less"},
+with the same tail counts, tie rule and \eqn{(1 + b)/(1 + B)} counting as the
+default statistic.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A p-value.
   }
 }
 

@@ -160,6 +160,19 @@ inference_migration_method_calls = list(
 	param_boot_ci = list(method = "compute_lik_ratio_bootstrap_confidence_interval", args = list(alpha = 0.2, B = 9L, show_progress = FALSE))
 )
 
+# The default method calls use r = 9 randomization draws, below the
+# finite-draw floor of 10 in compute_two_sided_randomization_pval_from_t0s(),
+# so their randomization_pval / randomization_ci columns compare NA with NA.
+# Representative goldens (one per response family, TODO-124 / G6 #13) use
+# this variant so those columns are compared non-vacuously.
+inference_migration_method_calls_with_rand_r = function(r = 19L) {
+	calls = inference_migration_method_calls
+	for (label in c("randomization_distr", "randomization_ci", "randomization_pval")) {
+		calls[[label]]$args$r = as.integer(r)
+	}
+	calls
+}
+
 inference_migration_unsupported_error = function(err) {
 	msg = conditionMessage(err)
 	# "temporarily disabled" covers compute_rand_confidence_interval()'s
@@ -172,13 +185,24 @@ inference_migration_unsupported_error = function(err) {
 	grepl("not implemented|not supported|only supported|does not support|does not expose|Must be implemented|temporarily disabled", msg)
 }
 
+# Advisory warnings the golden comparisons trigger on purpose by calling every
+# method on small fixtures: likelihood tests on classes with no likelihood
+# (Wald fallback / NA), and BCa at the harness's tiny B. Legacy and migrated
+# sides both raise them, so they say nothing about the migration; any other
+# warning still surfaces.
+inference_migration_expected_warning_classes = c(
+	"edi_lik_test_wald_fallback",
+	"edi_lik_test_unavailable_warning",
+	"edi_bootstrap_bca_boundary_warning"
+)
+
 inference_migration_call_optional_method = function(obj, method_name, args) {
 	method = obj[[method_name]]
 	if (!is.function(method)) {
 		return(list(status = "absent", value = NULL))
 	}
 	tryCatch(
-		list(status = "ok", value = do.call(method, args)),
+		list(status = "ok", value = suppressWarnings(do.call(method, args), classes = inference_migration_expected_warning_classes)),
 		error = function(e) {
 			if (inference_migration_unsupported_error(e)) {
 				return(list(status = "unsupported", value = NULL, message = conditionMessage(e)))
@@ -186,6 +210,23 @@ inference_migration_call_optional_method = function(obj, method_name, args) {
 			stop(e)
 		}
 	)
+}
+
+# Legacy KK fixtures inherit likelihood-test entry points they cannot serve:
+# score/LR/gradient p-values cache a sticky estimate-stage nonestimable flag
+# (likelihood_test_spec_unavailable) that NAs every later call on the same
+# object, while the migrated class does not carry that flag forward. When the
+# reused legacy object comes back all-NA but the migrated side is finite,
+# recompute the legacy value on a fresh instance so the comparison checks the
+# estimator rather than the legacy object's leftover state.
+inference_migration_retry_stale_legacy = function(legacy_result, migrated_result, make_legacy, spec, seed) {
+	stale = identical(legacy_result$status, "ok") && identical(migrated_result$status, "ok") &&
+		length(legacy_result$value) > 0L && all(is.na(as.numeric(legacy_result$value))) &&
+		any(is.finite(as.numeric(migrated_result$value)))
+	if (!stale) return(legacy_result)
+	fresh = make_legacy()
+	fresh$set_seed(seed)
+	inference_migration_with_seed(seed, inference_migration_call_optional_method(fresh, spec$method, spec$args))
 }
 
 inference_migration_class_generator = function(class) {

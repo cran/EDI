@@ -18,7 +18,48 @@ more heavily via their larger rank denominator).
 The p-value uses \code{survival::survdiff(rho = 1)} (Peto-Prentice / Fleming-Harrington
 p=1, q=0), which is distinct from the log-rank test (\code{rho = 0}) used in
 \code{InferenceSurvivalKMDiff}.
+
+The Bayesian bootstrap
+(\code{$compute_bayesian_bootstrap_confidence_interval()},
+\code{$compute_bayesian_bootstrap_two_sided_pval()} and
+\code{$approximate_bayesian_bootstrap_distribution_beta_hat_T()}) stops
+with an error on left- or interval-censored data, because the weighted Peto-Prentice re-estimate assumes
+right-censoring (\code{coxph()}/\code{survfit()}) and the interval-censored
+fit takes no case weights; use the
+nonparametric bootstrap there instead. On right-censored data it is
+unaffected.
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab subjects \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+
+Design-specific differences from the table:
+\itemize{
+\item On any design with unequal allocation (\code{prob_T} not 0.5), for \code{wald}, \code{jackknife}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the size of the smaller arm.
+\item On \code{DesignFixedBlockedCluster}, \code{DesignFixedCluster}, for \code{wald}, \code{jackknife}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the number of clusters.
+}
+}
+
 \examples{
 \donttest{
 seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'survival')
@@ -99,6 +140,22 @@ Gehan, E. A. (1965). "A generalized Wilcoxon test for
   \emph{Journal of the Royal Statistical Society, Series A}, 135(2),
   185-207, \doi{10.2307/2344317}, for the survival-weighted (Peto-Prentice)
   modification this class implements via \eqn{\rho=1}.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \concept{Gehan-Wilcoxon test}
 \concept{Peto-Prentice test}
@@ -120,20 +177,26 @@ Gehan, E. A. (1965). "A generalized Wilcoxon test for
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -179,8 +242,8 @@ design's imputed covariates.}
 \subsection{\code{InferenceSurvivalGehanWilcox$compute_estimate()}}{
   Returns the mean difference in Peto-Prentice weighted martingale residuals
 between the treatment and control groups. Positive values indicate that treatment
-subjects experienced fewer early events than expected. For left- or
-interval-censored data, dispatches instead to \code{interval::ictest(...,
+subjects experienced more early events than expected (worse early survival).
+For left- or interval-censored data, dispatches instead to \code{interval::ictest(...,
 scores = "wmw")} (the Wilcoxon-Mann-Whitney interval-censored
 generalization of the Peto-Prentice test) and returns its estimate.
   \subsection{Usage}{
@@ -249,8 +312,10 @@ seq_des_inf$compute_estimate()
 \if{latex}{\out{\hypertarget{method-InferenceSurvivalGehanWilcox-compute_asymp_confidence_interval}{}}}
 \subsection{\code{InferenceSurvivalGehanWilcox$compute_asymp_confidence_interval()}}{
   Computes a (1 - alpha)-level confidence interval based on the asymptotic normality
-of the Peto-Prentice weighted martingale residual mean difference. Falls back to
-bootstrap if the SE is unavailable.
+of the Peto-Prentice weighted martingale residual mean difference. When the SE
+is unavailable the interval is \code{NA}, with the reason recorded and an
+\code{edi_wald_unavailable_warning}; no bootstrap interval is substituted
+(v1.0.6-TODO-380; call \code{compute_bootstrap_confidence_interval()} for one).
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceSurvivalGehanWilcox$compute_asymp_confidence_interval(alpha = 0.05)}
@@ -295,7 +360,13 @@ seq_des_inf$compute_asymp_confidence_interval()
   Computes the Peto-Prentice (Gehan-Wilcoxon) two-sided p-value via
 \code{survival::survdiff(rho = 1)}, which puts greater weight on early events
 relative to the standard log-rank test (\code{rho = 0}).
-For delta != 0, not yet implemented.
+For delta != 0, not yet implemented. On left- or interval-censored data
+this is \code{interval::ictest()}'s p-value; when that is unavailable the
+p-value is \code{NA}, with the reason recorded under
+\code{procedure_failure_reason$rank_test} and an
+\code{edi_rank_test_unavailable_warning}; no bootstrap p-value is
+substituted (v1.0.6-TODO-417; call \code{compute_bootstrap_two_sided_pval()}
+for one).
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceSurvivalGehanWilcox$compute_asymp_two_sided_pval(delta = 0)}
@@ -309,7 +380,7 @@ For delta != 0, not yet implemented.
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    A p-value in [0, 1].
+    A p-value in [0, 1], or \code{NA} as above.
   }
   \subsection{Examples}{
     \if{html}{\out{<div class="r example copy">}}

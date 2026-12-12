@@ -23,7 +23,7 @@ treatment-dependent scale, by maximum likelihood
 \strong{log-time-ratio} (log acceleration factor): \eqn{\exp(\hat\beta_T)}
 is the estimated multiplicative effect of treatment on survival time (an
 AFT model, not a proportional-hazards model — the Weibull distribution is
-the one location where AFT and proportional-hazards parameterizations
+the one case where AFT and proportional-hazards parameterizations
 coincide, since \eqn{\exp(-\beta_T/\sigma)} also equals the treatment
 hazard ratio). \code{likelihood_tier = "full"}: likelihood-ratio, score,
 gradient, and Wald tests are all available when the model converges, plus
@@ -32,6 +32,14 @@ Right-censored and interval-censored observations enter the likelihood via
 their appropriate survival/density contributions. Validity requires the
 Weibull shape assumption for the (log-)survival-time distribution and,
 when interpreted causally, the usual design-based/model-based assumptions.
+The Bayesian bootstrap
+(\code{$compute_bayesian_bootstrap_confidence_interval()},
+\code{$compute_bayesian_bootstrap_two_sided_pval()} and
+\code{$approximate_bayesian_bootstrap_distribution_beta_hat_T()}) stops
+with an error on left- or interval-censored data, because its weighted re-fit
+(\code{weighted_weibull_bootstrap_surrogate_fit()}) assumes right-censoring; use the
+nonparametric bootstrap there instead. On right-censored data it is
+unaffected.
 
 Computes the randomization distribution of the treatment effect estimate under the sharp null.
 
@@ -50,6 +58,76 @@ Whether \code{compute_rand_two_sided_pval()} is actually
   \code{compute_rand_two_sided_pval()}'s own guard, so the two can
   never drift apart.
 }
+\details{
+\strong{Small samples.} The score test can reject a true null too often in
+small samples: up to about 9.5\% at a nominal 5\% level for a
+treatment-only fit at n = 50, and, with unequal allocation (\code{prob_T =
+0.2}, about 10 treated subjects at n = 50), up to about 9.5\% with
+covariate adjustment and about 11\% treatment-only. The excess shrinks as n
+grows and is close to nominal by n = 200. With samples this small, use a
+larger sample or a randomization or bootstrap test.
+}
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab events \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{score} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{lik_ratio} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{gradient} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Terrell2002], [Lemonte2016] \cr
+\code{lik_ratio_bartlett_approx} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab events \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{lik_ratio_bartlett_exact} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab events \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{param_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab events \tab regular \tab assumed default \tab [Beran1988], [DiCiccioMartinStern2001], [Hall1992] \cr
+\code{param_boot_direct} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+
+The procedure list is by declared capability; an object can still report a procedure
+(for example a Bartlett correction) as unavailable through \code{get_supported_testing_types()}.
+}
+
+\section{Blocking designs}{
+
+On a blocking design
+(\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} and relatives)
+the regression-type inference classes do \emph{not} add block fixed effects
+(or block-by-treatment interactions) automatically: the model uses only the
+covariate matrix. Whether the blocks enter the regression therefore depends
+on how they were supplied: not at all with \code{m=}; as dummies when the
+blocking column is a factor/character (or few-level integer) covariate; as a
+single linear term when it is numeric. Randomization, bootstrap and
+jackknife inference are block-aware regardless; only the model-based
+(asymptotic, likelihood) path ignores the blocks.
+
+When the proportion treated is the same in every block, the pooled
+treatment estimate of a linear model is unbiased and its model-based SE is
+conservative (it is inflated by the block variation it fails to remove), at a
+cost in power. If the proportion treated differs across blocks (for example
+\code{equal_block_sizes = FALSE} with very small blocks and an extreme
+\code{prob_T}, where per-block rounding changes the allocation, or a
+user-supplied \code{m}), the pooled treated-vs-control comparison is
+confounded by block (Simpson's paradox) and can be biased; then include the
+blocking covariate(s) explicitly as factor covariates. For non-linear models
+(GLM, ordinal, survival) omitting blocks changes the estimand to a
+block-marginal effect. See \code{DesignFixedBlocking}.
+}
+
 \examples{
 \donttest{
 seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'survival')
@@ -82,6 +160,36 @@ Kalbfleisch, J. D., and Prentice, R. L. (2002). \emph{The
   Z., Lin, D. Y., Wei, L. J., and Ying, Z. (2003). Rank-based inference for
   the accelerated failure time model. \emph{Biometrika}, 90(2), 341-353,
   \doi{10.1093/biomet/90.2.341}.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[BarndorffNielsenCox1994] Barndorff-Nielsen, O. E., and Cox, D. R. (1994). \emph{Inference and Asymptotics}. Chapman and Hall.
+
+[Terrell2002] Terrell, G. R. (2002). "The gradient statistic." \emph{Computing Science and Statistics}, 34, 206-215.
+
+[Lemonte2016] Lemonte, A. J. (2016). \emph{The Gradient Test: Another Likelihood-Based Test}. Academic Press.
+
+[Lawley1956] Lawley, D. N. (1956). "A General Method for Approximating to the Distribution of Likelihood Ratio Criteria." \emph{Biometrika}, 43(3-4), 295-303.
+
+[BarndorffNielsenHall1988] Barndorff-Nielsen, O. E., and Hall, P. (1988). "On the Level-Error after Bartlett Adjustment of the Likelihood Ratio Statistic." \emph{Biometrika}, 75(2), 374-378.
+
+[Beran1988] Beran, R. (1988). "Prepivoting Test Statistics: A Bootstrap View of Asymptotic Refinements." \emph{Journal of the American Statistical Association}, 83(403), 687-697.
+
+[DiCiccioMartinStern2001] DiCiccio, T. J., Martin, M. A., and Stern, S. E. (2001). "Simple and Accurate One-Sided Inference from Signed Roots of Likelihood Ratios." \emph{Canadian Journal of Statistics}, 29(1), 67-76.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 Comparable Python API:
@@ -98,12 +206,15 @@ Comparable Python API:
   \itemize{
     \item \href{#method-InferenceSurvivalWeibullRegr-approximate_randomization_distribution_beta_hat_T}{\code{InferenceSurvivalWeibullRegr$approximate_randomization_distribution_beta_hat_T()}}
     \item \href{#method-InferenceSurvivalWeibullRegr-supports_rand_pval_for_incidence}{\code{InferenceSurvivalWeibullRegr$supports_rand_pval_for_incidence()}}
+    \item \href{#method-InferenceSurvivalWeibullRegr-compute_lik_ratio_bootstrap_two_sided_pval}{\code{InferenceSurvivalWeibullRegr$compute_lik_ratio_bootstrap_two_sided_pval()}}
+    \item \href{#method-InferenceSurvivalWeibullRegr-compute_lik_ratio_bootstrap_confidence_interval}{\code{InferenceSurvivalWeibullRegr$compute_lik_ratio_bootstrap_confidence_interval()}}
     \item \href{#method-InferenceSurvivalWeibullRegr-clone}{\code{InferenceSurvivalWeibullRegr$clone()}}
   }
 }
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -113,15 +224,20 @@ Comparable Python API:
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -170,6 +286,87 @@ values. Runs serially. Default \code{FALSE}.}
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceSurvivalWeibullRegr$supports_rand_pval_for_incidence()}
     \if{html}{\out{</div>}}
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceSurvivalWeibullRegr-compute_lik_ratio_bootstrap_two_sided_pval"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceSurvivalWeibullRegr-compute_lik_ratio_bootstrap_two_sided_pval}{}}}
+\subsection{\code{InferenceSurvivalWeibullRegr$compute_lik_ratio_bootstrap_two_sided_pval()}}{
+  Computes a parametric-bootstrap likelihood-ratio p-value for the
+  treatment effect (see \code{InferenceParamBootstrap}). Not available under
+  general (non-right) censoring.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceSurvivalWeibullRegr$compute_lik_ratio_bootstrap_two_sided_pval(
+  delta = 0,
+  B = 199,
+  show_progress = FALSE,
+  min_number_usable_samples = 5L,
+  max_attempts_per_replicate = 2L
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{delta}}{Null treatment effect. Default 0.}
+      \item{\code{B}}{Number of bootstrap replicates. Default 199.}
+      \item{\code{show_progress}}{Logical; show a progress bar. Default \code{FALSE}.}
+      \item{\code{min_number_usable_samples}}{Minimum number of usable bootstrap
+replicates required to return a finite p-value. Default \code{5L}.}
+      \item{\code{max_attempts_per_replicate}}{Maximum number of simulation/refit
+retries per bootstrap replicate. Default \code{2L}.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A scalar p-value, or \code{NA_real_} if the computation fails.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceSurvivalWeibullRegr-compute_lik_ratio_bootstrap_confidence_interval"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceSurvivalWeibullRegr-compute_lik_ratio_bootstrap_confidence_interval}{}}}
+\subsection{\code{InferenceSurvivalWeibullRegr$compute_lik_ratio_bootstrap_confidence_interval()}}{
+  Computes a confidence interval by inverting the
+  parametric-bootstrap likelihood-ratio p-value (see
+  \code{InferenceParamBootstrap}). Not available under general (non-right)
+  censoring.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceSurvivalWeibullRegr$compute_lik_ratio_bootstrap_confidence_interval(
+  alpha = 0.05,
+  B = 199,
+  show_progress = FALSE,
+  min_number_usable_samples = 5L,
+  max_attempts_per_replicate = 2L,
+  root_tolerance = NULL,
+  max_root_iterations = 8L
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{alpha}}{Significance level. Default 0.05.}
+      \item{\code{B}}{Bootstrap replicates per p-value evaluation. Default 199. The
+smallest attainable bootstrap p-value is \eqn{2 / (B + 1)}, so \code{B}
+must be at least \eqn{2/\alpha - 1} (39 for \code{alpha = 0.05});
+smaller values error.}
+      \item{\code{show_progress}}{Logical; show a progress bar. Default \code{FALSE}.}
+      \item{\code{min_number_usable_samples}}{Minimum number of usable bootstrap
+replicates required within each p-value evaluation. Default \code{5L}.}
+      \item{\code{max_attempts_per_replicate}}{Maximum number of simulation/refit
+retries per bootstrap replicate. Default \code{2L}.}
+      \item{\code{root_tolerance}}{Effect-scale tolerance for the inversion root; if
+\code{NULL}, proportional to the Wald standard error.}
+      \item{\code{max_root_iterations}}{Maximum bisection iterations per bound. Default \code{8L}.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    Named two-element numeric vector with the confidence-interval bounds.
   }
 }
 

@@ -22,7 +22,7 @@
 #'
 #' @references Wei, L. J. (1977). "A class of designs for sequential clinical trials."
 #'   \emph{Journal of the American Statistical Association}, 72(358), 382-386,
-#'   \doi{10.1080/01621459.1977.10481006}; Wei, L. J. (1978). "The adaptive biased coin
+#'   \doi{10.1080/01621459.1977.10481005}; Wei, L. J. (1978). "The adaptive biased coin
 #'   design for sequential experiments." \emph{The Annals of Statistics}, 6(1), 92-100,
 #'   \doi{10.1214/aos/1176344068}. See also
 #'   \href{https://en.wikipedia.org/wiki/Randomized_experiment}{randomized experiment}
@@ -73,8 +73,8 @@ DesignSeqOneByOneUrn = define_design_class(
 				# alpha = 0 passes a lower = 0 bound but makes the very first assignment's
 				# probability 0/0 (NaN), producing an NA assignment with an "NAs produced"
 				# warning instead of a validation error -- gated at +epsilon instead of 0.
-				assertNumber(alpha, lower = .Machine$double.eps)
-				assertNumber(beta, lower = 0)
+				assertNumber(alpha, lower = .Machine$double.eps, finite = TRUE)
+				assertNumber(beta, lower = 0, finite = TRUE)
 			}
 
 			super$initialize(response_type, 0.5, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)

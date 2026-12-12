@@ -26,6 +26,18 @@
 #' not on any particular outcome model; the working linear model need not be
 #' correctly specified.
 #'
+#' \strong{Small samples.} With unequal allocation (\code{prob_T = 0.2}, about
+#' 10 treated subjects at n = 50) and covariate adjustment, the HC2 Wald test
+#' rejected a true null 17\% of the time at a nominal 5\% level (intervals
+#' covered 83\%); treatment-only it rejected 6.4\%. The excess is expected to
+#' shrink as n grows. With so few subjects in one arm, use a larger or more
+#' balanced sample, or a randomization or bootstrap test. Source: the first
+#' calibration campaign (2026-11-09-8c32d060; provisional, 1000 screening
+#' replicates per cell, Monte Carlo standard error about 0.007; measured at n =
+#' 50 only), \url{https://github.com/kapelner/EDI/tree/calibration-results}.
+#'
+#' @inheritSection InferenceContinOLS Blocking designs
+#'
 #' @references Lin, W. (2013). "Agnostic notes on regression adjustments to
 #'   experimental data: Reexamining Freedman's critique." \emph{The Annals of
 #'   Applied Statistics}, 7(1), 295-318, \doi{10.1214/12-AOAS583}.
@@ -43,12 +55,19 @@
 #' inf = InferenceContinLin$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceContinLin")
 #' @export
 InferenceContinLin = define_inference_class(
 	classname = "InferenceContinLin",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap"),
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio", response_types = "continuous"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap"
+	),
+	metadata = list(likelihood_tier = "full", response_types = "continuous", supports_additive_delta_shift = TRUE),
 	overrides = list(
 		public = c(
 			"compute_estimate", "compute_estimate_with_bootstrap_weights",
@@ -134,11 +153,36 @@ InferenceContinLin = define_inference_class(
 			}
 			w_eff = as.numeric(row_weights[keep])
 			X_sub = X_fit[keep, , drop = FALSE]
-			fit = tryCatch(
-				stats::lm.wfit(x = X_sub, y = as.numeric(private$y[keep]), w = w_eff),
-				error = function(e) NULL
-			)
-			coef_hat = if (!is.null(fit)) as.numeric(stats::coef(fit)) else numeric(0)
+			y_sub = as.numeric(private$y[keep])
+			# Positive weights preserve rank under sqrt-weight scaling. Use the
+			# existing native OLS solve for full-rank draws; retain lm.wfit's alias
+			# behavior and retry path whenever the native route is inapplicable.
+			sqrt_w = sqrt(w_eff)
+			X_weighted = X_sub * sqrt_w
+			y_weighted = y_sub * sqrt_w
+			beta_native = tryCatch({
+				if (ncol(X_weighted) > 0L && qr(X_weighted)$rank == ncol(X_weighted)) {
+					fit_native = fast_ols_cpp(X_weighted, y_weighted)
+					beta = as.numeric(fit_native$b)
+					if (length(beta) == ncol(X_sub) && all(is.finite(beta))) beta else NULL
+				} else {
+					NULL
+				}
+			}, error = function(e) NULL)
+			fit = NULL
+			if (is.null(beta_native)) {
+				fit = tryCatch(
+					stats::lm.wfit(x = X_sub, y = y_sub, w = w_eff),
+					error = function(e) NULL
+				)
+			}
+			coef_hat = if (!is.null(beta_native)) {
+				beta_native
+			} else if (!is.null(fit)) {
+				as.numeric(stats::coef(fit))
+			} else {
+				numeric(0)
+			}
 			if (length(coef_hat) < j_treat || !is.finite(coef_hat[j_treat])) {
 				private$cached_values$beta_hat_T = NA_real_
 				private$cached_values$s_beta_hat_T = NA_real_
@@ -149,7 +193,8 @@ InferenceContinLin = define_inference_class(
 			if (!estimate_only) {
 				df = sum(keep) - length(coef_hat)
 				se = if (df > 0L) {
-					sigma2_w = sum(w_eff * fit$residuals^2) / df
+					residuals = if (!is.null(beta_native)) y_sub - as.vector(X_sub %*% beta_native) else fit$residuals
+					sigma2_w = sum(w_eff * residuals^2) / df
 					var_j = tryCatch(solve(crossprod(X_sub * sqrt(w_eff)))[j_treat, j_treat], error = function(e) NA_real_)
 					if (is.finite(var_j) && var_j > 0) sqrt(sigma2_w * var_j) else NA_real_
 				} else NA_real_
@@ -167,10 +212,11 @@ InferenceContinLin = define_inference_class(
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
 		#'   \eqn{t}/\eqn{z} interval contract. Fits the model first if not already
 		#'   cached.
-		#' @param alpha The confidence level. The default is 0.05.
+		#' @param alpha The confidence level in the computed confidence interval is
+		#'   1 - \code{alpha}. The default is 0.05.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -183,7 +229,7 @@ InferenceContinLin = define_inference_class(
 		#' @param delta The null treatment effect. Defaults to 0.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
@@ -261,15 +307,22 @@ InferenceContinLin = define_inference_class(
 		},
 		get_centered_covariates = function(){
 			des_priv = private$des_obj_priv_int
-			# Design-level cache: NULL = not computed, list() = computed with p=0, list(Xc=...) = computed
-			if (!is.null(des_priv$lin_centered_covariates)) {
-				cached = des_priv$lin_centered_covariates
-				return(if (length(cached) == 0L) NULL else cached)
-			}
-			X = as.matrix(private$X)
+			# get_X(), not private$X (v1.0.6-TODO-108): a reusable bootstrap/jackknife worker
+			# sets private$X = NULL on a rank-deficient draw (e.g. leave-one-block-out on a
+			# DesignFixedBlocking whose design_formula names the strata column) so the matrix
+			# is rebuilt; as.matrix(NULL) errored and every such replicate was a silent NA.
+			X = as.matrix(private$get_X())
 			p = ncol(X)
+			# Design-level cache keyed on the covariate matrix actually used (TODO-104):
+			# a second Lin object on the same design with a different model_formula must
+			# not reuse the first one's centered covariates.
+			cache_key = list(dim = dim(X), colnames = colnames(X), s1 = colSums(X), s2 = colSums(X * X))
+			cached = des_priv$lin_centered_covariates
+			if (!is.null(cached) && identical(cached$key, cache_key)) {
+				return(if (p == 0L) NULL else cached$result)
+			}
 			if (p == 0L){
-				des_priv$lin_centered_covariates = list()  # sentinel: computed, no covariates
+				des_priv$lin_centered_covariates = list(key = cache_key, result = NULL)
 				return(NULL)
 			}
 			if (is.null(colnames(X))){
@@ -279,7 +332,7 @@ InferenceContinLin = define_inference_class(
 			Xc = as.matrix(Xc)
 			colnames(Xc) = colnames(X)
 			result = list(Xc = Xc)
-			des_priv$lin_centered_covariates = result
+			des_priv$lin_centered_covariates = list(key = cache_key, result = result)
 			result
 		},
 		shared = function(estimate_only = FALSE){
@@ -337,6 +390,22 @@ InferenceContinLin = define_inference_class(
 			private$cached_values$beta_hat_T = beta_hat
 			private$cached_values$s_beta_hat_T = if (is.finite(ssq_hat)) sqrt(ssq_hat) else NA_real_
 			private$cached_values$df = nrow(X_fit) - ncol(X_fit)
+			# TODO-103: CR2 cluster-robust SE for the treatment coefficient on
+			# cluster-randomized designs (replaces subject-level HC2).
+			cluster_ids = design_cluster_ids_for_inference(private$des_obj, private$des_obj_priv_int, nrow(X_fit))
+			if (!is.null(cluster_ids)) {
+				cr = cluster_robust_cr2_variance(X_fit, private$y, coef_hat, cluster_ids, j_treat)
+				if (!is.null(cr)) {
+					private$cached_values$s_beta_hat_T = sqrt(cr$ssq)
+					private$cached_values$df = cr$df
+					private$cached_values$cluster_robust_se_applied = TRUE
+					vcov_hc2 = cr$vcov
+					colnames(vcov_hc2) = rownames(vcov_hc2) = coef_names
+					std_err = sqrt(pmax(diag(vcov_hc2), 0))
+					names(std_err) = coef_names
+					z_vals = coef_hat / std_err
+				}
+			}
 			private$cached_values$full_coefficients = coef_hat
 			private$cached_values$full_vcov = vcov_hc2
 			private$cached_values$lin_estimate_only_complete = TRUE

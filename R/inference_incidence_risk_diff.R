@@ -18,6 +18,16 @@
 #' homoskedastic OLS variance and not a binomial likelihood, and no
 #' likelihood-ratio or parametric-bootstrap methods are exposed.
 #'
+#' \strong{Small samples.} With unequal allocation (\code{prob_T = 0.2}, about
+#' 10 treated subjects at n = 50), the HC0 Wald test rejected a true null 11\%
+#' of the time at a nominal 5\% level with covariate adjustment (intervals
+#' covered 89\%) and 10.2\% treatment-only. The excess is expected to shrink as
+#' n grows. With so few subjects in one arm, use a larger or more balanced
+#' sample, or a randomization or bootstrap test. Source: the first calibration
+#' campaign (2026-11-09-8c32d060; provisional, 1000 screening replicates per
+#' cell, Monte Carlo standard error about 0.007; measured at n = 50 only),
+#' \url{https://github.com/kapelner/EDI/tree/calibration-results}.
+#'
 #' @examples
 #' \donttest{
 #' seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'incidence')
@@ -28,26 +38,30 @@
 #' inf = InferenceIncidRiskDiff$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferenceIncidRiskDiff")
 #' @export
 InferenceIncidRiskDiff = define_inference_class(
 	classname = "InferenceIncidRiskDiff",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald"
+	),
 	public = list(
-		#' @description Uses the randomization-CI layer's two-sided p-value contract
-		#'   (\code{InferenceRandCI}'s version, not
-		#'   \code{InferenceRand}'s): for incidence responses it dispatches to the
-		#'   Zhang exact randomization test rather than refusing outright, matching
-		#'   this class's pre-migration old-ladder behavior. This deliberately
-		#'   differs from the \code{InferenceAllSimpleAverageDiff}-family precedent of
-		#'   pinning \code{InferenceRand}'s version, which would have regressed the
-		#'   working Zhang dispatch this class had on the old ladder.
-		#' @param r Number of randomization vectors. @param delta Null difference.
-		#' @param transform_responses Transformation. @param na.rm Remove NAs.
-		#' @param show_progress Show progress. @param permutations Pre-computed permutations.
-		#' @param type Optional exact-inference type for incidence dispatch.
-		#' @param args_for_type Optional arguments for \code{type}.
-		#' @param zero_one_logit_clamp Clamp for exact 0/1 values when logging.
+		# Uses the randomization-CI layer's two-sided p-value contract
+		#   (\code{InferenceRandCI}'s version, not
+		#   \code{InferenceRand}'s): for incidence responses it does not refuse
+		#   outright; the default p-value comes from the randomization draws, and
+		#   the Zhang exact randomization test is used only when
+		#   \code{type = "Zhang"} is passed explicitly (where applicable). This
+		#   matches this class's pre-migration old-ladder behavior of not refusing,
+		#   and deliberately differs from the
+		#   \code{InferenceAllSimpleAverageDiff}-family precedent of pinning
+		#   \code{InferenceRand}'s version, which refuses incidence responses.
 		compute_rand_two_sided_pval = InferenceRandCI$public_methods$compute_rand_two_sided_pval,
 		#' @description Initialize a risk-difference inference object.
 		#' @param des_obj A completed \code{Design} object with an incidence response.
@@ -123,11 +137,12 @@ InferenceIncidRiskDiff = define_inference_class(
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
 		},
 		#' @description Refits the linear-probability model by weighted least squares
-		#'   (\code{stats::lm.wfit()}) under subject/block resampling weights
-		#'   (nonparametric-bootstrap replicate weights or Bayesian-bootstrap Dirichlet
-		#'   weights, both expanded to row weights via
-		#'   \code{expand_subject_or_block_weights_to_row_weights()}) and returns the
-		#'   re-estimated treatment coefficient. Rows with non-finite or non-positive
+		#'   under subject/block resampling weights (nonparametric-bootstrap replicate
+		#'   weights or Bayesian-bootstrap Dirichlet weights, both expanded to row
+		#'   weights via \code{expand_subject_or_block_weights_to_row_weights()}) and
+		#'   returns the re-estimated treatment coefficient. Full-rank draws use the
+		#'   native OLS kernel, with \code{stats::lm.wfit()} as the compatibility
+		#'   fallback. Rows with non-finite or non-positive
 		#'   weight are excluded; if too few positive-weight rows remain to identify
 		#'   the design, the replicate estimate is \code{NA_real_}.
 		#' @param subject_or_block_weights Numeric weights, one per subject or per
@@ -141,30 +156,47 @@ InferenceIncidRiskDiff = define_inference_class(
 			X_full = private$build_design_matrix()
 			attempt = private$fit_with_hardened_qr_column_dropping(
 				X_full = X_full,
+				required_cols = 1:2,
 				fit_fun = function(X_fit, keep){
 					w_fit = row_weights
 					ok = is.finite(w_fit) & w_fit > 0 & is.finite(private$y)
 					if (sum(ok) <= ncol(X_fit)) return(NULL)
-					stats::lm.wfit(
-						x = X_fit[ok, , drop = FALSE],
-						y = as.numeric(private$y[ok]),
-						w = as.numeric(w_fit[ok])
-					)
+					X_sub = X_fit[ok, , drop = FALSE]
+					y_sub = as.numeric(private$y[ok])
+					w_sub = as.numeric(w_fit[ok])
+					sqrt_w = sqrt(w_sub)
+					X_weighted = X_sub * sqrt_w
+					y_weighted = y_sub * sqrt_w
+					beta_native = tryCatch({
+						if (ncol(X_weighted) > 0L && qr(X_weighted)$rank == ncol(X_weighted)) {
+							fit_native = fast_ols_cpp(X_weighted, y_weighted)
+							beta = as.numeric(fit_native$b)
+							if (length(beta) == ncol(X_sub) && all(is.finite(beta))) beta else NULL
+						} else {
+							NULL
+						}
+					}, error = function(e) NULL)
+					if (!is.null(beta_native)) {
+						list(coefficients = beta_native)
+					} else {
+						stats::lm.wfit(x = X_sub, y = y_sub, w = w_sub)
+					}
 				},
 				fit_ok = function(mod, X_fit, keep){
-					j_treat = which(keep == 2L)
+					j_treat = match(2L, keep)
 					!is.null(mod) &&
-						is.finite(j_treat) &&
+						!is.na(j_treat) &&
 						length(mod$coefficients) >= j_treat &&
 						is.finite(mod$coefficients[j_treat])
 				}
 			)
-			if (is.null(attempt$fit)) {
-				private$cached_values$beta_hat_T = NA_real_
-				private$cached_values$s_beta_hat_T = NA_real_
+			j_treat = match(2L, attempt$keep)
+			if (is.null(attempt$fit) || is.na(j_treat) ||
+					length(attempt$fit$coefficients) < j_treat ||
+					!is.finite(attempt$fit$coefficients[j_treat])) {
+				private$cache_nonestimable_estimate("risk_diff_weighted_fit_unavailable")
 				return(NA_real_)
 			}
-			j_treat = which(attempt$keep == 2L)
 			private$best_X_colnames = setdiff(colnames(attempt$X), c("(Intercept)", "treatment"))
 			private$cached_values$beta_hat_T = as.numeric(attempt$fit$coefficients[j_treat])
 			private$cached_values$s_beta_hat_T = NA_real_
@@ -174,7 +206,7 @@ InferenceIncidRiskDiff = define_inference_class(
 	private = list(
 		supports_likelihood_tests = function(){ FALSE },
 		supports_lik_ratio_param_bootstrap = function(){ FALSE },
-		# Absorbed (verbatim, minus likelihood-only branches) from
+		# Absorbed (minus likelihood-only branches) from
 		# StandardModelCacheSource when this class migrated off the old
 		# InferenceAsympLikStdModCacheNoParamBootstrap ladder: this class is
 		# likelihood_tier "none" (its OLS linear-probability objective is a
@@ -182,7 +214,8 @@ InferenceIncidRiskDiff = define_inference_class(
 		# supports_likelihood_tests = FALSE above), so it cannot compose the
 		# StandardModelCache component (whose standard_model_cache capability
 		# requires likelihood_tests, tier >= quasi). The likelihood-free subset
-		# it actually uses -- the shared() model-cache state machine, the
+		# it actually uses -- the shared() model-cache state machine (now the
+		# shared standard_model_cache_shared() helper, v1.0.6-TODO-193), the
 		# cached-SE/df getters, and the design-backed bootstrap-worker
 		# delegation -- is small enough to own here directly. get_standard_
 		# error() drops the source's information-matrix-preference branch: that
@@ -190,45 +223,7 @@ InferenceIncidRiskDiff = define_inference_class(
 		# to supports_likelihood_tests() and therefore never fired for this
 		# class on the old ladder either.
 		shared = function(estimate_only = FALSE){
-			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
-			has_cached_se = !is.null(private$cached_values$s_beta_hat_T) &&
-				length(private$cached_values$s_beta_hat_T) == 1L &&
-				isTRUE(is.finite(private$cached_values$s_beta_hat_T))
-			if (isTRUE(!is.null(private$cached_values$beta_hat_T) && (estimate_only || has_cached_se))) return(invisible(NULL))
-			model_output = private$generate_mod(estimate_only = estimate_only)
-			private$cached_mod = model_output
-			if (is.null(model_output)) {
-				private$cache_nonestimable_estimate("model_fit_unavailable")
-				private$cached_values$df = NA_real_
-				return(invisible(NULL))
-			}
-			beta_hat_T = as.numeric(model_output$beta_hat_T %||% model_output$b[2])[1L]
-			if (!is.finite(beta_hat_T)) {
-				private$cache_nonestimable_estimate("model_treatment_estimate_unavailable")
-				private$cached_values$df = NA_real_
-				return(invisible(NULL))
-			}
-			private$cached_values$beta_hat_T = beta_hat_T
-			if (!is.null(model_output$b)) {
-				private$set_fit_warm_start(
-					as.numeric(model_output$params %||% model_output$b),
-					type = if (!is.null(model_output$params)) "params" else "beta",
-					fisher = model_output$fisher_information %||% model_output$XtWX,
-					weights = model_output$w %||% model_output$mu,
-					force_pd = TRUE
-				)
-			}
-			if (estimate_only) return(invisible(NULL))
-			ssq = model_output$ssq_b_2 %||% model_output$ssq_b_j
-			ssq = if (length(ssq) >= 1L) as.numeric(ssq)[1L] else NA_real_
-			private$cached_values$df = model_output$df %||% NA_real_
-			if (is.finite(ssq) && ssq > 0) {
-				private$cached_values$s_beta_hat_T = sqrt(ssq)
-				private$clear_nonestimable_state()
-			} else {
-				private$cache_nonestimable_se("model_standard_error_unavailable")
-			}
+			standard_model_cache_shared(private, estimate_only)
 		},
 		get_standard_error = function(){
 			private$shared(estimate_only = FALSE)
@@ -249,7 +244,7 @@ InferenceIncidRiskDiff = define_inference_class(
 		},
 		best_X_colnames = NULL,
 		build_design_matrix = function(){
-			X_cov = private$X
+			X_cov = private$get_X()
 			if (is.null(X_cov) || ncol(X_cov) == 0) {
 				X = cbind(`(Intercept)` = 1, treatment = private$w)
 			} else {
@@ -285,6 +280,7 @@ InferenceIncidRiskDiff = define_inference_class(
 			"wald"
 		},
 		generate_mod = function(estimate_only = FALSE){
+			finite_estimate_fallback = NULL
 			attempt = private$fit_with_hardened_qr_column_dropping(
 				X_full = private$build_design_matrix(),
 				fit_fun = function(X_fit, keep){
@@ -330,9 +326,22 @@ InferenceIncidRiskDiff = define_inference_class(
 					j_treat = mod$j_treat
 					if (is.null(mod) || length(mod$b) < j_treat || !is.finite(mod$b[j_treat])) return(FALSE)
 					if (estimate_only) return(TRUE)
-					is.finite(mod$ssq_b_j) && mod$ssq_b_j > 0
+					if (is.finite(mod$ssq_b_j) && mod$ssq_b_j > 0) return(TRUE)
+					if (is.null(finite_estimate_fallback)) {
+						finite_estimate_fallback <<- list(fit = mod, X = X_fit, keep = keep)
+					}
+					FALSE
 				}
 			)
+			# v1.0.6-TODO-389: a perfect fit (e.g. y = w, RD = 1) has zero residuals, so the HC0
+			# variance is 0 and every column-dropping retry was rejected, losing the finite point
+			# estimate (compute_estimate() returned NA). When no attempt has a usable SE, keep the
+			# first fit with a finite treatment coefficient and mark only its SE non-estimable.
+			if (is.null(attempt$fit) && !is.null(finite_estimate_fallback)) {
+				attempt = finite_estimate_fallback
+				attempt$fit$ssq_b_j = NA_real_
+				attempt$fit$ssq_b_2 = NA_real_
+			}
 			if (!is.null(attempt$fit)){
 				private$best_X_colnames = setdiff(colnames(attempt$X), c("(Intercept)", "treatment"))
 			}
@@ -358,3 +367,12 @@ InferenceIncidRiskDiff = define_inference_class(
 	),
 	metadata = list(likelihood_tier = "none")
 )
+
+#' @R6method InferenceIncidRiskDiff$compute_rand_two_sided_pval
+#' @description Randomization two-sided p-value for the risk difference. For incidence
+#'   responses the default p-value comes from the randomization draws; the Zhang exact
+#'   randomization test is used only when \code{type = "Zhang"} is passed explicitly
+#'   (where applicable).
+#' @template randci-compute-rand-two-sided-pval-params
+#' @return A two-sided p-value (a single-tail p-value when \code{alternative} is not \code{"two.sided"}).
+NULL

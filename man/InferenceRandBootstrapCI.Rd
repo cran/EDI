@@ -10,7 +10,8 @@ of pre-generated draws (resampled row indices and fresh design assignments) — 
 random numbers — so the p-value is a deterministic, near-monotone function of
 \code{delta} and the bound search is stable. See \code{\link{InferenceRandBootstrap}}
 for the statistical justification of the test being inverted; the resulting interval
-inherits its unconditional, superpopulation interpretation and asymptotic validity.
+inherits its unconditional, superpopulation interpretation and its (as yet unproven)
+asymptotic validity.
 
 Users do not instantiate this class directly: every concrete inference class in the
 package inherits from it, so \code{compute_rand_bootstrap_confidence_interval} is
@@ -21,7 +22,7 @@ Abstract class implementing confidence intervals by inverting the bootstrap
 randomization test of \code{InferenceRandBootstrap} over the null effect \code{delta}.
 }
 \examples{
-seq_des = DesignSeqOneByOneKK14$new(n = 20, response_type = "continuous")
+seq_des = DesignSeqOneByOneBernoulli$new(n = 20, response_type = "continuous")
 for (i in 1:20) {
   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1), x2 = rnorm(1)))
 }
@@ -31,7 +32,7 @@ seq_des_inf$compute_rand_bootstrap_confidence_interval(alpha = 0.05, B = 101)
 }
 \keyword{internal}
 \section{Super classes}{
-\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}} -> \code{\link[EDI:InferenceRandBootstrap]{InferenceRandBootstrap}} -> \code{InferenceRandBootstrapCI}
+\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceResamplingCore]{InferenceResamplingCore}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}} -> \code{\link[EDI:InferenceRandBootstrap]{InferenceRandBootstrap}} -> \code{InferenceRandBootstrapCI}
 }
 \section{Methods}{
 \subsection{Public methods}{
@@ -81,6 +82,7 @@ seq_des_inf$compute_rand_bootstrap_confidence_interval(alpha = 0.05, B = 101)
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -90,15 +92,20 @@ seq_des_inf$compute_rand_bootstrap_confidence_interval(alpha = 0.05, B = 101)
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -127,7 +134,7 @@ seq_des_inf$compute_rand_bootstrap_confidence_interval(alpha = 0.05, B = 101)
   coefficient), the inversion is performed in closed form from the breakpoints of the
   p-value step function — exact given the draws and requiring no bisection. Otherwise,
   the generic bisection search is used. When the p-value does not drop below
-  \code{alpha / 2} anywhere within the search radius, a conservative bound is returned
+  \code{alpha} anywhere within the search radius, a conservative bound is returned
   at the search boundary rather than \code{NA}; each such event emits a
   \code{message()} and increments the private field
   \code{rand_bootstrap_ci_conservative_count}.
@@ -157,7 +164,10 @@ and the p-value span). Default 0.005.}
 interval does not bracket the target p-value. Default 7.}
       \item{\code{bootstrap_type}}{Optional bootstrap-resampling scheme; see
 \code{approximate_bootstrap_distribution_beta_hat_T} for legal values. Default \code{NULL}.}
-      \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging.}
+      \item{\code{zero_one_logit_clamp}}{Clamping distance from the 0/1 boundaries used by the
+\code{"logit"} response transform: responses are clamped to
+\code{[zero_one_logit_clamp, 1 - zero_one_logit_clamp]} before taking the logit,
+so exact 0 and 1 values stay finite. Default \code{.Machine$double.eps}.}
       \item{\code{type}}{CI type. \code{"percentile"} (default) inverts the raw BRT
 p-value via bisection (or closed-form for affine statistics).
 \code{"studentized"} inverts the signed-pivot BRT p-value
@@ -173,8 +183,11 @@ Require the class to expose a standard error; return \code{NA} bounds in harden
 mode if unavailable.
 \code{"smoothed"} adds per-draw kernel noise \eqn{\varepsilon_b \sim N(0, \hat{\sigma}/\sqrt{n})}
 to the resampled responses before imposing the null shift, reducing discreteness.
-Only meaningful for continuous responses; count responses are rounded and floored at
-zero after the noise so the Poisson-family refits stay on the integer support. See
+Supported for real-valued statistics on coded responses, and for continuous,
+count, and survival responses. Categorical or bounded model refits and ordinal
+rank-score estimators reject this type because Gaussian noise leaves their response
+support. Count responses are rounded and floored at zero after the noise so
+Poisson-family refits stay on the integer support. See
 \code{\link{InferenceRandBootstrap}}'s \code{compute_rand_bootstrap_two_sided_pval} for
 the theoretical justification (Silverman 1981; Silverman & Young 1987; Hall, DiCiccio &
 Romano 1989), an explicit caveat that the bandwidth used here (\eqn{\hat{\sigma}/\sqrt{n}},

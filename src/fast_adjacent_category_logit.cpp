@@ -6,6 +6,7 @@
 #include <Rcpp.h>
 #include <RcppEigen.h>
 #endif
+#include "ordinal_scale_guard.h"
 #include <algorithm>
 #include <vector>
 #include <stdexcept>
@@ -64,9 +65,15 @@ public:
             double max_log = log_unnorm[0];
             for (int k = 1; k < m_K; ++k) if (log_unnorm[k] > max_log) max_log = log_unnorm[k];
             double sum_exp = 0.0;
-            for (int k = 0; k < m_K; ++k) sum_exp += std::exp(log_unnorm[k] - max_log);
+            for (int k = 0; k < m_K; ++k) {
+                const double e = std::exp(log_unnorm[k] - max_log);
+                prob[k] = e;
+                sum_exp += e;
+            }
             const double log_total = max_log + std::log(sum_exp);
-            for (int k = 0; k < m_K; ++k) prob[k] = std::exp(log_unnorm[k] - log_total);
+            // prob[k] = exp(log_unnorm[k] - max_log) / sum_exp == exp(log_unnorm[k] - log_total);
+            // reusing the first pass's exp() values halves the per-row libm calls.
+            for (int k = 0; k < m_K; ++k) prob[k] /= sum_exp;
 
             const int y_i = m_y[i];
             neg_ll -= (log_unnorm[y_i - 1] - log_total);
@@ -213,6 +220,8 @@ LikelihoodFitResult fast_adjacent_category_logit_internal(
 	int n_alpha = K - 1;
 	int p = X.cols();
 	int n_par = n_alpha + p;
+	require_length(warm_start_beta, p, "warm_start_beta");
+	require_square_matrix(warm_start_fisher_info, n_par, "warm_start_fisher_info");
 	VectorXd params = VectorXd::Zero(n_par);
 
 	if (warm_start_params.has_value()) {
@@ -239,7 +248,10 @@ LikelihoodFitResult fast_adjacent_category_logit_internal(
 		info_start_ptr = &info_start;
 	}
 
-	return optimize_fixed_likelihood(fun, params, fixed_spec, maxit, tol, optimization_alg, "lbfgs", 0, info_start_ptr);
+	LikelihoodFitResult fit = optimize_fixed_likelihood(fun, params, fixed_spec, maxit, tol, optimization_alg, "lbfgs", 0, info_start_ptr);
+	if (fit.converged && ordinal_covariates_badly_scaled(X) &&
+		!ordinal_newton_decrement_ok(fun, fit.params, fixed_spec, tol)) fit.converged = false;
+	return fit;
 }
 
 #ifndef EDI_CORE_ONLY
@@ -414,11 +426,6 @@ List fast_adjacent_category_logit_cpp(const Eigen::Map<Eigen::MatrixXd>& X, SEXP
         .set("min_eigenvalue_information", fit.min_eigenvalue_information));
 }
 
-//' @title Fast Adjacent-Category Logit with Variance (C++)
-//' @description Adjacent-category logit model fitting with full variance-covariance matrix.
-//' @param X A numeric matrix of predictors.
-//' @param y A numeric vector of responses (categorical).
-//' @param maxit Maximum number of iterations.
 //' Fast Adjacent-Category Logit Regression with Variance, Direct MLE (C++ Backend)
 //'
 //' Fits the same adjacent-category logit model as
@@ -448,8 +455,10 @@ List fast_adjacent_category_logit_cpp(const Eigen::Map<Eigen::MatrixXd>& X, SEXP
 //' coefficient on the \strong{first} column of \code{X} — by the package's usual
 //' convention, the treatment-effect column — extracted directly from the free-parameter
 //' covariance block rather than requiring the caller to index into the full
-//' \code{vcov} matrix; it is \code{NA} if that coefficient was fixed
-//' (via \code{fixed_idx}) or if its estimated variance is non-finite or non-positive.
+//' \code{vcov} matrix; it is \code{NA} if \code{X} has no columns, if that
+//' coefficient was fixed (via \code{fixed_idx}), if the free-parameter covariance
+//' block is not all finite, or if its estimated variance is non-finite or
+//' non-positive.
 //'
 //' @inheritParams fast_adjacent_category_logit_cpp
 //' @return A list with all the components of
@@ -457,9 +466,11 @@ List fast_adjacent_category_logit_cpp(const Eigen::Map<Eigen::MatrixXd>& X, SEXP
 //'   \code{params}, \code{neg_loglik}, \code{converged}), plus \code{ssq_b_1}
 //'   (equivalently \code{ssq_b_j}, the variance of the first covariate's
 //'   coefficient), \code{vcov} (the full parameter variance-covariance matrix, or
-//'   \code{NULL} if not converged), and \code{fisher_information} (the full observed
+//'   \code{NULL} if not converged), \code{fisher_information} (the full observed
 //'   information matrix at the fitted parameters, over all parameters regardless of
-//'   \code{fixed_idx}).
+//'   \code{fixed_idx}), and the optimizer diagnostics \code{num_iter},
+//'   \code{hit_iteration_cap}, \code{gradient_norm} and
+//'   \code{min_eigenvalue_information}.
 //' @seealso \code{\link{fast_adjacent_category_logit_cpp}} for the estimate-only
 //'   variant and the full model/parameterization documentation.
 //' @export
@@ -568,11 +579,7 @@ NumericVector compute_adj_cat_logit_distr_parallel_cpp(const Eigen::Map<Eigen::M
     std::vector<double> results(nsim, NA_REAL);
     const int* w_ptr = w_mat.begin();
 
-#ifdef _OPENMP
-    omp_set_num_threads(num_cores);
-#endif
-
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
     for (int b = 0; b < nsim; ++b) {
         const int* w_col = w_ptr + (size_t)b * n;
 

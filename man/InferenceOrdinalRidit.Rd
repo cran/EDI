@@ -13,19 +13,56 @@ converted to a \strong{ridit score} — its relative rank position within the
 point probabilities. The \code{reference} distribution — controlled by the
 \code{reference} constructor argument — may be the \strong{control} arm
 (default), the \strong{treatment} arm, or the \strong{pooled} sample. The
-treatment effect is the mean ridit score among treated subjects minus
-\eqn{0.5} (the value it would take under the null of no group difference,
-since a group's own ridit scores against itself as reference always average
-to 0.5); this mean ridit score also has a direct interpretation as (an
+treatment effect is oriented as treated-versus-control stochastic superiority:
+with a control or pooled reference it is the treated mean ridit minus
+\eqn{0.5}; with a treatment reference it is \eqn{0.5} minus the control
+mean ridit. The latter orientation is essential because the reference
+group's own mean ridit is \eqn{0.5} by construction. For a two-arm sample,
+the control- and treatment-reference formulas are the same empirical
+Mann-Whitney contrast, while retaining the requested group's scores for
+inspection. The mean ridit has a direct interpretation as (an
 estimate of) the probability that a randomly selected treated subject's
-outcome exceeds a randomly selected reference-distribution subject's outcome
+outcome exceeds a randomly selected control subject's outcome
 (a Mann-Whitney-type stochastic superiority probability), similar in spirit
 to \code{\link[EDI:InferenceOrdinalJonckheereTerpstraTest]{InferenceOrdinalJonckheereTerpstraTest}}'s
 superiority measure but referenced against a chosen distribution rather than
 always symmetric between the two arms. Standard errors and p-values come
-from \code{fast_ridit_analysis_cpp}'s asymptotic formula, not a resampling
-approximation.
+from the DeLong (1988) asymptotic variance of the underlying Mann-Whitney
+contrast, Var(V10)/n_T + Var(V01)/n_C (times n_C/N for a pooled reference),
+which accounts for the sampling variability of the reference arm; they are
+not a resampling approximation.
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab subjects \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+
+Design-specific differences from the table:
+\itemize{
+\item On any design with unequal allocation (\code{prob_T} not 0.5), for \code{wald}, \code{jackknife}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the size of the smaller arm.
+\item On \code{DesignFixedBlockedCluster}, \code{DesignFixedCluster}, for \code{wald}, \code{jackknife}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the number of clusters.
+}
+}
+
 \examples{
 set.seed(1)
 x_dat <- data.frame(
@@ -41,12 +78,30 @@ seq_des$add_all_subject_responses(as.integer(c(1, 2, 2, 3, 3, 4, 4, 5)))
 infer <- InferenceOrdinalRidit$
   new(seq_des, verbose = FALSE)
 infer
+infer$compute_estimate()
+infer$compute_asymp_confidence_interval()
 
 }
 \references{
 Bross, I. D. J. (1958). "How to Use Ridit Analysis."
   \emph{Biometrics}, 14(1), 18-38, \doi{10.2307/2527727}, for the ridit
   transformation and its interpretation used here.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \concept{ridit analysis}
 \section{Super class}{
@@ -68,20 +123,26 @@ Bross, I. D. J. (1958). "How to Use Ridit Analysis."
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -117,8 +178,11 @@ response y is recorded within.}
 the formula from the design object is used and its pre-computed design matrix is
 reused. If a formula is provided, a new design matrix is constructed from the
 design's imputed covariates.}
-      \item{\code{reference}}{The group to use as the "Identified Distribution" (reference).
-Must be one of "control", "treatment", or "pooled". Default is "control".}
+      \item{\code{reference}}{The group to use as the "Identified Distribution"
+when constructing ridit scores. Must be one of "control", "treatment",
+or "pooled". The reported contrast is always oriented so positive values
+mean higher treated outcomes: treated mean minus 0.5 for control/pooled,
+and 0.5 minus control mean for treatment. Default is "control".}
       \item{\code{verbose}}{A flag indicating whether messages should be displayed.}
       \item{\code{max_resample_attempts}}{Maximum number of times a single bootstrap replicate
 may be redrawn when the drawn sample fails validity screening. If all attempts
@@ -133,9 +197,10 @@ Must be a positive integer. Default \code{50L}.}
 \if{html}{\out{<a id="method-InferenceOrdinalRidit-compute_estimate"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceOrdinalRidit-compute_estimate}{}}}
 \subsection{\code{InferenceOrdinalRidit$compute_estimate()}}{
-  Returns the estimated treatment effect: the mean ridit
-  score among treated subjects minus 0.5 (see class documentation for
-  the full ridit-score definition and reference-distribution choice).
+  Returns the estimated treated-versus-control stochastic
+  superiority contrast. This is treated mean ridit minus 0.5 for a
+  control/pooled reference and 0.5 minus control mean ridit for a treatment
+  reference (see class documentation).
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceOrdinalRidit$compute_estimate(estimate_only = FALSE)}
@@ -160,8 +225,7 @@ Must be a positive integer. Default \code{50L}.}
   Recomputes the ridit treatment estimate under subject/block
   bootstrap weights: the reference distribution's category proportions
   and every subject's ridit score are recomputed using the weights, then
-  the weighted mean ridit score among treated subjects (minus 0.5) is
-  returned. Used by the Bayesian bootstrap and related
+  the oriented weighted ridit contrast is returned. Used by the Bayesian bootstrap and related
   weighted-resampling machinery. Always leaves the standard error and
   degrees of freedom unavailable (\code{NA}) regardless of
   \code{estimate_only} — this weighted path never computes the
@@ -191,8 +255,8 @@ computes variance components regardless of its value.}
 \if{latex}{\out{\hypertarget{method-InferenceOrdinalRidit-get_mean_ridit_treatment}{}}}
 \subsection{\code{InferenceOrdinalRidit$get_mean_ridit_treatment()}}{
   Returns the mean ridit score among treated subjects (not
-  centered — this is the raw mean, unlike \code{$compute_estimate()}
-  which subtracts 0.5).
+  centered). With a treatment reference this is 0.5 by construction;
+  \code{$compute_estimate()} therefore uses the control mean instead.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceOrdinalRidit$get_mean_ridit_treatment()}
@@ -224,8 +288,8 @@ computes variance components regardless of its value.}
 \if{latex}{\out{\hypertarget{method-InferenceOrdinalRidit-compute_asymp_confidence_interval}{}}}
 \subsection{\code{InferenceOrdinalRidit$compute_asymp_confidence_interval()}}{
   Computes the asymptotic confidence interval for the
-  treatment effect (mean ridit \eqn{- 0.5}), using
-  \code{fast_ridit_analysis_cpp}'s asymptotic standard error.
+  oriented ridit treatment effect, using
+  the DeLong asymptotic standard error.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceOrdinalRidit$compute_asymp_confidence_interval(alpha = 0.05)}
@@ -247,10 +311,9 @@ computes variance components regardless of its value.}
 \if{html}{\out{<a id="method-InferenceOrdinalRidit-compute_asymp_two_sided_pval"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceOrdinalRidit-compute_asymp_two_sided_pval}{}}}
 \subsection{\code{InferenceOrdinalRidit$compute_asymp_two_sided_pval()}}{
-  Computes a two-sided Wald p-value testing \eqn{H_0:
-  \text{mean ridit} - 0.5 = \code{delta}} (i.e. \code{delta = 0} tests
-  the null of no group difference, mean ridit \eqn{= 0.5}), using
-  \code{fast_ridit_analysis_cpp}'s asymptotic standard error.
+  Computes a two-sided Wald p-value for the oriented ridit
+  contrast (i.e. \code{delta = 0} tests the null of no group difference), using
+  the DeLong asymptotic standard error.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceOrdinalRidit$compute_asymp_two_sided_pval(delta = 0)}

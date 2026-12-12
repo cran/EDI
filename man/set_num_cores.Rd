@@ -34,8 +34,32 @@ intervals, bootstrap for non-regression KK Wilcoxon inference, bootstrap for
 non-KK survival procedures, and bootstrap for incidence procedures. Do not
 expect a universal "more cores is faster" rule.
 
+On the \code{mirai} backend, inference stops the workers and fails with an
+error if no chunk of work finishes for six hours, and so does
+\code{SimulationFramework}, so a worker that has stopped responding cannot
+hang the session forever. Change that limit, in seconds,
+with \code{options(EDI.mirai_stall_timeout_secs = )}, or, when the option is
+unset, with the \code{EDI_MIRAI_STALL_TIMEOUT_SECS} environment variable.
+
 If you want to change the default policy, use
 \code{set_parallel_dispatch_policy()}.
+
+\strong{Which design draws use the workers.} \code{set_num_cores()} always
+parallelizes the downstream statistic (randomization/bootstrap loops in
+Inference objects) where the dispatcher allows it, but only some designs
+parallelize the \emph{null assignment draws} themselves. Draws that run in
+native OpenMP kernels use the cores:
+\code{DesignFixedGreedy}, \code{DesignFixedMatchingGreedyPairSwitching},
+\code{DesignFixedBinaryMatch}, \code{DesignFixedRerandomization} (balanced,
+even-\code{n} rejection sampler) and the optimal-design searches
+(\code{DesignFixedGreedyDOptimal}, \code{DesignFixedOptimal}). Draws made in
+vectorized R in the main process do not: \code{DesignFixedBlocking},
+\code{DesignFixedOptimalBlocks}, \code{DesignFixedCluster} and
+\code{DesignFixedBlockedCluster} generate all \code{r} assignments in one
+batched pass whose result depends only on the seed, so extra cores neither
+speed up nor change those draws. The no-covariate fallbacks of the matching,
+greedy and rerandomization designs (plain complete randomization) are also
+serial R.
 }
 \examples{
 set_num_cores(2)

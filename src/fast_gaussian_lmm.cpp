@@ -70,7 +70,7 @@ struct LMMData {
 
         // Build group list; all obs in a matched pair share the same case weight
         const bool have_weights = ((int)obs_weights.size() == n);
-        int prev = -1, gi = 0;
+        int prev = -1;
         for (int i = 0; i < n; ++i) {
             int g = gid[ord[i]];
             if (g != prev) {
@@ -80,7 +80,6 @@ struct LMMData {
                 info.w     = have_weights ? obs_weights[ord[i]] : 1.0;
                 grps.push_back(info);
                 prev = g;
-                gi++;
             } else {
                 grps.back().size++;
                 // This model is a closed-form solution specific to KK-design
@@ -112,7 +111,7 @@ struct LMMData {
 //
 // Analytical gradients:
 //   ∂/∂β       = -(1/v_e)·X^T·r + (v_b/v_e) Σ_g (S_g/a_g)·Σ_{j∈g} x_j
-//   ∂/∂log_σ_e = Σ_g(m_g-1) + v_e·Σ_g(1/a_g) - (1/v_e)·Σ_g W_g
+//   ∂/∂log_σ_e = Σ_g(m_g-1) + v_e·Σ_g(1/a_g) + v_b·Σ_g(S_g²/a_g²) - (1/v_e)·Σ_g W_g
 //   ∂/∂log_σ_b = Σ_g(m_g·v_b/a_g) - v_b·Σ_g(S_g²/a_g²)
 //
 // where W_g = Q_g - (v_b/a_g)·S_g²
@@ -264,7 +263,15 @@ Eigen::MatrixXd lmm_analytic_hessian(const LMMData& dat,
         dP_b = (-2.0 * v_b) * tmp;
 
         // β-β block: gw * Xg^T * P * Xg  (buf_XtA reused, no Xg copy)
-        buf_XtA.leftCols(m).noalias() = dat.X_s.middleRows(s, m).transpose() * P;
+        // Built column by column as sum_i P(i,j) * Xg.row(i)^T rather than as the product
+        // Xg^T * P: GCC 16 at -O3 vectorizes that product into 2-double loads from P's
+        // inline storage and, unable to prove m <= 2, reports a false -Warray-bounds that
+        // R CMD check counts as a significant warning (CRAN gcc16 check, v1.0.6-TODO-426).
+        for (int j = 0; j < m; ++j) {
+            buf_XtA.col(j).noalias() = P(0, j) * dat.X_s.row(s).transpose();
+            for (int i = 1; i < m; ++i)
+                buf_XtA.col(j).noalias() += P(i, j) * dat.X_s.row(s + i).transpose();
+        }
         H.topLeftCorner(p, p).noalias() += gw * (buf_XtA.leftCols(m) * dat.X_s.middleRows(s, m));
 
         // β-σ blocks: -gw * Xg^T * dP_a * rg  (SV2 on stack, no rg copy)
@@ -400,6 +407,8 @@ edi::ResultMap fast_gaussian_lmm_internal(
     std::optional<Eigen::VectorXd> weights = std::nullopt
 ) {
     const int n = (int)y.size(), p = (int)X.cols();
+    if (warm_start_beta.has_value() && warm_start_beta->size() != p && warm_start_beta->size() != p + 2)
+        throw std::invalid_argument("warm_start_beta must have length ncol(X) or ncol(X) + 2");
 
     std::vector<int> gid(n);
     {
@@ -422,8 +431,11 @@ edi::ResultMap fast_gaussian_lmm_internal(
     Eigen::VectorXd par = make_start(dat);
     if (warm_start_params.has_value()) {
         const Eigen::VectorXd& sp = *warm_start_params;
-        if (sp.size() == p + 2)
-            for (int i = 0; i < p + 2; ++i) par[i] = sp[i];
+        if (sp.size() != p + 2)
+            throw std::invalid_argument("warm_start_params must have length ncol(X) + 2");
+        if (!sp.allFinite())
+            throw std::invalid_argument("warm_start_params must contain only finite values");
+        par = sp;
     } else if (warm_start_beta.has_value()) {
         const Eigen::VectorXd& sb = *warm_start_beta;
         if (sb.size() == p + 2) {
@@ -438,6 +450,10 @@ edi::ResultMap fast_gaussian_lmm_internal(
     const Eigen::MatrixXd* info_start_ptr = nullptr;
     if (warm_start_fisher_info.has_value()) {
         info_start = *warm_start_fisher_info;
+        if (info_start.rows() != p + 2 || info_start.cols() != p + 2)
+            throw std::invalid_argument("warm_start_fisher_info must be square with ncol(X) + 2 rows");
+        if (!info_start.allFinite())
+            throw std::invalid_argument("warm_start_fisher_info must contain only finite values");
         info_start_ptr = &info_start;
     }
 
@@ -546,7 +562,7 @@ List fast_gaussian_lmm_cpp(const Eigen::Map<Eigen::MatrixXd>& X_r, SEXP y_r, con
 // Given fixed log_sigma_e and log_sigma_b (from a prior full fit), solve for
 // beta via GLS without any L-BFGS optimization.  ~100x faster than full MLE.
 // Valid for permutation tests (VC fixed at null-fit MLE — exact test by
-// exchangeability) and for non-studentised bootstrap (VC approximated).
+// exchangeability) and for non-studentized bootstrap (VC approximated).
 //
 // GLS normal equations with V_g = v_e*I + v_b*J:
 //   A     = sum_g gw * [ X_g'X_g - c_g * sx_g sx_g' ]   (common 1/v_e factor dropped; it cancels in A^{-1} b)
@@ -622,24 +638,15 @@ Rcpp::NumericVector fast_gaussian_lmm_gls_cpp(const Eigen::Map<Eigen::MatrixXd>&
     return result;
 }
 
-// ── R-exported: score (gradient of log_lik) at arbitrary par ─────────────────
-// [[Rcpp::export]]
-NumericVector get_gaussian_lmm_score_cpp(const Eigen::Map<Eigen::MatrixXd>& X_r, SEXP y_r, const Eigen::Map<Eigen::VectorXi>& group_id_r, const Eigen::Map<Eigen::VectorXd>& par) {
+// ── Shared input handling for the score / Fisher exports (v1.0.6-TODO-193) ──
+// Coerces y, checks dimensions, remaps group ids to 0-based contiguous ids and
+// builds the sorted LMMData.
+static LMMData build_lmm_data(const Eigen::Map<Eigen::MatrixXd>& X_r, SEXP y_r, const Eigen::Map<Eigen::VectorXi>& group_id_r) {
 	NumericVector y_r_r_coerced(y_r); Eigen::Map<const Eigen::VectorXd> y_r_vec_coerced(y_r_r_coerced.begin(), y_r_r_coerced.size());
 	if (X_r.rows() != y_r_vec_coerced.size() || X_r.rows() != group_id_r.size()) {
 		Rcpp::stop("Dimension mismatch: X_r has %d rows, y_r has %d elements, group_id_r has %d elements",
 		           X_r.rows(), y_r_vec_coerced.size(), group_id_r.size());
 	}
-
-
-    
-
-    
-
-    
-
-    
-
     const int n = y_r_vec_coerced.size();
     std::vector<int> gid(n);
     {
@@ -651,7 +658,13 @@ NumericVector get_gaussian_lmm_score_cpp(const Eigen::Map<Eigen::MatrixXd>& X_r,
         for (int i = 0; i < n; ++i)
             gid[i] = (int)(std::lower_bound(uniq.begin(), uniq.end(), gid_r[i]) - uniq.begin());
     }
-    LMMData dat(y_r_vec_coerced, X_r, gid);
+    return LMMData(y_r_vec_coerced, X_r, gid);
+}
+
+// ── R-exported: score (gradient of log_lik) at arbitrary par ─────────────────
+// [[Rcpp::export]]
+NumericVector get_gaussian_lmm_score_cpp(const Eigen::Map<Eigen::MatrixXd>& X_r, SEXP y_r, const Eigen::Map<Eigen::VectorXi>& group_id_r, const Eigen::Map<Eigen::VectorXd>& par) {
+    LMMData dat = build_lmm_data(X_r, y_r, group_id_r);
     const int k = X_r.cols() + 2;  // p betas + log_sigma_e + log_sigma_b
     if (par.size() != k) {
         return NumericVector(k, NA_REAL);
@@ -672,33 +685,7 @@ NumericVector get_gaussian_lmm_score_cpp(const Eigen::Map<Eigen::MatrixXd>& X_r,
 // ── R-exported: observed Fisher information (Hessian of neg_ll) at par ───────
 // [[Rcpp::export]]
 NumericMatrix get_gaussian_lmm_fisher_cpp(const Eigen::Map<Eigen::MatrixXd>& X_r, SEXP y_r, const Eigen::Map<Eigen::VectorXi>& group_id_r, const Eigen::Map<Eigen::VectorXd>& par, double h_rel = 1e-4) {
-	NumericVector y_r_r_coerced(y_r); Eigen::Map<const Eigen::VectorXd> y_r_vec_coerced(y_r_r_coerced.begin(), y_r_r_coerced.size());
-	if (X_r.rows() != y_r_vec_coerced.size() || X_r.rows() != group_id_r.size()) {
-		Rcpp::stop("Dimension mismatch: X_r has %d rows, y_r has %d elements, group_id_r has %d elements",
-		           X_r.rows(), y_r_vec_coerced.size(), group_id_r.size());
-	}
-
-
-    
-
-    
-
-    
-
-    
-
-    const int n = y_r_vec_coerced.size();
-    std::vector<int> gid(n);
-    {
-        const int* gid_ptr = group_id_r.data();
-        std::vector<int> gid_r(gid_ptr, gid_ptr + n);
-        std::vector<int> uniq = gid_r;
-        std::sort(uniq.begin(), uniq.end());
-        uniq.erase(std::unique(uniq.begin(), uniq.end()), uniq.end());
-        for (int i = 0; i < n; ++i)
-            gid[i] = (int)(std::lower_bound(uniq.begin(), uniq.end(), gid_r[i]) - uniq.begin());
-    }
-    LMMData dat(y_r_vec_coerced, X_r, gid);
+    LMMData dat = build_lmm_data(X_r, y_r, group_id_r);
     Eigen::MatrixXd H = lmm_fisher_hessian(dat, par, h_rel);
     return wrap(H);
 }

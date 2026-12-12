@@ -125,12 +125,34 @@ not something this class can diagnose further.
 default (\code{bootstrap_type = "within_blocks"} or \code{NULL}, via
 \code{stratified_bootstrap_indices_cpp()}) or resamples whole blocks otherwise (via
 \code{resample_group_rows_cpp()}), mirroring the block structure in the resampling
-scheme, as in \code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}}.
+scheme, as in \code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}}. The
+bootstrap randomization test replays the whole mechanism on each resample: the
+cached blocking is keyed on the covariate rows it was solved on, so a resample
+re-solves the optimal blocking on its own covariates (same \code{method},
+\code{B}, \code{dist} and \code{roi_solver}, under that replay draw's seed) and the
+assignment is drawn within the new blocks. This costs one block solve per replay
+draw; ordinary draws on unchanged data reuse the cached blocks.
+
+\strong{Cost of randomization-bootstrap replay.} Because every replay draw of a
+randomization-bootstrap confidence interval or p-value re-solves the blocking on
+that draw's resampled covariates, the per-draw cost is the cost of one block solve
+for the chosen \code{method}. Measured extra time per replay draw (one machine,
+indicative only): about 6 ms for \code{"K-way"} (\eqn{n = 40}, \eqn{B = 5}) and
+about 21 ms at \eqn{n = 400}, \eqn{B = 20}; about 27-33 ms for \code{"greedy"}
+(\eqn{n = 40} to \eqn{200}); but about 1.7 s for \code{"ompr"} at \eqn{n = 12},
+\eqn{B = 3} and about 79 s at \eqn{n = 16}, \eqn{B = 4}, growing rapidly with
+\eqn{n}. With the exact \code{"ompr"} method, randomization-bootstrap replays are
+therefore very slow (hours for a few hundred draws at \eqn{n = 16}). When such
+inference is needed, prefer a heuristic method (\code{"K-way"} or
+\code{"greedy"}), or use \code{"ompr"} only with a small number of bootstrap
+replicates.
 }
 \examples{
+if (requireNamespace("anticlust", quietly = TRUE)) {
 des = DesignFixedOptimalBlocks$new(n = 9, response_type = 'continuous')
 des$add_all_subjects_to_experiment(data.frame(x = rnorm(9)))
 des$assign_w_to_all_subjects()
+}
 }
 \references{
 Higgins, M. J., Sävje, F., and Sekhon, J. S. (2016). "Improving massive
@@ -158,7 +180,6 @@ Higgins, M. J., Sävje, F., and Sekhon, J. S. (2016). "Improving massive
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subject_responses'><code>DesignFixed$add_all_subject_responses()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subjects_to_experiment'><code>DesignFixed$add_all_subjects_to_experiment()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-assign_w_to_all_subjects'><code>DesignFixed$assign_w_to_all_subjects()</code></a></li>
-  <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-overwrite_all_subject_assignments'><code>DesignFixed$overwrite_all_subject_assignments()</code></a></li>
 </ul>
 </details>
 <details><summary>+ inherited public methods from Design</summary>
@@ -202,6 +223,7 @@ Higgins, M. J., Sävje, F., and Sekhon, J. S. (2016). "Improving massive
   <li><a href='../../EDI/html/Design.html#method-Design-is_blocking_design'><code>Design$is_blocking_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_fixed_sample_size'><code>Design$is_fixed_sample_size()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_matching_design'><code>Design$is_matching_design()</code></a></li>
+  <li><a href='../../EDI/html/Design.html#method-Design-overwrite_all_subject_assignments'><code>Design$overwrite_all_subject_assignments()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-prepare_for_resampling_replay'><code>Design$prepare_for_resampling_replay()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-randomization_family'><code>Design$randomization_family()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-supports'><code>Design$supports()</code></a></li>
@@ -274,10 +296,10 @@ defaults to \code{floor(sqrt(n))}, with a minimum of 1.}
     significantly faster than \code{"greedy"} (e.g., ~10x faster
     for \eqn{n=200, p=10, B=10}) while achieving a better
     within-block distance objective (e.g., ~4\% lower).}
-  \item{\code{"greedy"}}{Greedy nearest-neighbour matching
+  \item{\code{"greedy"}}{Greedy nearest-neighbor matching
     via \code{blockTools::block}.  Requires the \pkg{blockTools}
     package.  Fast even for large \eqn{n}.}
-  \item{\code{"ompr"}}{Exact mixed-integer programme solved with
+  \item{\code{"ompr"}}{Exact mixed-integer program solved with
     GLPK via \pkg{ompr}.  Globally optimal but scales as
     \eqn{O(n^2 B)} in variables and is only practical for small
     \eqn{n}.}

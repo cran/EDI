@@ -28,25 +28,23 @@ InferenceExtLikelihoodTestMemoization = list(
 				cache_state = if (warm_enabled) private$get_likelihood_null_warm_state(cache_key) else NULL
 				start = if (warm_enabled) last_start else NULL
 				if (warm_enabled && is.null(start) && !is.null(cache_state)) start = cache_state$start
-				if (!is.null(start) && length(start) == 0L) start = NULL
-				fit = tryCatch(
-					if (accepts_start) spec$fit_null(delta, start = start) else spec$fit_null(delta),
-					error = function(e) NULL
-				)
+				# TODO-177 (2026-11-07): an empty / non-finite start is dropped, a
+				# failed warm-started refit is retried from start = NULL (as a
+				# fresh object), and a failed refit (NULL / converged = FALSE)
+				# never overwrites the stored start.
+				fit = edi_fit_null_with_warm_retry(private, spec, cache_key, delta, start, accepts_start)
 				extract_start = spec$extract_start %||% function(fit_obj) {
 					fit_obj$params %||% fit_obj$b %||% {
 						co = fit_obj$coefficients
 						if (is.numeric(co)) as.numeric(co) else NULL
 					}
 				}
-				last_start_val = if (warm_enabled && accepts_start && !is.null(fit)) {
-					tryCatch(extract_start(fit), error = function(e) NULL)
-				} else NULL
-				if (!is.null(last_start_val) && length(last_start_val) == 0L) last_start_val = NULL
-				last_start <<- last_start_val
 				last_delta <<- delta
-				if (warm_enabled && accepts_start) {
-					private$set_likelihood_null_warm_state(cache_key, delta = delta, start = last_start)
+				if (warm_enabled && accepts_start && edi_null_refit_usable(fit)) {
+					last_start_val = tryCatch(extract_start(fit), error = function(e) NULL)
+					if (!edi_warm_start_usable(last_start_val)) last_start_val = NULL
+					last_start <<- last_start_val
+					private$set_likelihood_null_warm_state(cache_key, delta = delta, start = last_start_val)
 				}
 				fit
 			}
@@ -80,7 +78,7 @@ InferenceExtLikelihoodTestMemoization = list(
 
 			if (isTRUE(include_null_fit) && is.null(entry$null_fit)) {
 				fit_null = private$make_warm_fit_null_wrapper(spec, cache_key = warm_cache_key)
-				null_fit = tryCatch(fit_null(delta), error = function(e) NULL)
+				null_fit = tryCatch(fit_null(delta), error = function(e) { edi_note_lik_test_failure(private, testing_type, e); NULL })
 				null_params = if (!is.null(null_fit)) {
 					null_fit$params %||% null_fit$b %||% {
 						co = null_fit$coefficients
@@ -88,6 +86,7 @@ InferenceExtLikelihoodTestMemoization = list(
 					}
 				} else NULL
 				if (is.null(null_fit) || is.null(null_params) || length(null_params) < j || !is.finite(null_params[j])) {
+					edi_note_lik_test_failure(private, testing_type, paste0("the null-restricted refit at delta = ", format(delta), " failed or returned no usable fit"), overwrite = FALSE)
 					entry$invalid = TRUE
 					private$set_likelihood_test_eval_entry(testing_type, delta, entry)
 					return(entry)
@@ -100,25 +99,27 @@ InferenceExtLikelihoodTestMemoization = list(
 			}
 			if (isTRUE(include_null_fit) && !is.null(warm_cache_key) && !is.null(entry$null_params)) {
 				cache_state = private$get_likelihood_null_warm_state(warm_cache_key)
-				if (is.null(cache_state) || is.null(cache_state$start)) {
+				# TODO-177: never seed the warm start from a failed refit.
+				if ((is.null(cache_state) || is.null(cache_state$start)) &&
+						edi_null_refit_usable(entry$null_fit) && edi_warm_start_usable(as.numeric(entry$null_params))) {
 					private$set_likelihood_null_warm_state(warm_cache_key, delta = delta, start = as.numeric(entry$null_params))
 				}
 			}
 
 			if (isTRUE(include_score) && !is.null(entry$null_fit) && is.null(entry$score)) {
-				entry$score = tryCatch(spec$score(entry$null_fit), error = function(e) NULL)
+				entry$score = tryCatch(spec$score(entry$null_fit), error = function(e) { edi_note_lik_test_failure(private, testing_type, paste0("score evaluation failed: ", conditionMessage(e))); NULL })
 			}
 
 			if (isTRUE(include_information) && !is.null(entry$null_fit) && is.null(entry$information)) {
-				entry$information = tryCatch(private$get_score_test_information_matrix(spec, entry$null_fit), error = function(e) NULL)
+				entry$information = tryCatch(private$get_score_test_information_matrix(spec, entry$null_fit), error = function(e) { edi_note_lik_test_failure(private, testing_type, paste0("information-matrix evaluation failed: ", conditionMessage(e))); NULL })
 			}
 
 			if (isTRUE(include_full_negloglik) && is.null(entry$full_negloglik)) {
-				entry$full_negloglik = tryCatch(spec$neg_loglik(spec$full_fit), error = function(e) NA_real_)
+				entry$full_negloglik = tryCatch(spec$neg_loglik(spec$full_fit), error = function(e) { edi_note_lik_test_failure(private, testing_type, paste0("full-model log-likelihood failed: ", conditionMessage(e))); NA_real_ })
 			}
 
 			if (isTRUE(include_null_negloglik) && !is.null(entry$null_fit) && is.null(entry$null_negloglik)) {
-				entry$null_negloglik = tryCatch(spec$neg_loglik(entry$null_fit), error = function(e) NA_real_)
+				entry$null_negloglik = tryCatch(spec$neg_loglik(entry$null_fit), error = function(e) { edi_note_lik_test_failure(private, testing_type, paste0("null-model log-likelihood failed: ", conditionMessage(e))); NA_real_ })
 			}
 
 			private$set_likelihood_test_eval_entry(testing_type, delta, entry)
@@ -195,7 +196,7 @@ InferenceExtLikelihoodTestMemoization = list(
 				if (!is.finite(f_nll) || !is.finite(n_nll)) return(NA_real_)
 				factor = tryCatch(
 					private$get_bartlett_factor_approx(spec = spec, delta = delta, full_fit = spec$full_fit, null_fit = entry$null_fit, B = bartlett_B_resolved),
-					error = function(e) NULL
+					error = function(e) { edi_note_lik_test_failure(private, testing_type, paste0("Bartlett factor failed: ", conditionMessage(e))); NULL }
 				)
 				if (is.null(factor) || length(factor) != 1L || !is.finite(factor) || factor <= 0) return(NA_real_)
 				res = likelihood_ratio_test_from_negloglik_cpp(f_nll, n_nll, df = 1L)
@@ -210,7 +211,7 @@ InferenceExtLikelihoodTestMemoization = list(
 				if (!is.finite(f_nll) || !is.finite(n_nll)) return(NA_real_)
 				factor = tryCatch(
 					private$get_bartlett_factor_exact(spec = spec, delta = delta, full_fit = spec$full_fit, null_fit = entry$null_fit),
-					error = function(e) NULL
+					error = function(e) { edi_note_lik_test_failure(private, testing_type, paste0("Bartlett factor failed: ", conditionMessage(e))); NULL }
 				)
 				if (is.null(factor) || length(factor) != 1L || !is.finite(factor) || factor <= 0) return(NA_real_)
 				res = likelihood_ratio_test_from_negloglik_cpp(f_nll, n_nll, df = 1L)
@@ -228,10 +229,12 @@ InferenceExtLikelihoodTestMemoization = list(
 		},
 
 		compute_likelihood_test_two_sided_pval = function(delta, testing_type, bartlett_B = NULL){
+			edi_warn_cluster_independence_once(self, private, "likelihood")
 			spec = private$get_likelihood_test_spec()
 			if (is.null(spec)) {
+				edi_warn_lik_test_unavailable_once(self, private, testing_type, delta, reason = "get_likelihood_test_spec() returned NULL (the model fit exposes no likelihood specification)")
 				if (!isTRUE(self$is_nonestimable())) {
-					private$cache_nonestimable_estimate("likelihood_test_spec_unavailable")
+					edi_record_procedure_failure(self, private, "likelihood_test_spec_unavailable", stage = "estimate", procedure = edi_lik_test_procedure(testing_type)) # TODO-116 (2026-10-22): spec missing with a valid Wald fit is a lik-test failure
 				}
 				return(NA_real_)
 			}
@@ -242,8 +245,9 @@ InferenceExtLikelihoodTestMemoization = list(
 				warm_cache_key = paste0("likelihood_test:", testing_type),
 				bartlett_B = bartlett_B
 			)
+			if (!is.finite(p_value)) edi_warn_lik_test_unavailable_once(self, private, testing_type, delta)
 			if (!is.finite(p_value) && !isTRUE(self$is_nonestimable("estimate"))) {
-				private$cache_nonestimable_se(paste0(testing_type, "_test_unavailable"))
+				edi_record_procedure_failure(self, private, paste0(testing_type, "_test_unavailable"), stage = "se") # TODO-116 (2026-10-22): keeps the Wald state
 			}
 			p_value
 		}

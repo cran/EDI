@@ -7,6 +7,7 @@
 #include <RcppEigen.h>
 #include <Rmath.h>
 #endif
+#include <stdexcept>
 
 #ifndef EDI_CORE_ONLY
 using namespace Rcpp;
@@ -282,6 +283,10 @@ LikelihoodFitResult fast_zap_internal(const Eigen::Ref<const Eigen::MatrixXd>& X
     int total_p = X.cols() + Xzi.cols();
     Eigen::VectorXd params(total_p);
     if (warm_start_params.has_value()) {
+        if (warm_start_params->size() != total_p)
+            throw std::invalid_argument("warm_start_params must have length ncol(X) + ncol(Xzi)");
+        if (!warm_start_params->allFinite())
+            throw std::invalid_argument("warm_start_params must contain only finite values");
         params = *warm_start_params;
     } else if (smart_cold_start) {
         params = edi_opt::zap_smart_cold_start(X, Xzi, y);
@@ -297,6 +302,10 @@ LikelihoodFitResult fast_zap_internal(const Eigen::Ref<const Eigen::MatrixXd>& X
     const Eigen::MatrixXd* h_ptr = nullptr;
     if (warm_start_fisher_info.has_value()) {
         H_start = *warm_start_fisher_info;
+        if (H_start.rows() != total_p || H_start.cols() != total_p)
+            throw std::invalid_argument("warm_start_fisher_info must be square with ncol(X) + ncol(Xzi) rows");
+        if (!H_start.allFinite())
+            throw std::invalid_argument("warm_start_fisher_info must contain only finite values");
         h_ptr = &H_start;
     }
 
@@ -305,7 +314,8 @@ LikelihoodFitResult fast_zap_internal(const Eigen::Ref<const Eigen::MatrixXd>& X
 
 // Portable (EDI_CORE_ONLY-safe) sibling of fast_zero_augmented_poisson_cpp
 // below: fits via fast_zap_internal, then always takes the extra
-// ZeroAugmentedPoisson::hessian(params) call, inverted into vcov, returning
+// ZeroAugmentedPoisson::hessian(params) call, guarded against a singular or
+// non-finite free block and inverted into vcov, returning
 // edi::ResultMap directly instead of going through SEXP/Rcpp::List, so a
 // separate Python binding translation unit can call it. Covers both ZIP
 // (is_hurdle=false) and hurdle-Poisson (is_hurdle=true) since both share
@@ -337,12 +347,14 @@ edi::ResultMap fast_zap_with_var_internal(const Eigen::Ref<const Eigen::MatrixXd
 
     Eigen::MatrixXd observed_information = fun.hessian(params);
     Eigen::MatrixXd H_free = subset_matrix(observed_information, fixed_spec.free_idx, fixed_spec.free_idx);
-    Eigen::MatrixXd cov_free = H_free.inverse();
+    bool information_invertible = false;
+    Eigen::MatrixXd cov_free = invert_free_information(H_free, information_invertible);
     Eigen::MatrixXd vcov = expand_free_covariance(total_p, fixed_spec, cov_free, true);
 
     return edi::ResultMap()
         .set("params", params)
         .set("vcov", vcov)
+        .set("information_invertible", information_invertible)
         .set("converged", fit.converged)
         .set("num_iter", fit.niter)
         .set("hit_iteration_cap", fit.hit_iteration_cap)
@@ -353,8 +365,44 @@ edi::ResultMap fast_zap_with_var_internal(const Eigen::Ref<const Eigen::MatrixXd
 }
 
 #ifndef EDI_CORE_ONLY
+namespace {
+// v1.0.6-TODO-195 (4), 2026-11-19: argument checks for the exported kernels.
+// Without them a y of the wrong length (numeric(0) aborted R with a segfault; a
+// short y or an Xzi with fewer rows than X read past the end of y / Xzi and
+// returned a "converged" fit of garbage) and a params vector of the wrong length
+// read out of bounds. A NULL y gets an explicit message instead of Rcpp's
+// coercion error (or a crash, depending on the Rcpp build). Named zap_* because a
+// unity build puts several kernels' anonymous namespaces in one translation unit.
+inline void zap_check_kernel_inputs(SEXP y, Eigen::Index n_X, Eigen::Index n_Xzi, const char* kernel) {
+    if (Rf_isNull(y)) {
+        Rcpp::stop("%s: y must be a numeric vector with one entry per row of X (got NULL)", kernel);
+    }
+    if (!Rf_isNumeric(y) && !Rf_isLogical(y)) {
+        Rcpp::stop("%s: y must be a numeric vector", kernel);
+    }
+    const R_xlen_t n_y = Rf_xlength(y);
+    if (n_y == 0 || n_X == 0) {
+        Rcpp::stop("%s: y and X must have at least one row (y has %d entries, X has %d rows)", kernel, (int)n_y, (int)n_X);
+    }
+    if (n_y != (R_xlen_t)n_X) {
+        Rcpp::stop("%s: y has %d entries but X has %d rows", kernel, (int)n_y, (int)n_X);
+    }
+    if (n_Xzi != n_X) {
+        Rcpp::stop("%s: Xzi has %d rows but X has %d rows", kernel, (int)n_Xzi, (int)n_X);
+    }
+}
+
+inline void zap_check_params_length(Eigen::Index n_params, Eigen::Index expected, const char* kernel) {
+    if (n_params != expected) {
+        Rcpp::stop("%s: params must have length ncol(X) + ncol(Xzi) = %d (got %d)", kernel, (int)expected, (int)n_params);
+    }
+}
+} // namespace
+
 // [[Rcpp::export]]
 Eigen::VectorXd get_zero_augmented_poisson_score_cpp(const Eigen::Map<Eigen::MatrixXd>& X, SEXP y, const Eigen::Map<Eigen::MatrixXd>& Xzi, const Eigen::Map<Eigen::VectorXd>& params, bool is_hurdle) {
+	zap_check_kernel_inputs(y, X.rows(), Xzi.rows(), "get_zero_augmented_poisson_score_cpp");
+	zap_check_params_length(params.size(), X.cols() + Xzi.cols(), "get_zero_augmented_poisson_score_cpp");
 	NumericVector y_r_coerced(y); Eigen::Map<const Eigen::VectorXd> y_vec_coerced(y_r_coerced.begin(), y_r_coerced.size());
 
 
@@ -374,6 +422,8 @@ Eigen::VectorXd get_zero_augmented_poisson_score_cpp(const Eigen::Map<Eigen::Mat
 
 // [[Rcpp::export]]
 Eigen::MatrixXd get_zero_augmented_poisson_hessian_cpp(const Eigen::Map<Eigen::MatrixXd>& X, SEXP y, const Eigen::Map<Eigen::MatrixXd>& Xzi, const Eigen::Map<Eigen::VectorXd>& params, bool is_hurdle) {
+	zap_check_kernel_inputs(y, X.rows(), Xzi.rows(), "get_zero_augmented_poisson_hessian_cpp");
+	zap_check_params_length(params.size(), X.cols() + Xzi.cols(), "get_zero_augmented_poisson_hessian_cpp");
 	NumericVector y_r_coerced(y); Eigen::Map<const Eigen::VectorXd> y_vec_coerced(y_r_coerced.begin(), y_r_coerced.size());
 
 
@@ -432,13 +482,13 @@ Eigen::MatrixXd get_zero_augmented_poisson_hessian_cpp(const Eigen::Map<Eigen::M
 //' @param y Vector of nonnegative-integer count responses.
 //' @param Xzi Matrix of predictors for the zero-inflation/hurdle (logistic) component.
 //' @param is_hurdle If \code{TRUE}, fit a hurdle model; if \code{FALSE}, fit a
-//'   zero-inflated model. See Details for the distinction.
+//'   zero-inflated model. See the description for the distinction.
 //' @param warm_start_params Optional starting values for the joint
 //'   \eqn{[\beta_{\mathrm{cond}}, \beta_{\mathrm{zi}}]} vector. If provided,
 //'   \code{smart_cold_start} is ignored.
 //' @param smart_cold_start Logical. If \code{TRUE} (the default) and no
 //'   \code{warm_start_params} is supplied, use a model-specific heuristic initial guess;
-//'   see Details.
+//'   see the "Fixed parameters, warm starts" section.
 //' @param estimate_only If \code{TRUE}, skip the post-fit Hessian/variance computation
 //'   and return only \code{params}, \code{converged}, \code{neg_ll}/\code{neg_loglik}, and
 //'   \code{gradient_norm}.
@@ -468,7 +518,10 @@ Eigen::MatrixXd get_zero_augmented_poisson_hessian_cpp(const Eigen::Map<Eigen::M
 //'   \code{information} (three aliases for the same observed-information matrix;
 //'   \code{information_type} is always \code{"observed"}), \code{hessian} (the negative of
 //'   that same matrix), and \code{coefficients} (a list with \code{cond} and \code{zi}
-//'   sub-vectors splitting \code{params} back into its two components).
+//'   sub-vectors splitting \code{params} back into its two components). The free
+//'   information block is checked with \code{FullPivLU}; if it is singular or
+//'   non-finite, \code{information_invertible} is \code{FALSE} and \code{vcov}
+//'   contains \code{NaN} in its free-parameter block.
 //' @export
 //' @keywords internal
 // [[Rcpp::export]]
@@ -492,10 +545,16 @@ List fast_zero_augmented_poisson_cpp( const Eigen::Map<Eigen::MatrixXd>& X,
 
     
 
+    zap_check_kernel_inputs(y, X.rows(), Xzi.rows(), "fast_zero_augmented_poisson_cpp");
     // See fast_logistic_regression_with_var_cpp for why y is coerced here
     // rather than taken as a direct Eigen::Map.
     NumericVector y_r(y);
     Eigen::Map<const Eigen::VectorXd> y_vec(y_r.begin(), y_r.size());
+    for (R_xlen_t i = 0; i < y_r.size(); ++i) {
+        if (!std::isfinite(y_r[i]) || y_r[i] < 0.0) {
+            Rcpp::stop("fast_zero_augmented_poisson_cpp: y must contain only finite nonnegative counts");
+        }
+    }
     int p_cond = X.cols();
     int p_zi = Xzi.cols();
     int total_p = p_cond + p_zi;
@@ -540,6 +599,12 @@ List fast_zero_augmented_poisson_cpp( const Eigen::Map<Eigen::MatrixXd>& X,
             .set("exception_message", exception_message));
     };
 
+    // Argument-contract violations are errors for the R caller, like every
+    // other exported kernel; the try below only converts optimizer failures
+    // into the diagnostic failed-fit list.
+    require_length(nullable_to_optional<Eigen::VectorXd>(warm_start_params), total_p, "warm_start_params");
+    require_square_matrix(nullable_to_optional<Eigen::MatrixXd>(warm_start_fisher_info), total_p, "warm_start_fisher_info");
+
     LikelihoodFitResult fit;
     try {
         fit = fast_zap_internal(
@@ -575,13 +640,15 @@ List fast_zero_augmented_poisson_cpp( const Eigen::Map<Eigen::MatrixXd>& X,
     Eigen::MatrixXd observed_information = fun.hessian(params);
 
     Eigen::MatrixXd H_free = subset_matrix(observed_information, fixed_spec.free_idx, fixed_spec.free_idx);
-    Eigen::MatrixXd cov_free = H_free.inverse();
+    bool information_invertible = false;
+    Eigen::MatrixXd cov_free = invert_free_information(H_free, information_invertible);
     Eigen::MatrixXd vcov = expand_free_covariance(total_p, fixed_spec, cov_free, true);
     Eigen::MatrixXd neg_observed_information = -observed_information;
 
     List out = edi::to_rcpp_list(edi::ResultMap()
         .set("params", params)
         .set("vcov", vcov)
+        .set("information_invertible", information_invertible)
         .set("converged", fit.converged)
         .set("num_iter", fit.niter)
         .set("hit_iteration_cap", fit.hit_iteration_cap)

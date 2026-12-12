@@ -19,21 +19,54 @@
 #' fallback requires its corresponding package to be installed; unavailable
 #' packages are silently skipped in favor of the next fallback.
 #'
-#' @references Peterson, B., and Harrell, F. E. (1990). "Partial Proportional
+#' @details
+#' \strong{Information source of the Wald standard error.} The Wald standard
+#' error, p-value and confidence interval always use the \emph{observed}
+#' information (the negative Hessian of the log-likelihood at the estimate;
+#' Efron and Hinkley, 1978), whichever backend fitted: the fast solver and
+#' \code{ordinal::clm} report it directly, and for a \code{VGAM::vglm} fit
+#' (whose own covariance is the \emph{expected} information from Fisher
+#' scoring) it is computed analytically at VGAM's estimate. The estimate is
+#' VGAM's either way. Before v1.0.6 the VGAM path reported VGAM's
+#' expected-information standard error; on simulated data (40 data sets per
+#' \eqn{n}, one nonparallel covariate, four categories) the
+#' observed-information treatment SE differs from it by a median of
+#' 0.1--0.8\% (at most 5.7\%) at \eqn{n = 40}--\eqn{60}, 0.3\% (at most
+#' 1.6\%) at \eqn{n = 100} and 0.2\% (at most 0.9\%) at \eqn{n = 300}, with
+#' every estimate unchanged. If the observed information at
+#' VGAM's estimate is not positive definite (VGAM did not stop at a maximum of
+#' the likelihood), the VGAM fit has no standard error and the cascade moves
+#' on to \code{ordinal::clm} for the estimate and its (observed-information)
+#' standard error; the expected information is never used as a substitute.
+#' Bootstrap-weighted refits report no standard error on any backend.
+#'
+#' @references Efron, B., and Hinkley, D. V. (1978). "Assessing the Accuracy
+#'   of the Maximum Likelihood Estimator: Observed Versus Expected Fisher
+#'   Information." \emph{Biometrika}, 65(3), 457-483,
+#'   \doi{10.1093/biomet/65.3.457}, for the observed-information standard
+#'   error. Peterson, B., and Harrell, F. E. (1990). "Partial Proportional
 #'   Odds Models for Ordinal Response Variables." \emph{Journal of the Royal
 #'   Statistical Society, Series C (Applied Statistics)}, 39(2), 205-217,
 #'   \doi{10.2307/2347760}, for the partial (non-parallel-covariate)
 #'   proportional-odds model fit here. McCullagh, P. (1980). "Regression
 #'   Models for Ordinal Data." \emph{Journal of the Royal Statistical
-#'   Society, Series B}, 42(2), 109-142,
+#'   Society, Series B}, 42(2), 109-127,
 #'   \doi{10.1111/j.2517-6161.1980.tb01109.x}, for the full proportional-odds
 #'   model this generalizes (see
 #'   \code{\link[EDI:InferenceOrdinalPropOddsRegr]{InferenceOrdinalPropOddsRegr}}).
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferenceOrdinalPartialProportionalOddsRegr")
 #' @export
 InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 	classname = "InferenceOrdinalPartialProportionalOddsRegr",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -60,7 +93,11 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 			super$initialize(des_obj, verbose = verbose, harden = harden, model_formula = model_formula, smart_cold_start_default = smart_cold_start_default)
 			if (should_run_asserts()) {
 				assertNoCensoring(private$any_censoring)
-				assertCharacter(nonparallel, null.ok = TRUE)
+				assertCharacter(nonparallel, any.missing = FALSE, null.ok = TRUE)
+			}
+			if ("treatment" %in% nonparallel) {
+				warning("'treatment' in `nonparallel` is ignored: the treatment effect is always fit as a single parallel (proportional-odds) term.", call. = FALSE)
+				nonparallel = setdiff(nonparallel, "treatment")
 			}
 			private$nonparallel = unique(nonparallel)
 		},
@@ -127,8 +164,10 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 				if (should_run_asserts()) {
 					assertNumeric(
 						alpha,
+						len = 1,
 						lower = .Machine$double.xmin,
-						upper = 1 - .Machine$double.xmin
+						upper = 1 - .Machine$double.eps,
+						any.missing = FALSE
 					)
 				}
 				private$shared()
@@ -149,7 +188,7 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 			#' @return A two-sided p-value.
 			compute_asymp_two_sided_pval = function(delta = 0){
 				if (should_run_asserts()) {
-					assertNumeric(delta)
+					assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 				}
 				private$shared()
 				if (!private$has_finite_se()){
@@ -168,8 +207,10 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 				if (should_run_asserts()) {
 					assertNumeric(
 						alpha,
+						len = 1,
 						lower = .Machine$double.xmin,
-						upper = 1 - .Machine$double.xmin
+						upper = 1 - .Machine$double.eps,
+						any.missing = FALSE
 					)
 				}
 				private$shared()
@@ -188,7 +229,7 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 			#' @return A two-sided p-value.
 			compute_wald_two_sided_pval = function(delta = 0){
 				if (should_run_asserts()) {
-					assertNumeric(delta)
+					assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 				}
 				private$shared()
 				if (!private$has_finite_se()){
@@ -214,7 +255,7 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 		#'   \code{beta_hat_T}, and \code{s_beta_hat_T}.
 		benchmark_asymp_two_sided_pval_breakdown = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 				}
 
 				t0 = proc.time()[["elapsed"]]
@@ -451,6 +492,7 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 				colnames(X_fit) = "treatment"
 			}
 			
+			X_fit = private$center_scale_covariates(X_fit)
 			start_len = ncol(X_fit) + nlevels(ordered(private$y)) - 1L
 			res = tryCatch(
 				fast_ordinal_regression_with_var_cpp(
@@ -461,10 +503,10 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 				),
 				error = function(e) NULL
 			)
-			if (is.null(res) || length(res$b) < 1 || !is.finite(res$b[1]) || (isTRUE(private$harden) && !is.null(res$converged) && !res$converged)){
+			if (is.null(res) || length(res$b) < 1 || !is.finite(res$b[1]) || (!is.null(res$converged) && !isTRUE(res$converged))){
 				return(NULL)
 			}
-			private$set_fit_warm_start(as.numeric(res$params), "params", fisher = res$fisher_information)
+			private$set_fit_warm_start(as.numeric(res$params), "params", fisher = res$observed_information)
 
 			se_beta = if (is.finite(res$ssq_b_j) && res$ssq_b_j > 0) {
 				sqrt(res$ssq_b_j)
@@ -482,7 +524,7 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 			}
 			ok = is.finite(row_weights) & row_weights > 0 & is.finite(as.numeric(private$y))
 			if (!any(ok)) return(NULL)
-			X_fit = X_fit[ok, , drop = FALSE]
+			X_fit = private$center_scale_covariates(X_fit[ok, , drop = FALSE])
 			y_fit = as.numeric(private$y[ok])
 			w_fit = as.numeric(row_weights[ok])
 			start_len = ncol(X_fit) + length(sort(unique(y_fit))) - 1L
@@ -497,7 +539,27 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 				error = function(e) NULL
 			)
 			if (is.null(res) || length(res$b) < 1 || !is.finite(res$b[1])) return(NULL)
+			if (!is.null(res$converged) && !isTRUE(res$converged)) return(NULL)
 			list(beta = as.numeric(res$b[1]), se = NA_real_)
+		},
+
+		# Centers and scales every covariate column (all but column 1, the
+		# treatment indicator) before the fast solver. The solver's tolerance is
+		# not scale-invariant: on uncentred covariates (e.g. mean 100) it stops
+		# early while still reporting converged = TRUE and returns a treatment
+		# coefficient that is off by up to ~0.7 (TODO-107). Centering/scaling the
+		# OTHER columns leaves the treatment coefficient and its SE unchanged.
+		center_scale_covariates = function(X_fit){
+			if (ncol(X_fit) < 2L) return(X_fit)
+			cols = 2:ncol(X_fit)
+			for (j in cols){
+				v = X_fit[, j]
+				m = mean(v)
+				s = stats::sd(v)
+				if (!is.finite(s) || s < 1e-12) s = 1
+				X_fit[, j] = (v - m) / s
+			}
+			X_fit
 		},
 
 		main_formula = function(term_names){
@@ -526,7 +588,15 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 			if (!check_package_installed("VGAM")) return(NULL)
 
 			all_terms = unique(c("treatment", parallel_covars, nonparallel_covars))
-			par_terms = unique(c("treatment", parallel_covars))
+			# When every term is parallel, VGAM::cumulative()'s formula-based
+			# `parallel = ~a+b+c` spec is semantically equivalent to `parallel =
+			# TRUE` but numerically more fragile for this model (confirmed:
+			# IRLS can terminate early on "half-step sizes are very small" and
+			# land several percent off the formula route's own correctly-
+			# converged value under `parallel = TRUE`, even on unweighted
+			# data). Use the boolean form whenever there is no nonparallel
+			# split to express.
+			parallel_spec = private$vgam_parallel_spec(nonparallel_covars)
 
 			mod = tryCatch(
 				suppressWarnings(
@@ -534,7 +604,7 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 						formula = private$main_formula(all_terms),
 						family = VGAM::cumulative(
 							link = "logitlink",
-							parallel = private$parallel_formula(par_terms)
+							parallel = parallel_spec
 						),
 						data = dat,
 						trace = FALSE,
@@ -545,21 +615,34 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 			)
 			if (is.null(mod)) return(NULL)
 
-			private$extract_common_treatment_fit(
+			out = private$extract_common_treatment_fit(
 				mod,
 				coef_getter = VGAM::Coef,
 				vcov_getter = VGAM::vcov
 			)
+			# VGAM's vcov is the expected information (Fisher scoring). The
+			# published Wald SE is the observed information at VGAM's estimate,
+			# as for the fast solver and clm (v1.0.6-TODO-215 item 3, owner
+			# decision 2026-11-20). If the observed information is not positive
+			# definite (VGAM did not stop at a maximum) the SE is NA, and a
+			# caller that needs an SE falls through to clm.
+			if (!is.null(out)) {
+				out$se = ordinal_partial_po_vgam_observed_se(mod, dat, all_terms, nonparallel_covars)
+			}
+			private$finalize_vgam_fit(out, mod)
 		},
 		fit_vgam_weighted = function(dat, parallel_covars, nonparallel_covars){
 			if (!check_package_installed("VGAM")) return(NULL)
 			all_terms = unique(c("treatment", parallel_covars, nonparallel_covars))
-			par_terms = unique(c("treatment", parallel_covars))
+			# See fit_vgam()'s identical comment: prefer the boolean `parallel =
+			# TRUE` over the equivalent-but-more-fragile formula form whenever
+			# there is no nonparallel split to express.
+			parallel_spec = private$vgam_parallel_spec(nonparallel_covars)
 			mod = tryCatch(
 				suppressWarnings(
 					VGAM::vglm(
 						formula = private$main_formula(all_terms),
-						family = VGAM::cumulative(link = "logitlink", parallel = private$parallel_formula(par_terms)),
+						family = VGAM::cumulative(link = "logitlink", parallel = parallel_spec),
 						data = dat,
 						weights = .bootstrap_weight__,
 						trace = FALSE,
@@ -569,10 +652,41 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 				error = function(e) NULL
 			)
 			if (is.null(mod)) return(NULL)
-			out = private$extract_common_treatment_fit(mod, coef_getter = VGAM::Coef, vcov_getter = VGAM::vcov)
+			out = private$finalize_vgam_fit(
+				private$extract_common_treatment_fit(mod, coef_getter = VGAM::Coef, vcov_getter = VGAM::vcov),
+				mod
+			)
 			if (is.null(out)) return(NULL)
 			out$se = NA_real_
 			out
+		},
+
+		# VGAM::cumulative() models logit P(Y <= j) = alpha_j + beta' x, whereas
+		# the fast solver, ordinal::clm and MASS::polr use alpha_j - beta' x.
+		# The VGAM treatment coefficient is therefore negated (the SE is
+		# unchanged) so every backend reports the same sign. TODO-107.
+		# A fit with a non-finite log-likelihood or a numerically-zero SE (the
+		# signature of a degenerate/unidentified VGAM fit) is rejected so the
+		# cascade falls through to clm/polr instead of reporting a ~1e-6-wide CI.
+		finalize_vgam_fit = function(out, mod){
+			if (is.null(out)) return(NULL)
+			ll = tryCatch(as.numeric(VGAM::logLik(mod)), error = function(e) NA_real_)
+			if (length(ll) != 1L || !is.finite(ll)) return(NULL)
+			if (is.finite(out$se) && out$se < 1e-6) return(NULL)
+			out$beta = -out$beta
+			out
+		},
+
+		# `parallel = FALSE ~ <nonparallel terms>` frees ONLY the named
+		# covariates across thresholds; every other term (treatment included)
+		# stays parallel and the intercepts keep their per-threshold values.
+		# The previous `parallel = ~ treatment + <parallel covars>` also made the
+		# intercepts parallel, which degenerates the fit (TODO-107).
+		vgam_parallel_spec = function(nonparallel_covars){
+			if (length(nonparallel_covars) == 0L) return(TRUE)
+			rhs = stats::reformulate(termlabels = nonparallel_covars)[[2L]]
+			f = stats::as.formula(call("~", FALSE, rhs), env = baseenv())
+			f
 		},
 
 		fit_clm = function(dat, parallel_covars, nonparallel_covars){
@@ -695,3 +809,129 @@ InferenceOrdinalPartialProportionalOddsRegr = define_inference_class(
 	),
 	metadata = list(likelihood_tier = "none")
 )
+
+# Observed or expected (Fisher) information of the partial proportional-odds
+# cumulative-logit model, in ordinal::clm's `nominal` parameterization
+# (v1.0.6-TODO-215 item 3):
+#
+#   logit P(Y <= k | x) = alpha_k + x_np' gamma_k - x_par' beta,  k = 1..K-1,
+#
+# params = c(alpha_1..alpha_{K-1}, beta (ncol(X_par)), gamma_1, ..., gamma_{K-1})
+# with each gamma_k of length ncol(X_np). With z_ik the linear predictor,
+# v_ik = dz_ik / dparams and g_ik = f(z_ik) v_ik - f(z_i,k-1) v_i,k-1 the
+# gradient of pi_ik = F(z_ik) - F(z_i,k-1), the expected information is
+# sum_i sum_k g_ik g_ik' / pi_ik and the observed information is
+# sum_i [g g' / pi^2 - (f'(z_iy) v_iy v_iy' - f'(z_i,y-1) v_i,y-1 v_i,y-1') / pi]
+# at the observed category y = y_i (f' = f (1 - 2F) for the logit). The
+# treatment SE from the expected information equals VGAM::vglm()'s
+# (cumulative(), Fisher scoring) and the one from the observed information
+# equals ordinal::clm()'s, at a common MLE. The category probabilities use the
+# same 1e-12 floor as the fast solver. Returns NULL for fewer than two
+# categories, a length mismatch or non-finite parameters. The class uses the
+# observed information for its VGAM-path Wald SE
+# (ordinal_partial_po_vgam_observed_se()).
+#' @keywords internal
+#' @noRd
+ordinal_partial_po_information = function(X_par, X_np, y, params, type = c("observed", "expected")) {
+	type = match.arg(type)
+	X_par = as.matrix(X_par)
+	n = nrow(X_par)
+	X_np = if (is.null(X_np) || length(X_np) == 0L) matrix(0, n, 0L) else as.matrix(X_np)
+	params = as.numeric(params)
+	p = ncol(X_par)
+	q = ncol(X_np)
+	lev = sort(unique(as.numeric(y)))
+	K = length(lev)
+	n_alpha = K - 1L
+	n_par = n_alpha + p + n_alpha * q
+	if (n_alpha < 1L || nrow(X_np) != n || length(params) != n_par || any(!is.finite(params))) return(NULL)
+	yi = match(as.numeric(y), lev)
+	beta = params[n_alpha + seq_len(p)]
+	G = matrix(params[n_alpha + p + seq_len(n_alpha * q)], nrow = q, ncol = n_alpha)
+	Z = matrix(params[seq_len(n_alpha)], n, n_alpha, byrow = TRUE) - as.numeric(X_par %*% beta)
+	if (q > 0L) Z = Z + X_np %*% G
+	Fz = stats::plogis(Z)
+	fz = Fz * (1 - Fz)
+	Fext = cbind(0, Fz, 1)
+	fext = cbind(0, fz, 0)
+	fpext = cbind(0, fz * (1 - 2 * Fz), 0)
+	# v_k = dz_.k / dparams (n x n_par); the same for every row except the
+	# covariate blocks
+	V = lapply(seq_len(n_alpha), function(k){
+		M = matrix(0, n, n_par)
+		M[, k] = 1
+		M[, n_alpha + seq_len(p)] = -X_par
+		if (q > 0L) M[, n_alpha + p + (k - 1L) * q + seq_len(q)] = X_np
+		M
+	})
+	grad_pi = function(k, rows){
+		out = matrix(0, length(rows), n_par)
+		if (k <= n_alpha) out = out + fext[rows, k + 1L] * V[[k]][rows, , drop = FALSE]
+		if (k >= 2L) out = out - fext[rows, k] * V[[k - 1L]][rows, , drop = FALSE]
+		out
+	}
+	info = matrix(0, n_par, n_par)
+	for (k in seq_len(K)) {
+		rows = if (type == "expected") seq_len(n) else which(yi == k)
+		if (!length(rows)) next
+		pk = pmax(Fext[rows, k + 1L] - Fext[rows, k], 1e-12)
+		g = grad_pi(k, rows)
+		if (type == "expected") {
+			info = info + crossprod(g / sqrt(pk))
+			next
+		}
+		info = info + crossprod(g / pk)
+		if (k <= n_alpha) {
+			Vk = V[[k]][rows, , drop = FALSE]
+			info = info - crossprod(Vk, Vk * (fpext[rows, k + 1L] / pk))
+		}
+		if (k >= 2L) {
+			Vl = V[[k - 1L]][rows, , drop = FALSE]
+			info = info + crossprod(Vl, Vl * (fpext[rows, k] / pk))
+		}
+	}
+	info
+}
+
+# Treatment SE from the observed information of a VGAM::vglm(cumulative())
+# partial-PO fit, at VGAM's estimate (v1.0.6-TODO-215 item 3, owner decision
+# 2026-11-20). VGAM orders its coefficients as the K-1 intercepts, then each
+# term of `all_terms` in order: one coefficient for a parallel term, K-1 for a
+# nonparallel one; it models logit P(Y <= k) = a_k + b'x + g_k'x_np, so
+# alpha = a, beta = -b and gamma_k = g_k in ordinal_partial_po_information()'s
+# parameterization. Returns NA when the coefficients cannot be mapped, the
+# information is not finite, or it is not positive definite (Cholesky fails),
+# i.e. VGAM did not stop at a maximum of the log-likelihood.
+#' @keywords internal
+#' @noRd
+ordinal_partial_po_vgam_observed_se = function(mod, dat, all_terms, nonparallel_covars){
+	cf = tryCatch(as.numeric(VGAM::Coef(mod)), error = function(e) NULL)
+	y = as.integer(dat$y)
+	K = length(unique(y))
+	M = K - 1L
+	np = all_terms %in% nonparallel_covars
+	if (is.null(cf) || M < 1L || length(cf) != M + sum(!np) + M * sum(np) || any(!is.finite(cf))) return(NA_real_)
+	X_terms = as.matrix(dat[, all_terms, drop = FALSE])
+	alpha = cf[seq_len(M)]
+	pos = M
+	beta = numeric(0)
+	G = matrix(0, M, 0L)
+	for (t in seq_along(all_terms)) {
+		if (np[t]) {
+			G = cbind(G, cf[pos + seq_len(M)])
+			pos = pos + M
+		} else {
+			beta = c(beta, -cf[pos + 1L])
+			pos = pos + 1L
+		}
+	}
+	params = c(alpha, beta, as.vector(t(G)))
+	info = ordinal_partial_po_information(X_terms[, !np, drop = FALSE], X_terms[, np, drop = FALSE], y, params, "observed")
+	if (is.null(info) || any(!is.finite(info))) return(NA_real_)
+	R = tryCatch(chol(info), error = function(e) NULL)
+	if (is.null(R)) return(NA_real_)
+	j_treat = M + which(all_terms[!np] == "treatment")
+	if (length(j_treat) != 1L) return(NA_real_)
+	v = chol2inv(R)[j_treat, j_treat]
+	if (is.finite(v) && v > 0) sqrt(v) else NA_real_
+}

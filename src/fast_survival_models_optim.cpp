@@ -27,9 +27,30 @@ inline double log_sum_exp_clayton(double a, double b) {
     double m = a;
     if (b > m) m = b;
     if (0.0 > m) m = 0.0;
+    // TODO-121 (third batch): for small theta*h the direct form below cancels
+    // (e^a + e^b - 1 -> 1 + a + b, error ~1e-16/theta^2 in the loglik, NaN for
+    // theta << 1e-4). log1p(expm1(a) + expm1(b)) is exact there. Gated at
+    // m <= 1 so fits with larger theta*h keep the original formula (bit-identical);
+    // above that threshold the subtraction of 1 loses nothing.
+    if (m <= 1.0) {
+        const double s = std::expm1(a) + std::expm1(b);
+        if (s > -1.0) return std::log1p(s);
+    }
     double inner = std::exp(a - m) + std::exp(b - m) - std::exp(-m);
     if (inner <= 0) return m + std::log(std::numeric_limits<double>::min());
     return m + std::log(inner);
+}
+
+// Match the upper limit already enforced by .fit_clayton_weibull_aft's R
+// fallback.  exp(6) corresponds to Kendall's tau > 0.995 for a Clayton
+// copula, so larger values are numerically indistinguishable from the
+// comonotone boundary for this fitter.  The lower tail is deliberately left
+// open: existing well-converged fixtures can legitimately approach the
+// independence boundary with log_theta below -12.
+constexpr double CLAYTON_MAX_LOG_THETA = 6.0;
+
+inline double clamp_clayton_log_theta(double log_theta) {
+    return std::min(log_theta, CLAYTON_MAX_LOG_THETA);
 }
 
 // -----------------------------------------------------------------------------
@@ -64,9 +85,16 @@ public:
 
     double operator()(const Eigen::Ref<const Eigen::VectorXd>& params, Eigen::Ref<Eigen::VectorXd> grad) {
         double log_sigma = params[m_p];
-        double log_theta = params[m_p + 1];
+        double log_theta_raw = params[m_p + 1];
+        double log_theta = clamp_clayton_log_theta(log_theta_raw);
         double sigma = std::exp(log_sigma);
-        double theta = std::exp(std::min(log_theta, 10.0));
+        double theta = std::exp(log_theta);
+        // The objective is flat once the constrained parameter reaches its
+        // upper boundary, so d(theta_clamped)/d(log_theta_raw) is zero there.
+        // Multiplying by theta unconditionally was the stale-gradient bug that
+        // kept LBFGS moving across a flat objective until maxit.
+        double d_theta_d_log_theta =
+            log_theta_raw < CLAYTON_MAX_LOG_THETA ? theta : 0.0;
         Eigen::VectorXd beta = params.head(m_p);
 
         Eigen::VectorXd eta = m_X * beta;
@@ -98,62 +126,80 @@ public:
                 double d2 = m_dead[i2];
                 
                 double logA = log_sum_exp_clayton(theta * h1, theta * h2);
-                double A = std::exp(logA);
-                
-                // Common terms for derivatives
-                double dA_d_h1 = theta * std::exp(theta * h1);
-                double dA_d_h2 = theta * std::exp(theta * h2);
-                double dA_d_theta = h1 * std::exp(theta * h1) + h2 * std::exp(theta * h2);
+                // Numerically stable ratios, used in place of raw A/dA_d_h1/
+                // dA_d_h2/dA_d_theta below. The only quantities every branch
+                // actually needs are dA_d_h1/A, dA_d_h2/A and dA_d_theta/A
+                // (loglik itself only ever uses logA, never A directly) -- so
+                // rewriting them this way avoids ever forming A or dA_* as
+                // standalone values. That matters because log_sum_exp_clayton
+                // keeps logA itself overflow-safe, but the previous code
+                // re-exponentiated it (A = std::exp(logA)) and separately
+                // formed dA_d_h1/dA_d_h2/dA_d_theta via raw std::exp(theta*h),
+                // both of which overflow to Inf once theta is large (e.g.
+                // clamped at the CLAYTON_MAX_LOG_THETA boundary, theta =
+                // exp(6) ~= 403, with any reasonable h). The flat-gradient
+                // fix (d_theta_d_log_theta = 0 in that region) does not save
+                // this: NaN * 0 is NaN, not 0, so the Inf-driven NaN still
+                // corrupted every gradient component. theta*h1 - logA and
+                // theta*h2 - logA are always <= 0 by construction of
+                // log_sum_exp_clayton (logA >= max(theta*h1, theta*h2)), so
+                // these ratios are always in (0, 1] and never overflow.
+                double r1 = std::exp(theta * h1 - logA);
+                double r2 = std::exp(theta * h2 - logA);
+                double dA_d_h1_over_A = theta * r1;
+                double dA_d_h2_over_A = theta * r2;
+                double dA_d_theta_over_A = h1 * r1 + h2 * r2;
 
                 if (d1 < 0.5 && d2 < 0.5) { // mask00
                     loglik -= (1.0 / theta) * logA;
                     // d/d_theta (-1/theta * logA) = 1/theta^2 * logA - 1/theta * 1/A * dA_d_theta
-                    d_loglik_d_log_theta += (logA / (theta * theta) - dA_d_theta / (theta * A)) * theta;
-                    
-                    double d_ll_d_A = -1.0 / (theta * A);
-                    d_loglik_d_eta[i1] += d_ll_d_A * dA_d_h1 * (-H[i1] / sigma);
-                    d_loglik_d_eta[i2] += d_ll_d_A * dA_d_h2 * (-H[i2] / sigma);
-                    d_loglik_d_log_sigma += (d_ll_d_A * dA_d_h1 * (-H[i1] * log_H[i1]) + 
-                                             d_ll_d_A * dA_d_h2 * (-H[i2] * log_H[i2]));
+                    d_loglik_d_log_theta += (logA / (theta * theta) - dA_d_theta_over_A / theta) * d_theta_d_log_theta;
+
+                    double term1 = -dA_d_h1_over_A / theta; // was d_ll_d_A * dA_d_h1
+                    double term2 = -dA_d_h2_over_A / theta; // was d_ll_d_A * dA_d_h2
+                    d_loglik_d_eta[i1] += term1 * (-H[i1] / sigma);
+                    d_loglik_d_eta[i2] += term2 * (-H[i2] / sigma);
+                    d_loglik_d_log_sigma += (term1 * (-H[i1] * log_H[i1]) +
+                                             term2 * (-H[i2] * log_H[i2]));
                 } else if (d1 > 0.5 && d2 < 0.5) { // mask10
                     loglik += log_f[i1] + (-1.0/theta - 1.0) * logA + (theta + 1.0) * h1;
-                    
-                    d_loglik_d_log_theta += (logA / (theta * theta) + (-1.0/theta - 1.0) * dA_d_theta / A + h1) * theta;
-                    
-                    double d_ll_d_h1 = (theta + 1.0) + (-1.0/theta - 1.0) * dA_d_h1 / A;
-                    double d_ll_d_h2 = (-1.0/theta - 1.0) * dA_d_h2 / A;
-                    
+
+                    d_loglik_d_log_theta += (logA / (theta * theta) + (-1.0/theta - 1.0) * dA_d_theta_over_A + h1) * d_theta_d_log_theta;
+
+                    double d_ll_d_h1 = (theta + 1.0) + (-1.0/theta - 1.0) * dA_d_h1_over_A;
+                    double d_ll_d_h2 = (-1.0/theta - 1.0) * dA_d_h2_over_A;
+
                     // From log_f[i1]: d/d_eta = (H[i1] - 1)/sigma, d/d_log_sigma = -1 + (H[i1] - 1)*log_H[i1]
                     d_loglik_d_eta[i1] += (H[i1] - 1.0) / sigma + d_ll_d_h1 * (-H[i1] / sigma);
                     d_loglik_d_eta[i2] += d_ll_d_h2 * (-H[i2] / sigma);
-                    d_loglik_d_log_sigma += -1.0 + (H[i1] - 1.0) * log_H[i1] + 
-                                            d_ll_d_h1 * (-H[i1] * log_H[i1]) + 
+                    d_loglik_d_log_sigma += -1.0 + (H[i1] - 1.0) * log_H[i1] +
+                                            d_ll_d_h1 * (-H[i1] * log_H[i1]) +
                                             d_ll_d_h2 * (-H[i2] * log_H[i2]);
                 } else if (d1 < 0.5 && d2 > 0.5) { // mask01
                     loglik += log_f[i2] + (-1.0/theta - 1.0) * logA + (theta + 1.0) * h2;
-                    
-                    d_loglik_d_log_theta += (logA / (theta * theta) + (-1.0/theta - 1.0) * dA_d_theta / A + h2) * theta;
-                    
-                    double d_ll_d_h1 = (-1.0/theta - 1.0) * dA_d_h1 / A;
-                    double d_ll_d_h2 = (theta + 1.0) + (-1.0/theta - 1.0) * dA_d_h2 / A;
-                    
+
+                    d_loglik_d_log_theta += (logA / (theta * theta) + (-1.0/theta - 1.0) * dA_d_theta_over_A + h2) * d_theta_d_log_theta;
+
+                    double d_ll_d_h1 = (-1.0/theta - 1.0) * dA_d_h1_over_A;
+                    double d_ll_d_h2 = (theta + 1.0) + (-1.0/theta - 1.0) * dA_d_h2_over_A;
+
                     d_loglik_d_eta[i1] += d_ll_d_h1 * (-H[i1] / sigma);
                     d_loglik_d_eta[i2] += (H[i2] - 1.0) / sigma + d_ll_d_h2 * (-H[i2] / sigma);
-                    d_loglik_d_log_sigma += -1.0 + (H[i2] - 1.0) * log_H[i2] + 
-                                            d_ll_d_h1 * (-H[i1] * log_H[i1]) + 
+                    d_loglik_d_log_sigma += -1.0 + (H[i2] - 1.0) * log_H[i2] +
+                                            d_ll_d_h1 * (-H[i1] * log_H[i1]) +
                                             d_ll_d_h2 * (-H[i2] * log_H[i2]);
                 } else { // mask11
                     loglik += std::log(theta + 1.0) + log_f[i1] + log_f[i2] + (-1.0/theta - 2.0) * logA + (theta + 1.0) * (h1 + h2);
-                    
-                    d_loglik_d_log_theta += (1.0/(theta + 1.0) + (1.0/(theta*theta)) * logA + (-1.0/theta - 2.0) * dA_d_theta / A + h1 + h2) * theta;
-                    
-                    double d_ll_d_h1 = (theta + 1.0) + (-1.0/theta - 2.0) * dA_d_h1 / A;
-                    double d_ll_d_h2 = (theta + 1.0) + (-1.0/theta - 2.0) * dA_d_h2 / A;
-                    
+
+                    d_loglik_d_log_theta += (1.0/(theta + 1.0) + (1.0/(theta*theta)) * logA + (-1.0/theta - 2.0) * dA_d_theta_over_A + h1 + h2) * d_theta_d_log_theta;
+
+                    double d_ll_d_h1 = (theta + 1.0) + (-1.0/theta - 2.0) * dA_d_h1_over_A;
+                    double d_ll_d_h2 = (theta + 1.0) + (-1.0/theta - 2.0) * dA_d_h2_over_A;
+
                     d_loglik_d_eta[i1] += (H[i1] - 1.0) / sigma + d_ll_d_h1 * (-H[i1] / sigma);
                     d_loglik_d_eta[i2] += (H[i2] - 1.0) / sigma + d_ll_d_h2 * (-H[i2] / sigma);
-                    d_loglik_d_log_sigma += -2.0 + (H[i1] - 1.0) * log_H[i1] + (H[i2] - 1.0) * log_H[i2] + 
-                                            d_ll_d_h1 * (-H[i1] * log_H[i1]) + 
+                    d_loglik_d_log_sigma += -2.0 + (H[i1] - 1.0) * log_H[i1] + (H[i2] - 1.0) * log_H[i2] +
+                                            d_ll_d_h1 * (-H[i1] * log_H[i1]) +
                                             d_ll_d_h2 * (-H[i2] * log_H[i2]);
                 }
             }
@@ -317,6 +363,13 @@ public:
         grad[2 * m_p] = - d_ll_d_log_sigma_event;
         grad[2 * m_p + 1] = - d_ll_d_log_sigma_cens;
         grad[2 * m_p + 2] = - d_ll_d_atanh_rho;
+        // TODO-111 (fourth pass): the objective clamps atanh(rho) to [-3, 3], so
+        // it is flat in that coordinate once |params[2p+2]| >= 3. The analytic
+        // gradient above was not zeroed there, so LBFGS kept pushing a flat
+        // coordinate, threw, and returned NaN (19% of bootstrap-like resamples).
+        // Zeroing it also zeroes the matching row/column of the finite-difference
+        // hessian() below (it differences this gradient).
+        if (std::abs(params[2 * m_p + 2]) >= 3.0) grad[2 * m_p + 2] = 0.0;
 
         return -loglik;
     }
@@ -574,6 +627,11 @@ edi::ResultMap fast_clayton_weibull_aft_optim_internal(
     std::string optimization_alg = "lbfgs",
     std::optional<Eigen::MatrixXd> warm_start_fisher_info = std::nullopt
 ) {
+    const Eigen::Index expected_params = X.cols() + 2;
+    if (warm_start_params.size() != expected_params) {
+        throw std::invalid_argument("warm_start_params must have length ncol(X) + 2");
+    }
+    require_square_matrix(warm_start_fisher_info, expected_params, "warm_start_fisher_info");
     ClaytonWeibullLikelihood fun(y, dead, X, pair_idx, singleton_rows);
     Eigen::VectorXd params = warm_start_params;
     FixedParamSpec fixed_spec = make_fixed_param_spec(params.size(), fixed_idx, fixed_values);
@@ -613,6 +671,11 @@ edi::ResultMap fast_clayton_weibull_aft_optim_internal(
             .set("value", last_val).set("neg_loglik", last_val).set("neg_ll", last_val);
     }
     params = fit.params;
+    const int log_theta_idx = X.cols() + 1;
+    const bool log_theta_at_upper_bound =
+        params[log_theta_idx] >= CLAYTON_MAX_LOG_THETA;
+    params[log_theta_idx] = clamp_clayton_log_theta(params[log_theta_idx]);
+    fit.params = params;
 
     edi::ResultMap out;
     out.set("par", params)
@@ -626,6 +689,7 @@ edi::ResultMap fast_clayton_weibull_aft_optim_internal(
        .set("hit_iteration_cap", fit.hit_iteration_cap)
        .set("gradient_norm", fit.gradient_norm)
        .set("min_eigenvalue_information", fit.min_eigenvalue_information)
+       .set("log_theta_at_upper_bound", log_theta_at_upper_bound)
        .set("converged", fit.converged);
 
     if (estimate_only) {
@@ -666,8 +730,10 @@ edi::ResultMap fast_dep_cens_transform_optim_internal(
 ) {
     int p = (int)X.cols();
     int total = 2 * p + 3;
+    require_length(warm_start_params, total, "warm_start_params");
+    require_square_matrix(warm_start_fisher_info, total, "warm_start_fisher_info");
     Eigen::VectorXd params(total);
-    if (warm_start_params.has_value() && warm_start_params->size() == total) {
+    if (warm_start_params.has_value()) {
         params = *warm_start_params;
     } else if (smart_cold_start) {
         params.setZero();
@@ -677,7 +743,7 @@ edi::ResultMap fast_dep_cens_transform_optim_internal(
         params.segment(p, p) = b_ols; // beta_cens
         params[2 * p] = 0.0; // log_sigma_event
         params[2 * p + 1] = 0.0; // log_sigma_cens
-        params[2 * p + 2] = 0.0; // log_theta
+        params[2 * p + 2] = 0.0; // atanh_rho
     } else {
         params.setZero();
     }

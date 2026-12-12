@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+
+<html>
+
+<head>
+
+<meta charset="utf-8" />
+<meta name="generator" content="pandoc" />
+<meta http-equiv="X-UA-Compatible" content="IE=EDGE" />
+
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+
+
+<title>Which procedure can I trust at my sample size?</title>
+
+<script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
+// be compatible with the behavior of Pandoc < 2.8).
+document.addEventListener('DOMContentLoaded', function(e) {
+  var hs = document.querySelectorAll("div.section[class*='level'] > :first-child");
+  var i, h, a;
+  for (i = 0; i < hs.length; i++) {
+    h = hs[i];
+    if (!/^h[1-6]$/i.test(h.tagName)) continue;  // it should be a header h1-h6
+    a = h.attributes;
+    while (a.length > 0) h.removeAttribute(a[0].name);
+  }
+});
+</script>
+
+<style type="text/css">
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+span.underline{text-decoration: underline;}
+div.column{display: inline-block; vertical-align: top; width: 50%;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+</style>
+
+
+
+
+
+
+
+<style type="text/css">body {
+background-color: #fff;
+margin: 1em auto;
+max-width: 700px;
+overflow: visible;
+padding-left: 2em;
+padding-right: 2em;
+font-family: "Open Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+font-size: 14px;
+line-height: 1.35;
+}
+#TOC {
+clear: both;
+margin: 0 0 10px 10px;
+padding: 4px;
+width: 400px;
+border: 1px solid #CCCCCC;
+border-radius: 5px;
+background-color: #f6f6f6;
+font-size: 13px;
+line-height: 1.3;
+}
+#TOC .toctitle {
+font-weight: bold;
+font-size: 15px;
+margin-left: 5px;
+}
+#TOC ul {
+padding-left: 40px;
+margin-left: -1.5em;
+margin-top: 5px;
+margin-bottom: 5px;
+}
+#TOC ul ul {
+margin-left: -2em;
+}
+#TOC li {
+line-height: 16px;
+}
+table {
+margin: 1em auto;
+border-width: 1px;
+border-color: #DDDDDD;
+border-style: outset;
+border-collapse: collapse;
+}
+table th {
+border-width: 2px;
+padding: 5px;
+border-style: inset;
+}
+table td {
+border-width: 1px;
+border-style: inset;
+line-height: 18px;
+padding: 5px 5px;
+}
+table, table th, table td {
+border-left-style: none;
+border-right-style: none;
+}
+table thead, table tr.even {
+background-color: #f7f7f7;
+}
+p {
+margin: 0.5em 0;
+}
+blockquote {
+background-color: #f6f6f6;
+padding: 0.25em 0.75em;
+}
+hr {
+border-style: solid;
+border: none;
+border-top: 1px solid #777;
+margin: 28px 0;
+}
+dl {
+margin-left: 0;
+}
+dl dd {
+margin-bottom: 13px;
+margin-left: 13px;
+}
+dl dt {
+font-weight: bold;
+}
+ul {
+margin-top: 0;
+}
+ul li {
+list-style: circle outside;
+}
+ul ul {
+margin-bottom: 0;
+}
+pre, code {
+background-color: #f7f7f7;
+border-radius: 3px;
+color: #333;
+white-space: pre-wrap; 
+}
+pre {
+border-radius: 3px;
+margin: 5px 0px 10px 0px;
+padding: 10px;
+}
+pre:not([class]) {
+background-color: #f7f7f7;
+}
+code {
+font-family: Consolas, Monaco, 'Courier New', monospace;
+font-size: 85%;
+}
+p > code, li > code {
+padding: 2px 0px;
+}
+div.figure {
+text-align: center;
+}
+img {
+background-color: #FFFFFF;
+padding: 2px;
+border: 1px solid #DDDDDD;
+border-radius: 3px;
+border: 1px solid #CCCCCC;
+margin: 0 5px;
+}
+h1 {
+margin-top: 0;
+font-size: 35px;
+line-height: 40px;
+}
+h2 {
+border-bottom: 4px solid #f7f7f7;
+padding-top: 10px;
+padding-bottom: 2px;
+font-size: 145%;
+}
+h3 {
+border-bottom: 2px solid #f7f7f7;
+padding-top: 10px;
+font-size: 120%;
+}
+h4 {
+border-bottom: 1px solid #f7f7f7;
+margin-left: 8px;
+font-size: 105%;
+}
+h5, h6 {
+border-bottom: 1px solid #ccc;
+font-size: 105%;
+}
+a {
+color: #0033dd;
+text-decoration: none;
+}
+a:hover {
+color: #6666ff; }
+a:visited {
+color: #800080; }
+a:visited:hover {
+color: #BB00BB; }
+a[href^="http:"] {
+text-decoration: underline; }
+a[href^="https:"] {
+text-decoration: underline; }
+
+code > span.kw { color: #555; font-weight: bold; } 
+code > span.dt { color: #902000; } 
+code > span.dv { color: #40a070; } 
+code > span.bn { color: #d14; } 
+code > span.fl { color: #d14; } 
+code > span.ch { color: #d14; } 
+code > span.st { color: #d14; } 
+code > span.co { color: #888888; font-style: italic; } 
+code > span.ot { color: #007020; } 
+code > span.al { color: #ff0000; font-weight: bold; } 
+code > span.fu { color: #900; font-weight: bold; } 
+code > span.er { color: #a61717; background-color: #e3d2d2; } 
+</style>
+
+
+
+
+</head>
+
+<body>
+
+
+
+
+<h1 class="title toc-ignore">Which procedure can I trust at my sample
+size?</h1>
+
+
+
+<p><code>run_all_inference()</code> returns many tests and intervals for
+the same data. They do not all deserve the same trust at a small sample
+size. This page says which ones are valid at every sample size, which
+ones are valid only as the sample grows, how fast, and for which classes
+nobody knows. Citation keys in square brackets, such as
+<code>[Hall1992]</code>, are entries of <code>REFERENCES.md</code>.</p>
+<p>The tables below are not typed by hand. They are rendered from the
+registry in <code>R/inference_procedure_regime.R</code> by
+<code>R/package_tests/render_procedure_trust_tables.R</code>, and a test
+fails if this page and the registry disagree. Nothing on this page was
+tuned to simulation output.</p>
+<div id="two-regimes" class="section level2">
+<h2>Two regimes</h2>
+<p>Every procedure is in one of two regimes.</p>
+<ul>
+<li><strong>Finite sample.</strong> Valid at every sample size by
+construction: the <code>exact</code> tests and the randomization test
+<code>rand</code>. Their size should be at the nominal level at n = 10
+as well as n = 1000. If one is off, that is a defect, not an expected
+small-sample effect. The <code>rand</code> test is exact under the sharp
+null <code>[Fisher1935]</code>.</li>
+<li><strong>Asymptotic.</strong> Everything else: Wald, jackknife,
+score, likelihood-ratio, gradient, the Bartlett-corrected likelihood
+ratios, the parametric, ordinary and Bayesian bootstraps, and the
+randomization bootstrap. These are valid as the sample size grows. At a
+small sample, a size above the nominal level is expected, and the
+question is how large it is.</li>
+</ul>
+<p>The regime is a property of the procedure, not of the class. A
+finite-sample procedure that falls back to a normal approximation in
+some cell is still labelled finite sample, so a miss there counts as a
+defect to fix.</p>
+</div>
+<div id="how-fast-and-in-what-sample-size" class="section level2">
+<h2>How fast, and in what sample size</h2>
+<p>For an asymptotic procedure, the registry gives the order of the
+two-sided size (or coverage) error, written O(n^-k) and read “the error
+shrinks like n to the power minus k”. A larger k means the procedure
+becomes reliable at a smaller sample size. The orders for a regular
+parametric model are in the first table. They come from Edgeworth
+expansions <code>[Hall1992]</code> and chi-square approximation errors
+<code>[BarndorffNielsenCox1994]</code>. The bias of the point estimate
+is O(n^-1) for a regular maximum-likelihood estimate
+<code>[CoxSnell1968]</code>. The difference in means is unbiased under
+randomization <code>[Neyman1923]</code>.</p>
+<p>The “n” in an order is not always the number of subjects. The
+effective-n rule says which count drives the error. Matched designs are
+limited by the number of pairs, survival models by the number of events,
+hurdle models by the number of nonzero counts, and an unequal allocation
+by the smaller arm. The second table lists the rules.</p>
+<p>An order says how the error shrinks. It does not give the constant in
+front of it. A procedure with a better order can still be worse at n =
+30.</p>
+<!-- BEGIN GENERATED registry -->
+<!-- Generated by R/package_tests/render_procedure_trust_tables.R from the registry. Do not edit by hand. -->
+<p><strong>Procedures.</strong></p>
+<table>
+<colgroup>
+<col width="20%" />
+<col width="20%" />
+<col width="20%" />
+<col width="20%" />
+<col width="20%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Procedure</th>
+<th>Regime</th>
+<th>Size error in a regular model</th>
+<th>Basis of that rate</th>
+<th>Citations</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>exact</code></td>
+<td>finite sample</td>
+<td>exact</td>
+<td>theory</td>
+<td>none</td>
+</tr>
+<tr class="even">
+<td><code>rand</code></td>
+<td>finite sample</td>
+<td>exact</td>
+<td>theory</td>
+<td>[Fisher1935] [LehmannRomano2005]</td>
+</tr>
+<tr class="odd">
+<td><code>wald</code></td>
+<td>asymptotic</td>
+<td>O(n^-1)</td>
+<td>theory</td>
+<td>[Hall1992] [CoxSnell1968]</td>
+</tr>
+<tr class="even">
+<td><code>jackknife</code></td>
+<td>asymptotic</td>
+<td>O(n^-1)</td>
+<td>literature</td>
+<td>[ShaoTu1995]</td>
+</tr>
+<tr class="odd">
+<td><code>score</code></td>
+<td>asymptotic</td>
+<td>O(n^-1)</td>
+<td>theory</td>
+<td>[BarndorffNielsenCox1994]</td>
+</tr>
+<tr class="even">
+<td><code>lik_ratio</code></td>
+<td>asymptotic</td>
+<td>O(n^-1)</td>
+<td>theory</td>
+<td>[BarndorffNielsenCox1994]</td>
+</tr>
+<tr class="odd">
+<td><code>gradient</code></td>
+<td>asymptotic</td>
+<td>O(n^-1)</td>
+<td>literature</td>
+<td>[Terrell2002] [Lemonte2016]</td>
+</tr>
+<tr class="even">
+<td><code>lik_ratio_bartlett_approx</code></td>
+<td>asymptotic</td>
+<td>O(n^-2)</td>
+<td>literature</td>
+<td>[Lawley1956] [BarndorffNielsenHall1988]</td>
+</tr>
+<tr class="odd">
+<td><code>lik_ratio_bartlett_exact</code></td>
+<td>asymptotic</td>
+<td>O(n^-2)</td>
+<td>literature</td>
+<td>[Lawley1956] [BarndorffNielsenHall1988]</td>
+</tr>
+<tr class="even">
+<td><code>param_boot</code></td>
+<td>asymptotic</td>
+<td>O(n^-2)</td>
+<td>literature</td>
+<td>[Beran1988] [DiCiccioMartinStern2001]</td>
+</tr>
+<tr class="odd">
+<td><code>param_boot_direct</code></td>
+<td>asymptotic</td>
+<td>O(n^-1)</td>
+<td>literature</td>
+<td>[Hall1992]</td>
+</tr>
+<tr class="even">
+<td><code>bootstrap</code></td>
+<td>asymptotic</td>
+<td>O(n^-1)</td>
+<td>literature</td>
+<td>[Hall1992]</td>
+</tr>
+<tr class="odd">
+<td><code>bayes_boot</code></td>
+<td>asymptotic</td>
+<td>O(n^-1)</td>
+<td>literature</td>
+<td>[Rubin1981] [Lo1987]</td>
+</tr>
+<tr class="even">
+<td><code>rand_bootstrap</code></td>
+<td>asymptotic</td>
+<td>O(n^-1)</td>
+<td>assumed default</td>
+<td>none</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Effective-n rules</strong> (every rule other than
+<code>n</code>).</p>
+<table>
+<colgroup>
+<col width="33%" />
+<col width="33%" />
+<col width="33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Effective n</th>
+<th>Meaning</th>
+<th>Applies to</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>n</code></td>
+<td>number of subjects</td>
+<td>every other class and design</td>
+</tr>
+<tr class="even">
+<td><code>n_pairs</code></td>
+<td>number of matched pairs</td>
+<td><code>InferenceOrdinalPairedSignTest</code></td>
+</tr>
+<tr class="odd">
+<td><code>n_pairs_plus_reservoir</code></td>
+<td>matched pairs plus unmatched subjects</td>
+<td>26 classes</td>
+</tr>
+<tr class="even">
+<td><code>n_min_arm</code></td>
+<td>size of the smaller arm</td>
+<td>designs <code>@prob_T</code></td>
+</tr>
+<tr class="odd">
+<td><code>n_events</code></td>
+<td>number of events (failures, or incident cases)</td>
+<td>25 classes</td>
+</tr>
+<tr class="even">
+<td><code>n_nonzero</code></td>
+<td>number of nonzero counts</td>
+<td><code>InferenceCountHurdleNegBin</code>,
+<code>InferenceCountHurdlePoisson</code>,
+<code>InferenceCountKKHurdlePoissonOneLik</code></td>
+</tr>
+<tr class="odd">
+<td><code>n_clusters</code></td>
+<td>number of clusters</td>
+<td>designs <code>DesignFixedBlockedCluster</code>,
+<code>DesignFixedCluster</code></td>
+</tr>
+<tr class="even">
+<td><code>n_strata</code></td>
+<td>number of strata</td>
+<td><code>InferenceIncidCMH</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Non-regular cases.</strong> Classes counted once per
+kind.</p>
+<table>
+<colgroup>
+<col width="20%" />
+<col width="20%" />
+<col width="20%" />
+<col width="20%" />
+<col width="20%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Kind</th>
+<th>Classes</th>
+<th>Size error</th>
+<th>Why</th>
+<th>Citations</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>boundary</td>
+<td>2</td>
+<td>unknown</td>
+<td>The estimate can sit on the edge of the parameter space (a fitted
+probability at 0 or 1), where the usual limit does not apply.</td>
+<td>[SelfLiang1987]</td>
+</tr>
+<tr class="even">
+<td>variance component</td>
+<td>10</td>
+<td>unknown</td>
+<td>A random-effect variance near zero is on the boundary, and the
+likelihood limit for it is not chi-square.</td>
+<td>[SelfLiang1987] [StramLee1994]</td>
+</tr>
+<tr class="odd">
+<td>mixture</td>
+<td>3</td>
+<td>unknown</td>
+<td>The inflation probability can be on the boundary, where the
+information is singular.</td>
+<td>[SelfLiang1987]</td>
+</tr>
+<tr class="even">
+<td>nonparametric rate</td>
+<td>4</td>
+<td>O(n^-2/3)</td>
+<td>The standard error needs an estimate of the density at the quantile
+(the sparsity), which converges slower than n^-1/2.</td>
+<td>[HallSheather1988] [Koenker2005] [Powell1991]</td>
+</tr>
+<tr class="odd">
+<td>design mismatch</td>
+<td>2</td>
+<td>O(1)</td>
+<td>The variance formula ignores the covariate balancing of the design,
+so the interval stays conservative as n grows.</td>
+<td>[BaiRomanoShaikh2021] [BugniCanayShaikh2018] [LiDingRubin2018]</td>
+</tr>
+<tr class="even">
+<td>other</td>
+<td>3</td>
+<td>unknown</td>
+<td>Non-standard limit: unidentified nuisance parameters under the null,
+or an estimated scale.</td>
+<td>[Davies1977] [Huber1981]</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Classes whose rate is not known.</strong></p>
+<table>
+<colgroup>
+<col width="50%" />
+<col width="50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Kind</th>
+<th>Classes whose rate is not known</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>boundary</td>
+<td><code>InferenceIncidBinomialIdentityRiskDiff</code>,
+<code>InferenceIncidLogBinomial</code></td>
+</tr>
+<tr class="even">
+<td>mixture</td>
+<td><code>InferenceCountZeroInflatedNegBin</code>,
+<code>InferenceCountZeroInflatedPoisson</code>,
+<code>InferencePropZeroOneInflatedBetaRegr</code></td>
+</tr>
+<tr class="odd">
+<td>other</td>
+<td><code>InferenceContinKKRobustRegrOneLik</code>,
+<code>InferenceContinRobustRegr</code>,
+<code>InferenceOrdinalStereotypeLogitRegr</code></td>
+</tr>
+<tr class="even">
+<td>variance component</td>
+<td><code>InferenceContinKKGLMM</code>,
+<code>InferenceCountKKGLMM</code>, <code>InferenceOrdinalKKCLMM</code>,
+<code>InferenceOrdinalKKCLMMCauchit</code>,
+<code>InferenceOrdinalKKCLMMCloglog</code>,
+<code>InferenceOrdinalKKCLMMProbit</code>,
+<code>InferenceOrdinalKKGLMM</code>, <code>InferencePropKKGLMM</code>,
+<code>InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik</code>,
+<code>InferenceSurvivalGLMMWeibullFrailtyNormalOneLik</code></td>
+</tr>
+</tbody>
+</table>
+<!-- END GENERATED registry -->
+<p>Two cautions on the first table. The default <code>bootstrap</code>
+type is BCa, whose two-sided error is O(n^-2) in theory, but it falls
+back to a percentile interval in some cases and some classes are pinned
+to it, so the table gives the percentile order as a lower bound. The
+order of <code>rand_bootstrap</code> was not derived anywhere I could
+find; the bootstrap order is assumed and no citation is given.</p>
+</div>
+<div id="the-non-regular-cases" class="section level2">
+<h2>The non-regular cases</h2>
+<p>The orders above hold in a regular model. Some classes are not
+regular. The last two tables list them. For most of them the registry
+records the rate as <strong>unknown</strong>, which means exactly that:
+no order was derived or measured. It does not mean the procedure is bad.
+It means do not read the first table as a promise for these classes.</p>
+<ul>
+<li><strong>Boundary.</strong> A log-binomial or identity-link
+risk-difference fit can put a fitted probability on the edge of its
+range. The usual limit theory assumes an interior point
+<code>[SelfLiang1987]</code>.</li>
+<li><strong>Variance components.</strong> The mixed-model classes carry
+a random-effect variance that can be near zero. A variance on the
+boundary has a non-chi-square limit <code>[SelfLiang1987]</code>
+<code>[StramLee1994]</code>, and its effect on the treatment test is not
+characterised here.</li>
+<li><strong>Zero (and one) inflation.</strong> The inflation probability
+can sit on the boundary of its range, where the information matrix is
+singular <code>[SelfLiang1987]</code>.</li>
+<li><strong>Quantile-regression sparsity.</strong> The Wald standard
+error needs the density of the response at the quantile. Estimating it
+converges slower than the usual rate. For a studentised sample quantile
+the coverage error is O(n^-2/3) <code>[HallSheather1988]</code>;
+extending that to the regression Wald is by analogy, not proved (see
+<code>[Koenker2005]</code>, <code>[Powell1991]</code>).</li>
+<li><strong>Design mismatch.</strong> The unadjusted two-sample classes,
+with a variance formula that ignores covariate balancing, on a matched,
+blocked, rerandomized or minimized design. The interval is conservative
+and stays conservative as n grows, so the error order is O(1). This is
+an upper-bound statement: it is zero when the balanced covariates do not
+predict the outcome <code>[BaiRomanoShaikh2021]</code>
+<code>[BugniCanayShaikh2018]</code> <code>[LiDingRubin2018]</code>.</li>
+<li><strong>Other.</strong> Stereotype logit has category scores that
+are not identified under the null <code>[Davies1977]</code>. Robust
+regression with an estimated scale has a known first-order limit but no
+known higher-order rate <code>[Huber1981]</code>.</li>
+</ul>
+</div>
+<div id="how-much-of-this-is-known" class="section level2">
+<h2>How much of this is known</h2>
+<p>Each (design, class, procedure) cell has a basis for its rate:</p>
+<ul>
+<li><strong>theory</strong>: derived. This is every <code>exact</code>
+and <code>rand</code> cell, and the bias of a difference in means.</li>
+<li><strong>literature</strong>: taken from a published result for a
+close case.</li>
+<li><strong>assumed default</strong>: the procedure’s rate in a regular
+model, applied because nothing contradicts it for this class. It was not
+checked for the class.</li>
+<li><strong>unknown</strong>: no rate is known.</li>
+<li><strong>empirical</strong>: measured. None yet. The simulations so
+far are at a single sample size, which cannot give an order.</li>
+</ul>
+<!-- BEGIN GENERATED counts -->
+<!-- Generated by R/package_tests/render_procedure_trust_tables.R from the registry. Do not edit by hand. -->
+<p>Scope: 33 designs, 88 inference classes, 17,139 (design, class,
+procedure) triples, the ones the calibration study runs.</p>
+<table style="width:100%;">
+<colgroup>
+<col width="14%" />
+<col width="14%" />
+<col width="14%" />
+<col width="14%" />
+<col width="14%" />
+<col width="14%" />
+<col width="14%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Regime</th>
+<th>Triples</th>
+<th>theory</th>
+<th>literature</th>
+<th>empirical</th>
+<th>assumed default</th>
+<th>unknown</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>finite sample</td>
+<td>1,826</td>
+<td>1,826</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr class="even">
+<td>asymptotic</td>
+<td>15,313</td>
+<td>0</td>
+<td>114</td>
+<td>0</td>
+<td>12,307</td>
+<td>2,892</td>
+</tr>
+<tr class="odd">
+<td><strong>all</strong></td>
+<td>17,139</td>
+<td>1,826</td>
+<td>114</td>
+<td>0</td>
+<td>12,307</td>
+<td>2,892</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr class="header">
+<th>Regularity (asymptotic procedures)</th>
+<th>Triples</th>
+<th>Share</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>regular</td>
+<td>12,307</td>
+<td>80.4%</td>
+</tr>
+<tr class="even">
+<td>boundary</td>
+<td>792</td>
+<td>5.2%</td>
+</tr>
+<tr class="odd">
+<td>variance component</td>
+<td>364</td>
+<td>2.4%</td>
+</tr>
+<tr class="even">
+<td>mixture</td>
+<td>1,188</td>
+<td>7.8%</td>
+</tr>
+<tr class="odd">
+<td>nonparametric rate</td>
+<td>74</td>
+<td>0.5%</td>
+</tr>
+<tr class="even">
+<td>design mismatch</td>
+<td>40</td>
+<td>0.3%</td>
+</tr>
+<tr class="odd">
+<td>other</td>
+<td>548</td>
+<td>3.6%</td>
+</tr>
+</tbody>
+</table>
+<p>Of the 15,313 asymptotic triples, 80.4% rest on an assumed default
+and 18.9% have an unknown rate.</p>
+<!-- END GENERATED counts -->
+<p>Most asymptotic cells are assumed defaults. Treat the order of such a
+cell as a reasonable guess, not as a result.</p>
+</div>
+<div id="measured-results" class="section level2">
+<h2>Measured results</h2>
+<p>The calibration study measures the size, coverage and bias of each
+cell at fixed sample sizes, with Monte Carlo intervals. The published
+results are on the <code>calibration-results</code> branch: <a href="https://github.com/kapelner/EDI/tree/calibration-results" class="uri">https://github.com/kapelner/EDI/tree/calibration-results</a>.
+Use them to see how far a particular cell is from its nominal level at
+your sample size. They are measurements at the design and sample sizes
+studied, not guarantees for other settings.</p>
+</div>
+<div id="what-to-do-with-this" class="section level2">
+<h2>What to do with this</h2>
+<ol style="list-style-type: decimal">
+<li>Find your effective n for your design and class (second table).</li>
+<li>If a finite-sample procedure fits your question, prefer it: it does
+not depend on n being large.</li>
+<li>Otherwise, take an asymptotic procedure with a better order, and
+check the cell in the calibration results at a sample size near
+yours.</li>
+<li>If your class is in the non-regular list, do not rely on the orders.
+Use the measured results, or a randomization test.</li>
+</ol>
+</div>
+
+
+
+<!-- code folding -->
+
+
+<!-- dynamically load mathjax for compatibility with self-contained -->
+<script>
+  (function () {
+    var script = document.createElement("script");
+    script.type = "text/javascript";
+    script.src  = "https://mathjax.rstudio.com/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML";
+    document.getElementsByTagName("head")[0].appendChild(script);
+  })();
+</script>
+
+</body>
+</html>

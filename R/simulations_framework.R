@@ -53,9 +53,10 @@
 #'     \code{norm_sq_beta_vec} once the \eqn{\sin} term's own variance is accounted
 #'     for — \code{norm_sq_beta_vec} calibrates the linear-in-covariate part of the
 #'     scale, not the full response variance). This function assumes each covariate
-#'     lies roughly in \eqn{[-1, 1]}, matching Friedman's original specification;
-#'     covariates drawn or supplied on a very different scale will not reproduce the
-#'     intended signal shape.}
+#'     lies roughly in \eqn{[0, 1]}, matching Friedman's original specification
+#'     (uniform covariates on \eqn{[0, 1]}); covariates drawn or supplied on a very
+#'     different scale, including the default \code{stats::rnorm} draws, will not
+#'     reproduce the intended signal shape.}
 #'   }
 #'
 #' @param n Integer. Sample size (number of rows).
@@ -121,7 +122,7 @@ generate_covariate_dataset = function(n, p,
     y_cont = as.numeric(X_mat %*% beta_x)
   } else {
     if (p < 5L) stop("Friedman nonlinear cond_exp_func_model requires p >= 5.")
-    # Friedman (1991) function — first five covariates, x in [-1,1]
+    # Friedman (1991) function — first five covariates, x in [0,1]
     beta_friedman = c(10, 20, 10, 5)
     scale_factor  = sqrt(norm_sq_beta_vec / sum(beta_friedman^2))
     y_cont = scale_factor * (
@@ -136,8 +137,8 @@ generate_covariate_dataset = function(n, p,
 #' Transform continuous latent signal to the response type scale
 #'
 #' @description A helper function to transform a latent continuous signal to the scale
-#' appropriate for a given \code{response_type}, identical to the logic used
-#' within \code{SimulationFramework} but not used within \code{SimulationFramework}. 
+#' appropriate for a given \code{response_type}; it duplicates the logic used
+#' within \code{SimulationFramework}, but \code{SimulationFramework} does not call it.
 #'
 #' @param y_cont Numeric vector. The latent continuous response signal.
 #' @param response_type Character scalar. One of \code{"continuous"}, \code{"incidence"},
@@ -147,7 +148,7 @@ generate_covariate_dataset = function(n, p,
 #' @param proportion_epsilon Numeric scalar. Small value added to proportion to avoid 0 and 1. Default \code{1e-6}.
 #' @param survival_min_time Numeric scalar. Minimum survival time and shift. Default \code{0.1}.
 #' @param count_min_rate Integer scalar. Minimum baseline rate for count response. Default \code{0L}.
-#' @param count_shift Numeric scalar. Constant added to counts after zero-centering. Default \code{0}.
+#' @param count_shift Numeric scalar. Constant added to counts after shifting the minimum to zero. Default \code{0}.
 #'
 #' @examples
 #' transform_cont_y_based_on_response_type(rnorm(10), 'incidence')
@@ -218,6 +219,30 @@ add_bounded_response_to_design = function(des, t, bounds) {
   na_to_null = function(x) if (is.na(x)) NULL else x
   des$add_one_subject_response(t, na_to_null(bounds$y), na_to_null(bounds$y_L), na_to_null(bounds$y_R))
 }
+# Inference classes whose estimand is the difference in mean responses (a risk
+# difference for incidence), so SimulationFramework scores them against the
+# simulated mean-difference ATE rather than the model-scale betaT.
+# v1.0.6-TODO-357 (2026-11-24): InferenceIncidGCompRiskDiff and
+# InferenceIncidBinomialIdentityRiskDiff were missing, so they were scored
+# against the logit-scale betaT (coverage 0, wrong MSE).
+EDI_SIM_MEAN_DIFF_INFERENCE_CLASSES = c(
+	"InferenceAllSimpleAverageDiff",
+	"InferenceIncidWald",
+	"InferenceIncidCMH",
+	"InferenceIncidExtendedRobins",
+	"InferenceIncidRiskDiff",
+	"InferenceIncidMiettinenNurminenRiskDiff",
+	"InferenceIncidNewcombeRiskDiff",
+	"InferenceIncidKKNewcombeRiskDiff",
+	"InferenceIncidGCompRiskDiff",
+	"InferenceIncidKKGCompRiskDiff",
+	"InferenceIncidBinomialIdentityRiskDiff",
+	"InferencePropGCompMeanDiff"
+)
+edi_sim_inference_scores_mean_diff = function(inf_obj) {
+	any(vapply(EDI_SIM_MEAN_DIFF_INFERENCE_CLASSES, function(cl) methods::is(inf_obj, cl), logical(1)))
+}
+
 #' Simulation Framework for Experimental Designs and Inference Methods
 #'
 #' @description An R6 class for benchmarking experimental designs and inference methods by
@@ -227,7 +252,7 @@ add_bounded_response_to_design = function(des, t, bounds) {
 #' results are available through \code{SimulationFrameworkReport}.
 #'
 #' @details
-#' Covariates are drawn independently from \eqn{\mathrm{Uniform}(0, 1)}.
+#' Covariates are drawn independently using \code{cov_draw_method} (default \code{stats::rnorm}).
 #' \itemize{
 #'   \item \code{cond_exp_func_model = "linear"}: the base continuous signal is
 #'     \eqn{y = X\beta} where \eqn{\beta} is evenly spaced from 1 to \eqn{-1}.
@@ -260,16 +285,22 @@ add_bounded_response_to_design = function(des, t, bounds) {
 #'     with a finite point estimate.
 #'   \item \strong{coverage}: proportion of reps where \eqn{\beta_T} lies
 #'     inside the CI (\code{NA} when no CI is available for that inference type).
-#'   \item \strong{power}: proportion of p-values \eqn{< \alpha}; equals the
-#'     empirical type-I error rate when \code{betaT = 0}.
+#'   \item \strong{power}: proportion of p-values \eqn{< \alpha} when
+#'     \code{betaT != 0}; reported as \code{NA} when \code{betaT = 0}.
+#'   \item \strong{size}: when \code{betaT = 0}, the same proportion of
+#'     p-values \eqn{< \alpha} (the empirical type-I error rate), with
+#'     \code{size_pval}, an exact binomial test of true size \eqn{= \alpha}.
+#'     For a custom simulation mode, null vs. alternative is decided by the true
+#'     estimand rather than \code{betaT}.
 #' }
 #'
 #' @examples
-#' \donttest{
 #' # Simple simulation with two designs and two inference methods.
 #' # n/Nrep_W/num_boot/B_boot/r_rand are kept small so this example runs in a
 #' # few seconds; a real simulation would use much larger values (this
 #' # class's defaults, or larger still) for adequately precise estimates.
+#' # Percentile bootstrap CIs and p-values are requested because the default BCa
+#' # interval needs a larger B_boot than is used here.
 #' sim = SimulationFramework$new(
 #'   response_type = "continuous",
 #'   design_classes_and_params = list(
@@ -280,10 +311,18 @@ add_bounded_response_to_design = function(des, t, bounds) {
 #'     InferenceContinOLS = list(),
 #'     InferenceContinKKOLSIVWC = list()
 #'   ),
+#'   inference_types_and_params = list(
+#'     asymp_ci = list(),
+#'     asymp_pval = list(),
+#'     boot_ci = list(type = "percentile"),
+#'     boot_pval = list(type = "percentile"),
+#'     rand_pval = list()
+#'   ),
 #'   n = 20, p = 3, Nrep_W = 2L, betaT = 1, B_boot = 50L, r_rand = 101L,
 #'   results_filename = tempfile(fileext = ".csv.bz2"),
 #'   continue_from_last_result_row = FALSE
 #' )
+#' \donttest{
 #' sim$run()
 #' report = SimulationFrameworkReport$new(sim)
 #' report$summarize()
@@ -317,7 +356,9 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     #'   Designs requiring \code{strata_cols}, \code{cluster_col}, or
     #'   \code{factors} have sensible defaults auto-injected (first covariate
     #'   column; second for \code{cluster_col}; \code{list(treatment=2)} for
-    #'   \code{factors}) when not supplied in the parameter list.
+    #'   \code{factors}) when not supplied in the parameter list, and
+    #'   \code{DesignFixedRerandomization} gets \code{prop_acceptable = 0.1} when
+    #'   neither acceptance rule is given.
     #'   Example:
     #'   \preformatted{design_classes_and_params = list(
     #'   DesignSeqOneByOneKK21 = list(lambda = 0.5, t_0_pct = 0.1),
@@ -383,8 +424,8 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     #'
     #' @param betaT Numeric scalar or vector.  True treatment effect added to treated
     #'   subjects' outcomes.  The scale is response-type specific: additive for
-    #'   \code{continuous}, \code{proportion}, and \code{ordinal}; on the logit
-    #'   scale for \code{incidence}; log-multiplicative for \code{count} and
+    #'   \code{continuous} and \code{ordinal}; on the logit scale for
+    #'   \code{incidence} and \code{proportion}; log-multiplicative for \code{count} and
     #'   \code{survival}.  Default \code{1}.  Set \code{betaT = 0} to check
     #'   type-I error.
     #'
@@ -413,7 +454,8 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     #'
     #' @param phi_proportion Positive numeric scalar. Precision parameter for
     #'   beta-distributed observed proportion outcomes. The beta mean is
-    #'   \code{y_linear_model[i] + betaT * w[i]}. Default \code{100}.
+    #'   \code{plogis(y_linear_model[i] + betaT * w[i])}, clamped to
+    #'   \code{[proportion_clamp, 1 - proportion_clamp]}. Default \code{100}.
     #'
     #' @param k_survival Positive numeric scalar. Scale parameter passed to
     #'   the Weibull draw for observed survival outcomes. Default \code{2}.
@@ -421,6 +463,13 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     #' @param incidence_clamp Numeric scalar in \eqn{(0, 0.5)}. Clamp applied
     #'   to the Bernoulli probability for observed incidence outcomes.
     #'   Default \code{1e-9}.
+    #'   For \code{response_type = "incidence"}, \code{y_linear_model} (the
+    #'   latent signal passed to the custom hooks and to the function built by
+    #'   \code{make_estimand_fn}) is on the logit scale: subject \code{i} is a
+    #'   Bernoulli draw with success probability
+    #'   \code{plogis(y_linear_model[i] + betaT * w[i])}, clamped to
+    #'   \code{[incidence_clamp, 1 - incidence_clamp]}; \code{sd_noise} is not
+    #'   used.
     #'
     #' @param proportion_clamp Numeric scalar in \eqn{(0, 0.5)}. Clamp applied
     #'   to the beta mean for observed proportion outcomes. Default \code{1e-9}.
@@ -445,8 +494,9 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     #'   The generated vector is scaled to match this norm. Default \code{1}.
     #'
     #' @param X_mat Numeric matrix of dimensions \code{n x p}, or \code{NULL} (default).
-    #'   If provided, these fixed covariates are used for every replication.
-    #'   In this case, \code{cov_draw_method} must be \code{NULL}.
+    #'   If provided, these fixed covariates are used for every replication,
+    #'   and \code{cov_draw_method} and \code{cov_draw_method_args} are ignored
+    #'   (you do not need to set \code{cov_draw_method = NULL}).
     #'
     #' @param seed Integer or \code{NULL} (default).  Random seed for the
     #'   entire simulation run.
@@ -455,7 +505,7 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     #'   values for every replication. The function must accept the total number
     #'   of values as its first argument, followed by arguments in
     #'   \code{cov_draw_method_args}.  Default \code{stats::rnorm}.
-    #'   Must be \code{NULL} when \code{X_mat} is supplied.
+    #'   Ignored when \code{X_mat} is supplied.
     #'
     #' @param cov_draw_method_args Named list of additional arguments forwarded to
     #'   \code{cov_draw_method} beyond the sample-size first argument. Default is
@@ -528,6 +578,8 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     #'   saves the instantiated design and inference objects for every replication.
     #'   These can be retrieved after the run using \code{$get_all_intermediate_data()}.
     #'   Warning: this can consume a lot of memory for many replications.
+    #'   Not available with \code{num_cores > 1} or \code{Nrep_Y_w > 1}: the
+    #'   constructor stops with an error for either combination.
     #'   Default \code{FALSE}.
     #'
     #' @param turn_off_asserts_for_speed Logical. If \code{TRUE} (default),
@@ -558,6 +610,15 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     #'   cores.  Cell state is pushed to the daemons once at \code{run()}
     #'   start rather than re-serialized per dispatch.  If \pkg{mirai} is not
     #'   installed, execution falls back to serial with a warning.
+    #'
+    #'   On \pkg{mirai}, \code{run()} stops the daemons and fails with an error
+    #'   if no work unit or cache job finishes for six hours, because a worker
+    #'   that has stopped responding would otherwise hang it forever.  Healthy
+    #'   work is stopped too if nothing finishes in that time, so if a single
+    #'   unit can run longer, raise the limit first with
+    #'   \code{options(EDI.mirai_stall_timeout_secs = <seconds>)} (or the
+    #'   \code{EDI_MIRAI_STALL_TIMEOUT_SECS} environment variable); \code{Inf}
+    #'   turns it off.  The limit does not apply to the fork cluster.
     #'   Default \code{1}.
     #'
     #' @param results_filename Character scalar. The filename for the results
@@ -577,9 +638,12 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     #' @param stop_on_error Logical. If \code{TRUE} (default), any error raised
     #'   during a simulation path aborts the run immediately. If \code{FALSE},
     #'   the framework records the error, skips the failing path, and continues
-    #'   with the remaining replications / design / inference combinations. Use
-    #'   \code{$get_errors()} after \code{$run()} to inspect the captured
-    #'   errors.
+    #'   with the remaining replications / design / inference combinations.
+    #'   \code{SimulationFramework} itself has no method that returns the
+    #'   captured errors: after \code{$run()}, build a report with
+    #'   \code{SimulationFrameworkReport$new(sim)} and call its
+    #'   \code{$get_errors()}, which returns one list per captured error (cell,
+    #'   replication, design / inference path, stage and message).
     #'
     #' @param save_to_disk_every_n_rep Positive integer. Results are flushed to
     #'   the on-disk staging file only once every this many replications, and
@@ -825,11 +889,14 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     },
     # ── run() ─────────────────────────────────────────────────────────────────
     #' @description Execute the configured simulation replications, run each
-    #'   requested design and inference method, collect estimates/p-values/CIs and
-    #'   errors, and return a
-    #'   \code{\link[EDI:SimulationFrameworkReport]{SimulationFrameworkReport}}.
+    #'   requested design and inference method, and collect estimates/p-values/CIs
+    #'   and errors inside this object. It does not return a report: pass the
+    #'   object to
+    #'   \code{\link[EDI:SimulationFrameworkReport]{SimulationFrameworkReport}}\code{$new()}
+    #'   to summarize the results or read the errors.
     #'
-    #' @return The \code{SimulationFramework} object itself (invisibly).
+    #' @return The \code{SimulationFramework} object itself (invisibly), not a
+    #'   \code{SimulationFrameworkReport}.
     run = function() {
       # Closures defined below update run()'s own locals through this explicit
       # environment reference (never super-assignment, which could reach .GlobalEnv).
@@ -863,18 +930,30 @@ SimulationFramework = R6::R6Class("SimulationFramework",
       num_cores = private$num_cores
       set_package_threads(num_cores)
       
+      # A mirai pool at least as large as this run stays up: rebuilding it on
+      # entry and exit costs a full launch wait each way and gains nothing.
+      keep_mirai_pool = num_cores > 1L && !is.null(prev_global_mirai_cores) &&
+        num_cores <= prev_global_mirai_cores
+
       # If the simulation is running its own parallel loop, we force 
       # nested core budget to 1 to prevent N*M explosion.
       if (num_cores > 1L && prev_global_cores > 1L) {
-        set_num_cores(1L)
+        if (keep_mirai_pool) {
+          assign("num_cores_override", 1L, envir = ns$edi_env)
+          set_package_threads(1L)
+        } else {
+          set_num_cores(1L)
+        }
       }
       
       on.exit({
         set_package_threads(prev_threads)
+        # Restore the override first: get_num_cores() returns it when set, so
+        # it would otherwise report 1 and rebuild a pool that never went away.
+        assign("num_cores_override", prev_override, envir = ns$edi_env)
         if (get_num_cores() != prev_global_cores) {
            set_num_cores(prev_global_cores, force_mirai = !is.null(prev_global_mirai_cores))
         }
-        assign("num_cores_override", prev_override, envir = ns$edi_env)
       }, add = TRUE)
       has_pregen_designs = any(vapply(private$design_classes,
         design_class_generator_supports_batch_w_pregeneration, logical(1L)))
@@ -909,14 +988,19 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           # Mirai workers also return whole cell-reps, and cells complete out of
           # order across reps; drop the DGP/Task bars just like the fork path.
           private$n_progress_lines = 3L
-          private$.ensure_mirai_daemons(num_cores)
-          on.exit({
-            if (!is.null(prev_global_mirai_cores)) {
-              private$.ensure_mirai_daemons(prev_global_mirai_cores)
-            } else {
-              tryCatch(mirai::daemons(0), error = function(e) invisible(NULL))
-            }
-          }, add = TRUE)
+          ensure_mirai_daemons(
+            if (keep_mirai_pool) prev_global_mirai_cores else num_cores,
+            always_configure = TRUE
+          )
+          if (!keep_mirai_pool) {
+            on.exit({
+              if (!is.null(prev_global_mirai_cores)) {
+                ensure_mirai_daemons(prev_global_mirai_cores, always_configure = TRUE)
+              } else {
+                tryCatch(mirai::daemons(0), error = function(e) invisible(NULL))
+              }
+            }, add = TRUE)
+          }
         }
       }
       # Handle cleanup/setup
@@ -1379,59 +1463,45 @@ SimulationFramework = R6::R6Class("SimulationFramework",
             chunk_size = num_cores_to_use
             cache_chunks = split(seq_along(pending_cache_jobs), (seq_along(pending_cache_jobs) - 1L) %/% chunk_size)
             for (chunk_idxs in cache_chunks) {
-              jobs = lapply(chunk_idxs, function(jj) {
-                job_j = pending_cache_jobs[[jj]]
-                mirai::mirai({
-                  RUN_CACHE_JOB_DETACHED(
-                    job = job_j,
-                    seed = seed_j
-                  )
+              jobs_left = poll_mirai_tasks(
+                n = length(chunk_idxs),
+                submit = function(pos) {
+                  jj = chunk_idxs[[pos]]
+                  job_j = pending_cache_jobs[[jj]]
+                  mirai::mirai({
+                    RUN_CACHE_JOB_DETACHED(
+                      job = job_j,
+                      seed = seed_j
+                    )
+                  },
+                  RUN_CACHE_JOB_DETACHED = RUN_CACHE_JOB_DETACHED,
+                  job_j = job_j,
+                  seed_j = cache_job_seed(jj))
                 },
-                RUN_CACHE_JOB_DETACHED = RUN_CACHE_JOB_DETACHED,
-                job_j = job_j,
-                seed_j = cache_job_seed(jj))
-              })
-              names(jobs) = as.character(chunk_idxs)
-              completed = 0L
-              last_liveness_check = as.numeric(Sys.time())
-              while (completed < length(chunk_idxs)) {
-                ready = names(jobs)[!vapply(jobs, mirai::unresolved, logical(1L))]
-                if (length(ready) == 0L) {
-                  # A task whose daemons all died never resolves: check
-                  # liveness (throttled) instead of sleeping forever -- see
-                  # .mirai_daemons_alive / the CI hang this fixed.
-                  now = as.numeric(Sys.time())
-                  if (now - last_liveness_check > 5) {
-                    last_liveness_check = now
-                    if (!private$.mirai_daemons_alive()) {
-                      invisible(lapply(jobs, function(job) try(mirai::stop_mirai(job), silent = TRUE)))
-                      stop(
-                        "all mirai daemons died while ", length(jobs),
-                        " design/SE cache job(s) were still pending; aborting instead of hanging. ",
-                        "Rerun, or use num_cores = 1."
-                      )
-                    }
-                  }
-                  Sys.sleep(0.1)
-                  next
-                }
-                for (nm in ready) {
-                  job_res = tryCatch(jobs[[nm]][], error = function(e) e)
-                  job_idx = as.integer(nm)
+                window = length(chunk_idxs),
+                on_ready = function(pos, task) {
+                  job_res = tryCatch(task[], error = function(e) e)
                   if (!inherits(job_res, "error") &&
                       !inherits(job_res, "miraiError") &&
                       !inherits(job_res, "errorValue")) {
-                    mark_cache_job_done(pending_cache_jobs[[job_idx]])
+                    mark_cache_job_done(pending_cache_jobs[[chunk_idxs[[pos]]]])
                   } else {
-                    cache_jobs_done = cache_jobs_done + 1L
+                    run_env$cache_jobs_done = cache_jobs_done + 1L
                     if (isTRUE(private$verbose)) private$.draw_labeled_progress_bar(
                       "caching design/SE data",
                       cache_jobs_done / max(1L, n_cache_jobs)
                     )
                   }
-                  completed = completed + 1L
-                }
-                jobs[ready] = NULL
+                },
+                poll_secs = 0.1,
+                liveness_every_secs = 5
+              )
+              if (jobs_left > 0L) {
+                stop(
+                  "all mirai daemons died while ", jobs_left,
+                  " design/SE cache job(s) were still pending; aborting instead of hanging. ",
+                  "Rerun, or use num_cores = 1."
+                )
               }
             }
           } else if (use_parallel_workers) {
@@ -1523,7 +1593,7 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           }, .args = list(CELL_STATES__ = all_cell_states, RUN_FN__ = RUN_REP_DETACHED_G)),
           error = function(e) NULL
         )
-        if (!is.null(push_tasks) && !private$.settle_mirai_tasks(push_tasks)) {
+        if (!is.null(push_tasks) && is.null(settle_mirai_tasks(push_tasks))) {
           stop(
             "mirai daemons died (or timed out) while receiving the simulation ",
             "cell states; aborting instead of hanging. Rerun, or use num_cores = 1."
@@ -1544,7 +1614,7 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           # blocking collect on dead daemons would turn even a clean error
           # path into the silent CI hang this section exists to prevent.
           if (!is.null(cleanup_tasks)) {
-            private$.settle_mirai_tasks(cleanup_tasks, timeout_secs = 15)
+            settle_mirai_tasks(cleanup_tasks, timeout_secs = 15)
           }
         }, add = TRUE)
       }
@@ -1776,18 +1846,15 @@ SimulationFramework = R6::R6Class("SimulationFramework",
         }
 
         # Modest oversubscription keeps every daemon busy while the main
-        # process records results and redraws progress between polls.
-        window_size = 2L * num_cores_to_use
-        in_flight = list()
-        next_unit = 1L
-        completed_units = 0L
+        # process records results and redraws progress between polls. On a
+        # shared pool larger than this run the window is the core limit, since
+        # spare daemons would otherwise run the oversubscribed units too.
+        pool_has_spare_daemons = keep_mirai_pool && prev_global_mirai_cores > num_cores_to_use
+        window_size = if (pool_has_spare_daemons) num_cores_to_use else 2L * num_cores_to_use
         cells_done_per_rep = integer(private$Nrep_W)
         frontier_rep = 0L      # contiguous fully-done reps from rep 1 (display only)
         active_reps_done = 0L
         last_rep_done_time = as.numeric(Sys.time())
-        stop_in_flight = function() {
-          invisible(lapply(in_flight, function(job) try(mirai::stop_mirai(job), silent = TRUE)))
-        }
         advance_frontier = function() {
           while (frontier_rep < private$Nrep_W) {
             nxt = frontier_rep + 1L
@@ -1798,79 +1865,60 @@ SimulationFramework = R6::R6Class("SimulationFramework",
         }
         advance_frontier()
 
-        last_liveness_check = as.numeric(Sys.time())
-        while (completed_units < n_units) {
-          while (length(in_flight) < window_size && next_unit <= n_units) {
-            in_flight[[as.character(next_unit)]] = submit_unit(next_unit)
-            next_unit = next_unit + 1L
+        on_unit_ready = function(u, task) {
+          rep_u = units[[u, 1L]]
+          ci_u  = units[[u, 2L]]
+          job_res = tryCatch(task[], error = function(e) e)
+          private$session_work_units_done = private$session_work_units_done + 1L
+          if (is_mirai_failed(job_res)) {
+            failed_error = private$.make_error_record(
+              stage = "worker_execution", rep = rep_u,
+              design = NA_character_, design_params = NULL,
+              inference = NA_character_, inference_params = NULL,
+              inference_type = NA_character_, inference_type_params = NULL,
+              message = mirai_err_msg(job_res),
+              metadata = list(cell_index = ci_u, rep = rep_u, backend = "mirai")
+            )
+            private$.append_errors(list(failed_error))
+            if (isTRUE(private$stop_on_error)) private$.abort_from_error_record(failed_error)
+            private$progress_count = private$progress_count + cell_tasks_count[[ci_u]]
+          } else {
+            private$.append_errors(job_res$errors)
+            if (!is.null(job_res$fatal_error)) private$.abort_from_error_record(job_res$fatal_error)
+            private$.record_batch(job_res$results_dt, job_res$skipped_count)
           }
-          ready = names(in_flight)[!vapply(in_flight, mirai::unresolved, logical(1L))]
-          if (length(ready) == 0L) {
-            # A task whose daemons all died never resolves: check liveness
-            # (throttled) instead of sleeping forever -- see
-            # .mirai_daemons_alive / the CI hang this fixed.
-            now = as.numeric(Sys.time())
-            if (now - last_liveness_check > 5) {
-              last_liveness_check = now
-              if (!private$.mirai_daemons_alive()) {
-                stop_in_flight()
-                stop(
-                  "all mirai daemons died with ", length(in_flight),
-                  " replication work unit(s) still in flight; aborting instead of hanging. ",
-                  "Rerun, or use num_cores = 1."
-                )
-              }
-            }
-            Sys.sleep(0.05)
-            next
-          }
-          for (nm in ready) {
-            u = as.integer(nm)
-            rep_u = units[[u, 1L]]
-            ci_u  = units[[u, 2L]]
-            job_res = tryCatch(in_flight[[nm]][], error = function(e) e)
-            completed_units = completed_units + 1L
-            private$session_work_units_done = private$session_work_units_done + 1L
-            if (is_mirai_failed(job_res)) {
-              failed_error = private$.make_error_record(
-                stage = "worker_execution", rep = rep_u,
-                design = NA_character_, design_params = NULL,
-                inference = NA_character_, inference_params = NULL,
-                inference_type = NA_character_, inference_type_params = NULL,
-                message = mirai_err_msg(job_res),
-                metadata = list(cell_index = ci_u, rep = rep_u, backend = "mirai")
-              )
-              private$.append_errors(list(failed_error))
-              if (isTRUE(private$stop_on_error)) {
-                stop_in_flight()
-                private$.abort_from_error_record(failed_error)
-              }
-              private$progress_count = private$progress_count + cell_tasks_count[[ci_u]]
-            } else {
-              private$.append_errors(job_res$errors)
-              if (!is.null(job_res$fatal_error)) {
-                stop_in_flight()
-                private$.abort_from_error_record(job_res$fatal_error)
-              }
-              private$.record_batch(job_res$results_dt, job_res$skipped_count)
-            }
-            cells_done_per_rep[[rep_u]] = cells_done_per_rep[[rep_u]] + 1L
-            if (cells_done_per_rep[[rep_u]] == active_cells_per_rep[[rep_u]]) {
-              active_reps_done = active_reps_done + 1L
-              now_t = as.numeric(Sys.time())
-              private$rep_elapsed_idx = private$rep_elapsed_idx + 1L
-              private$rep_elapsed_times[[private$rep_elapsed_idx]] = now_t - last_rep_done_time
-              last_rep_done_time = now_t
-              private$rep_start_capture = now_t
-              if (active_reps_done %% private$save_to_disk_every_n_rep == 0L) {
-                private$.flush_pending_to_disk()
-              }
+          run_env$cells_done_per_rep[[rep_u]] = cells_done_per_rep[[rep_u]] + 1L
+          if (cells_done_per_rep[[rep_u]] == active_cells_per_rep[[rep_u]]) {
+            run_env$active_reps_done = active_reps_done + 1L
+            now_t = as.numeric(Sys.time())
+            private$rep_elapsed_idx = private$rep_elapsed_idx + 1L
+            private$rep_elapsed_times[[private$rep_elapsed_idx]] = now_t - last_rep_done_time
+            run_env$last_rep_done_time = now_t
+            private$rep_start_capture = now_t
+            if (active_reps_done %% private$save_to_disk_every_n_rep == 0L) {
+              private$.flush_pending_to_disk()
             }
           }
-          in_flight[ready] = NULL
-          advance_frontier()
-          private$current_rep_idx = min(private$Nrep_W, frontier_rep + 1L)
-          private$.draw_progress()
+        }
+        units_left = poll_mirai_tasks(
+          n = n_units,
+          submit = submit_unit,
+          window = window_size,
+          on_ready = on_unit_ready,
+          after_ready = function() {
+            advance_frontier()
+            private$current_rep_idx = min(private$Nrep_W, frontier_rep + 1L)
+            private$.draw_progress()
+          },
+          poll_secs = 0.05,
+          liveness_every_secs = 5
+        )
+        if (units_left > 0L) {
+          stop(
+            "all mirai daemons died with ", units_left,
+            " replication work unit(s) still in flight; aborting instead of hanging. ",
+            "Rerun, or use num_cores = 1."
+          )
         }
         private$current_rep_idx = private$Nrep_W
       }
@@ -1890,6 +1938,11 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           next
         }
 
+        # v1.0.6-TODO-354: seed replication `rep` with seed + rep, as the fork path does
+        # (fork_rep_worker_fn: one set.seed() per rep, then its cells in order). The serial
+        # loop used to seed once for the whole run, so results depended on num_cores and a
+        # resumed run (continue_from_last_result_row) replayed the first reps' data.
+        if (!is.null(seed_val)) set.seed(seed_val + rep)
         private$rep_start_capture = inter_rep_start
         private$current_rep_idx = rep
         private$current_cell_idx = active_cells[[1L]]
@@ -2104,142 +2157,26 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     progress_log_interval    = 0L,
     progress_bar_drawn       = NULL,
     n_progress_lines         = 5L,
-    # TRUE iff at least one mirai daemon connection is currently live.
-    # Daemon processes can die or fail to launch (observed intermittently on
-    # loaded CI runners, CI run 33521614693's gdb capture); every wait on a
-    # mirai task must treat "no connections" as fatal rather than blocking,
-    # because a task with no daemon left to run it never resolves.
-    .mirai_daemons_alive = function() {
-      s = tryCatch(mirai::status(), error = function(e) NULL)
-      is.list(s) && is.numeric(s$connections) && length(s$connections) == 1L &&
-        as.integer(s$connections) >= 1L
-    },
-    # Bounded replacement for mirai::collect_mirai(tasks), which blocks with
-    # no timeout and therefore hangs forever if the daemons die first.
-    # Returns TRUE iff every task resolved; FALSE on daemon death or timeout.
-    .settle_mirai_tasks = function(tasks, timeout_secs = 60) {
-      if (is.null(tasks)) return(TRUE)
-      if (!is.list(tasks) || inherits(tasks, "mirai")) tasks = list(tasks)
-      deadline = as.numeric(Sys.time()) + timeout_secs
-      repeat {
-        if (!any(vapply(tasks, mirai::unresolved, logical(1L)))) return(TRUE)
-        if (!private$.mirai_daemons_alive() || as.numeric(Sys.time()) > deadline) return(FALSE)
-        Sys.sleep(0.1)
-      }
-    },
-    .ensure_mirai_daemons = function(n) {
-      # One silent relaunch, then a loud failure. Never wait unboundedly:
-      # this method used to block forever in collect_mirai() when the
-      # daemons died before running the setup tasks -- the exact silent
-      # multi-hour CI hang diagnosed via .github/scripts/test-hang-watchdog.sh
-      # (gdb: main thread parked on a nanonext condition variable, zero
-      # daemon processes alive; see R-CMD-check.yaml's watchdog steps).
-      for (attempt in 1:2) {
-        s = tryCatch(mirai::status(), error = function(e) list(connections = 0L))
-        n_running = if (is.numeric(s$connections) && length(s$connections) == 1L) as.integer(s$connections) else 0L
-        if (n_running != as.integer(n)) {
-          if (n_running > 0L || attempt > 1L) tryCatch(mirai::daemons(0), error = function(e) invisible(NULL))
-          # Bounded launcher -- never the blocking mirai::daemons(<numeric>)
-          # form (see start_mirai_daemons_bounded in globals.R). On attempt 1
-          # a launch failure feeds the retry below instead of erroring out.
-          if (attempt == 1L) {
-            launch_err = tryCatch({ start_mirai_daemons_bounded(n); NULL }, error = function(e) e)
-            if (!is.null(launch_err)) next
-          } else {
-            start_mirai_daemons_bounded(n)
-          }
-        }
-        # everywhere() in mirai 2.x is asynchronous; settle it before
-        # submitting real tasks.
-        setup_tasks = tryCatch(
-          mirai::everywhere({
-            # Runs in the worker process only (not the user's session); these settings
-            # are meant to persist there for the worker's lifetime.
-            Sys.setenv(
-              OMP_NUM_THREADS        = 1L,
-              MKL_NUM_THREADS        = 1L,
-              OPENBLAS_NUM_THREADS   = 1L,
-              GOTO_NUM_THREADS       = 1L,
-              VECLIB_MAXIMUM_THREADS = 1L,
-              NUMEXPR_NUM_THREADS    = 1L
-            )
-            options(mc.cores = 1L)
-            if (requireNamespace("data.table", quietly = TRUE)) data.table::setDTthreads(1L)
-            if (requireNamespace("fixest", quietly = TRUE)) suppressWarnings(try(fixest::setFixest_nthreads(1L), silent = TRUE))
-            invisible(NULL)
-          }),
-          error = function(e) NULL
-        )
-        # Bounded settle: wait up to 60s for the setup tasks, checking daemon
-        # liveness as we go (.settle_mirai_tasks); collect_mirai() must not
-        # be called while a task is unresolved -- it blocks with no timeout.
-        settled = private$.settle_mirai_tasks(setup_tasks)
-        if (settled && private$.mirai_daemons_alive()) return(invisible(NULL))
-        # Failed launch: tear down before retrying (or erroring out).
-        tryCatch(mirai::daemons(0), error = function(e) invisible(NULL))
-      }
-      stop(
-        "mirai daemons failed to start (twice): daemon processes died or never ",
-        "connected within 60s. Cannot run this simulation with num_cores > 1 on ",
-        "the mirai backend; rerun serially (num_cores = 1) or investigate the ",
-        "daemon launch failure (e.g. system load, R_LIBS visibility for workers)."
-      )
-    },
     # ── Design spec parsing ───────────────────────────────────────────────────
     .parse_design_classes_and_params = function(spec, eval_env) {
-      if (is.null(spec)) {
-        classes = private$.default_design_classes()
-        return(list(classes = classes, params = lapply(classes, function(...) list())))
-      }
-      if (!is.list(spec))
-        stop("design_classes_and_params must be NULL or a list")
-      nm = names(spec)
-      if (is.null(nm)) nm = rep("", length(spec))
-      classes = vector("list", length(spec))
-      params  = vector("list", length(spec))
-      for (i in seq_along(spec)) {
-        entry_name = nm[[i]]
-        entry      = spec[[i]]
-        if (inherits(entry, "R6ClassGenerator")) {
-          classes[[i]] = entry
-          params[[i]]  = list()
-          next
-        }
-        if (!nzchar(entry_name)) {
-          stop(
-            "design_classes_and_params[[", i, "]] must be an R6 class generator ",
-            "or a named parameter list whose name is the design class"
-          )
-        }
-        cls = private$.resolve_design_class(entry_name, eval_env)
-        if (!inherits(cls, "R6ClassGenerator"))
-          stop("design class '", entry_name, "' is not an R6 class generator")
-        if (is.null(entry)) {
-          entry = list()
-        } else if (!is.list(entry)) {
-          stop("design_classes_and_params[['", entry_name, "']] must be a list of parameters")
-        }
-        classes[[i]] = cls
-        params[[i]]  = entry
-      }
-      list(classes = classes, params = params)
-    },
-    .resolve_design_class = function(class_name, eval_env) {
-      if (exists(class_name, envir = eval_env, inherits = TRUE))
-        return(get(class_name, envir = eval_env, inherits = TRUE))
-      ns = asNamespace("EDI")
-      if (exists(class_name, envir = ns, inherits = FALSE))
-        return(get(class_name, envir = ns, inherits = FALSE))
-      stop("could not find design class '", class_name, "'")
+      private$.parse_class_spec("design", spec, eval_env)
     },
     # ── Inference spec parsing ────────────────────────────────────────────────
     .parse_inference_classes_and_params = function(spec, eval_env) {
+      private$.parse_class_spec("inference", spec, eval_env)
+    },
+    # One parser for both class specs (v1.0.6-TODO-193); kind is "design" or
+    # "inference". Only inference constructor arguments are checked against
+    # initialize() here (.validate_r6_init_args()); design parameters are
+    # combined with response_type and n later.
+    .parse_class_spec = function(kind, spec, eval_env) {
+      arg_name = paste0(kind, "_classes_and_params")
       if (is.null(spec)) {
-        classes = private$.default_inference_classes()
+        classes = if (identical(kind, "design")) private$.default_design_classes() else private$.default_inference_classes()
         return(list(classes = classes, params = lapply(classes, function(...) list())))
       }
       if (!is.list(spec))
-        stop("inference_classes_and_params must be NULL or a list")
+        stop(arg_name, " must be NULL or a list")
       nm = names(spec)
       if (is.null(nm)) nm = rep("", length(spec))
       classes = vector("list", length(spec))
@@ -2254,31 +2191,31 @@ SimulationFramework = R6::R6Class("SimulationFramework",
         }
         if (!nzchar(entry_name)) {
           stop(
-            "inference_classes_and_params[[", i, "]] must be an R6 class generator ",
-            "or a named parameter list whose name is the inference class"
+            arg_name, "[[", i, "]] must be an R6 class generator ",
+            "or a named parameter list whose name is the ", kind, " class"
           )
         }
-        cls = private$.resolve_inference_class(entry_name, eval_env)
+        cls = private$.resolve_class(kind, entry_name, eval_env)
         if (!inherits(cls, "R6ClassGenerator"))
-          stop("inference class '", entry_name, "' is not an R6 class generator")
+          stop(kind, " class '", entry_name, "' is not an R6 class generator")
         if (is.null(entry)) {
           entry = list()
         } else if (!is.list(entry)) {
-          stop("inference_classes_and_params[['", entry_name, "']] must be a list of parameters")
+          stop(arg_name, "[['", entry_name, "']] must be a list of parameters")
         }
-        private$.validate_r6_init_args(cls, entry, "inference_classes_and_params")
+        if (identical(kind, "inference")) private$.validate_r6_init_args(cls, entry, arg_name)
         classes[[i]] = cls
         params[[i]]  = entry
       }
       list(classes = classes, params = params)
     },
-    .resolve_inference_class = function(class_name, eval_env) {
+    .resolve_class = function(kind, class_name, eval_env) {
       if (exists(class_name, envir = eval_env, inherits = TRUE))
         return(get(class_name, envir = eval_env, inherits = TRUE))
       ns = asNamespace("EDI")
       if (exists(class_name, envir = ns, inherits = FALSE))
         return(get(class_name, envir = ns, inherits = FALSE))
-      stop("could not find inference class '", class_name, "'")
+      stop("could not find ", kind, " class '", class_name, "'")
     },
     .validate_r6_init_args = function(r6gen, args, arg_name) {
       if (length(args) == 0L) return(invisible(TRUE))
@@ -3169,6 +3106,9 @@ SimulationFramework = R6::R6Class("SimulationFramework",
             design_extra$cluster_col = x_names_w[min(2L, length(x_names_w))]
           if ("factors"     %in% fn_formals_w && !"factors"     %in% names(design_extra))
             design_extra$factors = list(treatment = 2L)
+          if (identical(design_gen$classname, "DesignFixedRerandomization") &&
+              !any(c("obj_val_cutoff", "prop_acceptable") %in% names(design_extra)))
+            design_extra$prop_acceptable = 0.1
         }
         # Build design (extracted from .build_design)
         obs_out = NULL  # reset per-design; populated in Mode 3 branch below
@@ -3334,16 +3274,7 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           if (is.list(inf_obj) && !is.null(inf_obj$fatal_error)) return(inf_obj)
           
           if (is.null(inf_obj)) next
-          is_mean_diff = is(inf_obj, "InferenceAllSimpleAverageDiff") ||
-                         is(inf_obj, "InferenceIncidWald") ||
-                         is(inf_obj, "InferenceIncidCMH") ||
-                         is(inf_obj, "InferenceIncidExtendedRobins") ||
-                         is(inf_obj, "InferenceIncidRiskDiff") ||
-                         is(inf_obj, "InferenceIncidMiettinenNurminenRiskDiff") ||
-                         is(inf_obj, "InferenceIncidNewcombeRiskDiff") ||
-                         is(inf_obj, "InferenceIncidKKNewcombeRiskDiff") ||
-                         is(inf_obj, "InferenceIncidKKGCompRiskDiff") ||
-                         is(inf_obj, "InferencePropGCompMeanDiff")
+          is_mean_diff = edi_sim_inference_scores_mean_diff(inf_obj)
           te = if (!is.null(state$make_estimand_fn) || !is.null(state$custom_dgp)) {
             true_mean_diff_ate  # custom estimand always wins regardless of inference class type
           } else if (is_mean_diff) {
@@ -3441,6 +3372,31 @@ SimulationFramework = R6::R6Class("SimulationFramework",
             )
             if (!is.null(progress_cb)) progress_cb()
           }
+          # One inference call of the given type: errors become an error record
+          # (handle_error() returns a fatal result to propagate when the run
+          # stops on error) or the type's NA fallback (v1.0.6-TODO-193).
+          call_inference = function(type, method, args, na_value) {
+            tryCatch(do.call(inf_obj[[method]], args), error = function(e) {
+              fatal = handle_error(make_error(
+                stage = "inference_call",
+                design = design_name,
+                design_params = design_extra,
+                inference = inf_name,
+                inference_params = inf_ctor_extra,
+                inference_type = type,
+                inference_type_params = args,
+                message = conditionMessage(e),
+                metadata = list(
+                  method = method,
+                  design_class = design_gen$classname,
+                  inference_class = inf_gen$classname,
+                  condition_class = class(e)
+                )
+              ))
+              if (!is.null(fatal)) return(fatal)
+              na_value
+            })
+          }
           # Advance progress for already-present results (cached)
           if (!is.null(progress_cb) && length(valid_inference_types) > length(pending_inference_types)) {
              already_done = length(valid_inference_types) - length(pending_inference_types)
@@ -3450,51 +3406,13 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           if (supports_asymp_inference(inf_obj) && any(c("asymp_ci", "asymp_pval") %in% pending_inference_types)) {
             if ("asymp_pval" %in% pending_inference_types) {
               args = get_args("asymp_pval")
-              pval_a = tryCatch(do.call(inf_obj$compute_asymp_two_sided_pval, args), error = function(e) {
-                fatal = handle_error(make_error(
-                  stage = "inference_call",
-                  design = design_name,
-                  design_params = design_extra,
-                  inference = inf_name,
-                  inference_params = inf_ctor_extra,
-                  inference_type = "asymp_pval",
-                  inference_type_params = args,
-                  message = conditionMessage(e),
-                  metadata = list(
-                    method = "compute_asymp_two_sided_pval",
-                    design_class = design_gen$classname,
-                    inference_class = inf_gen$classname,
-                    condition_class = class(e)
-                  )
-                ))
-                if (!is.null(fatal)) return(fatal)
-                NA_real_
-              })
+              pval_a = call_inference("asymp_pval", "compute_asymp_two_sided_pval", args, NA_real_)
               if (is.list(pval_a) && !is.null(pval_a$fatal_error)) return(pval_a)
               local_record("asymp_pval", c(NA_real_, NA_real_), pval_a)
             }
             if ("asymp_ci" %in% pending_inference_types) {
               args = get_args("asymp_ci", list(alpha = state$alpha))
-              ci_a = tryCatch(do.call(inf_obj$compute_asymp_confidence_interval, args), error = function(e) {
-                fatal = handle_error(make_error(
-                  stage = "inference_call",
-                  design = design_name,
-                  design_params = design_extra,
-                  inference = inf_name,
-                  inference_params = inf_ctor_extra,
-                  inference_type = "asymp_ci",
-                  inference_type_params = args,
-                  message = conditionMessage(e),
-                  metadata = list(
-                    method = "compute_asymp_confidence_interval",
-                    design_class = design_gen$classname,
-                    inference_class = inf_gen$classname,
-                    condition_class = class(e)
-                  )
-                ))
-                if (!is.null(fatal)) return(fatal)
-                c(NA_real_, NA_real_)
-              })
+              ci_a = call_inference("asymp_ci", "compute_asymp_confidence_interval", args, c(NA_real_, NA_real_))
               if (is.list(ci_a) && !is.null(ci_a$fatal_error)) return(ci_a)
               local_record("asymp_ci", ci_a, NA_real_)
             }
@@ -3503,51 +3421,13 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           if (supports_exact_inference(inf_obj) && any(c("exact_ci", "exact_pval") %in% pending_inference_types)) {
             if ("exact_pval" %in% pending_inference_types) {
               args = get_args("exact_pval")
-              pval_e = tryCatch(do.call(inf_obj$compute_exact_two_sided_pval_for_treatment_effect, args), error = function(e) {
-                fatal = handle_error(make_error(
-                  stage = "inference_call",
-                  design = design_name,
-                  design_params = design_extra,
-                  inference = inf_name,
-                  inference_params = inf_ctor_extra,
-                  inference_type = "exact_pval",
-                  inference_type_params = args,
-                  message = conditionMessage(e),
-                  metadata = list(
-                    method = "compute_exact_two_sided_pval_for_treatment_effect",
-                    design_class = design_gen$classname,
-                    inference_class = inf_gen$classname,
-                    condition_class = class(e)
-                  )
-                ))
-                if (!is.null(fatal)) return(fatal)
-                NA_real_
-              })
+              pval_e = call_inference("exact_pval", "compute_exact_two_sided_pval_for_treatment_effect", args, NA_real_)
               if (is.list(pval_e) && !is.null(pval_e$fatal_error)) return(pval_e)
               local_record("exact_pval", c(NA_real_, NA_real_), pval_e)
             }
             if ("exact_ci" %in% pending_inference_types) {
               args = get_args("exact_ci", list(alpha = state$alpha))
-              ci_e = tryCatch(do.call(inf_obj$compute_exact_confidence_interval, args), error = function(e) {
-                fatal = handle_error(make_error(
-                  stage = "inference_call",
-                  design = design_name,
-                  design_params = design_extra,
-                  inference = inf_name,
-                  inference_params = inf_ctor_extra,
-                  inference_type = "exact_ci",
-                  inference_type_params = args,
-                  message = conditionMessage(e),
-                  metadata = list(
-                    method = "compute_exact_confidence_interval",
-                    design_class = design_gen$classname,
-                    inference_class = inf_gen$classname,
-                    condition_class = class(e)
-                  )
-                ))
-                if (!is.null(fatal)) return(fatal)
-                c(NA_real_, NA_real_)
-              })
+              ci_e = call_inference("exact_ci", "compute_exact_confidence_interval", args, c(NA_real_, NA_real_))
               if (is.list(ci_e) && !is.null(ci_e$fatal_error)) return(ci_e)
               local_record("exact_ci", ci_e, NA_real_)
             }
@@ -3556,51 +3436,13 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           if (supports_nonparam_bootstrap_inference(inf_obj) && any(c("boot_ci", "boot_pval") %in% pending_inference_types)) {
             if ("boot_pval" %in% pending_inference_types) {
               args = get_args("boot_pval", list(B = state$B_boot, na.rm = TRUE))
-              pval_b = tryCatch(do.call(inf_obj$compute_bootstrap_two_sided_pval, args), error = function(e) {
-                fatal = handle_error(make_error(
-                  stage = "inference_call",
-                  design = design_name,
-                  design_params = design_extra,
-                  inference = inf_name,
-                  inference_params = inf_ctor_extra,
-                  inference_type = "boot_pval",
-                  inference_type_params = args,
-                  message = conditionMessage(e),
-                  metadata = list(
-                    method = "compute_bootstrap_two_sided_pval",
-                    design_class = design_gen$classname,
-                    inference_class = inf_gen$classname,
-                    condition_class = class(e)
-                  )
-                ))
-                if (!is.null(fatal)) return(fatal)
-                NA_real_
-              })
+              pval_b = call_inference("boot_pval", "compute_bootstrap_two_sided_pval", args, NA_real_)
               if (is.list(pval_b) && !is.null(pval_b$fatal_error)) return(pval_b)
               local_record("boot_pval", c(NA_real_, NA_real_), pval_b)
             }
             if ("boot_ci" %in% pending_inference_types) {
               args = get_args("boot_ci", list(B = state$B_boot, alpha = state$alpha, na.rm = TRUE, show_progress = FALSE))
-              ci_b = tryCatch(do.call(inf_obj$compute_bootstrap_confidence_interval, args), error = function(e) {
-                fatal = handle_error(make_error(
-                  stage = "inference_call",
-                  design = design_name,
-                  design_params = design_extra,
-                  inference = inf_name,
-                  inference_params = inf_ctor_extra,
-                  inference_type = "boot_ci",
-                  inference_type_params = args,
-                  message = conditionMessage(e),
-                  metadata = list(
-                    method = "compute_bootstrap_confidence_interval",
-                    design_class = design_gen$classname,
-                    inference_class = inf_gen$classname,
-                    condition_class = class(e)
-                  )
-                ))
-                if (!is.null(fatal)) return(fatal)
-                c(NA_real_, NA_real_)
-              })
+              ci_b = call_inference("boot_ci", "compute_bootstrap_confidence_interval", args, c(NA_real_, NA_real_))
               if (is.list(ci_b) && !is.null(ci_b$fatal_error)) return(ci_b)
               local_record("boot_ci", ci_b, NA_real_)
             }
@@ -3609,26 +3451,7 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           if (supports_inference_capability(inf_obj, "randomization_test") && any(c("rand_ci", "rand_pval") %in% pending_inference_types)) {
             if ("rand_pval" %in% pending_inference_types) {
               args = get_args("rand_pval", list(r = state$r_rand, na.rm = TRUE, show_progress = FALSE))
-              pval_r = tryCatch(do.call(inf_obj$compute_rand_two_sided_pval, args), error = function(e) {
-                fatal = handle_error(make_error(
-                  stage = "inference_call",
-                  design = design_name,
-                  design_params = design_extra,
-                  inference = inf_name,
-                  inference_params = inf_ctor_extra,
-                  inference_type = "rand_pval",
-                  inference_type_params = args,
-                  message = conditionMessage(e),
-                  metadata = list(
-                    method = "compute_rand_two_sided_pval",
-                    design_class = design_gen$classname,
-                    inference_class = inf_gen$classname,
-                    condition_class = class(e)
-                  )
-                ))
-                if (!is.null(fatal)) return(fatal)
-                NA_real_
-              })
+              pval_r = call_inference("rand_pval", "compute_rand_two_sided_pval", args, NA_real_)
               if (is.list(pval_r) && !is.null(pval_r$fatal_error)) return(pval_r)
               local_record("rand_pval", c(NA_real_, NA_real_), pval_r)
             }
@@ -3636,26 +3459,7 @@ SimulationFramework = R6::R6Class("SimulationFramework",
                 supports_inference_capability(inf_obj, "randomization_ci") &&
                 state$response_type %in% c("continuous", "proportion", "count")) {
               args = get_args("rand_ci", list(r = state$r_rand, alpha = state$alpha, pval_epsilon = state$pval_epsilon, show_progress = FALSE))
-              ci_r = tryCatch(do.call(inf_obj$compute_rand_confidence_interval, args), error = function(e) {
-                fatal = handle_error(make_error(
-                  stage = "inference_call",
-                  design = design_name,
-                  design_params = design_extra,
-                  inference = inf_name,
-                  inference_params = inf_ctor_extra,
-                  inference_type = "rand_ci",
-                  inference_type_params = args,
-                  message = conditionMessage(e),
-                  metadata = list(
-                    method = "compute_rand_confidence_interval",
-                    design_class = design_gen$classname,
-                    inference_class = inf_gen$classname,
-                    condition_class = class(e)
-                  )
-                ))
-                if (!is.null(fatal)) return(fatal)
-                c(NA_real_, NA_real_)
-              })
+              ci_r = call_inference("rand_ci", "compute_rand_confidence_interval", args, c(NA_real_, NA_real_))
               if (is.list(ci_r) && !is.null(ci_r$fatal_error)) return(ci_r)
               local_record("rand_ci", ci_r, NA_real_)
             }
@@ -4177,6 +3981,9 @@ SimulationFramework = R6::R6Class("SimulationFramework",
           design_extra$cluster_col = x_names[min(2L, length(x_names))]
         if ("factors"     %in% fn_formals && !"factors"     %in% names(design_extra))
           design_extra$factors = list(treatment = 2L)
+        if (identical(design_gen$classname, "DesignFixedRerandomization") &&
+            !any(c("obj_val_cutoff", "prop_acceptable") %in% names(design_extra)))
+          design_extra$prop_acceptable = 0.1
       }
       des_obj = do.call(design_gen$new, c(
         list(response_type = private$current_response_type, n = n),
@@ -4245,8 +4052,8 @@ SimulationFramework = R6::R6Class("SimulationFramework",
     .flush_pending_to_disk = function() {
       if (length(private$pending_file_rows) == 0L) return(invisible(NULL))
       combined = data.table::rbindlist(private$pending_file_rows, use.names = TRUE, fill = TRUE)
-      private$pending_file_rows = list()
       private$.append_result_row_to_file(combined)
+      private$pending_file_rows = list()
       invisible(NULL)
     },
     # Append multiple rows to raw_results and write to disk in one go.

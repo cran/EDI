@@ -36,7 +36,7 @@ inf$compute_rand_two_sided_pval(r = 200, show_progress = FALSE)
 
 ## ----ols-boot-----------------------------------------------------------------
 inf$set_seed(1)
-inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 200, show_progress = FALSE)
+inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 501, show_progress = FALSE)
 
 ## ----suite--------------------------------------------------------------------
 suite = InferenceSuite$new(des)
@@ -52,7 +52,7 @@ for (i in seq_len(n)) {
 }
 
 ## ----seq-inference------------------------------------------------------------
-inf_seq = InferenceContinKKOLSIVWC$new(des_seq, verbose = FALSE)
+inf_seq = InferenceContinKKOLSOneLik$new(des_seq, verbose = FALSE)
 inf_seq$num_cores = 1L
 inf_seq$compute_estimate()
 inf_seq$compute_asymp_confidence_interval(alpha = 0.05)

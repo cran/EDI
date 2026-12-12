@@ -7,7 +7,8 @@
 #' @details
 #' \strong{Model.} Two robust M/MM-estimator regressions are fit independently:
 #' one on the within-pair outcome differences for matched pairs (with covariate
-#' differences as predictors, no intercept), and one on the reservoir subjects
+#' differences as predictors and an intercept that estimates the treatment
+#' effect), and one on the reservoir subjects
 #' (raw covariates plus a treatment indicator). Each yields a treatment-effect
 #' estimate \eqn{\hat\beta_{T,k}} and estimated variance. The two are combined
 #' by inverse-variance weighting into a single \eqn{\hat\beta_T}, the same
@@ -29,6 +30,8 @@
 #' efficiency under exactly-Gaussian errors for resistance to heavy tails and
 #' contamination.
 #'
+#' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
+#'
 #' @references
 #' Kapelner, A. and Krieger, A. M. (2014). Matching on-the-fly: Sequential
 #' allocation with higher power and efficiency. \emph{Biometrics}, 70(2),
@@ -38,8 +41,6 @@
 #'   \href{https://www.statsmodels.org/stable/rlm.html}{statsmodels RLM}.
 #'   \href{https://en.wikipedia.org/wiki/Robust_regression}{Robust regression}
 #'   (orientation).
-#'
-#' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 #' @export
 #' @keywords internal
 # Static leaf source (2026-08-17 migration, same shape as the other four KK
@@ -63,8 +64,8 @@ ContinKKRobustRegrIVWCSource = list(
 		#'   reused. If a formula is provided, a new design matrix is constructed from the
 		#'   design's imputed covariates.
 		#' @param method  		Robust-regression fitting method for `MASS::rlm`; one of `"M"` or `"MM"`.
-		#' @param maxit  		Maximum number of robust-regression iterations. If `NULL`, a
-		#'   data-adaptive default is chosen at fit time.
+		#' @param maxit  		Maximum number of robust-regression iterations. If `NULL`, 100
+		#'   (a safety cap: fits stop as soon as the `acc` convergence test passes).
 		#' @param acc  			Convergence tolerance for `MASS::rlm`. If `NULL`, a
 		#'   data-adaptive default is chosen at fit time.
 		#' @param start_with_ols  Whether to compute an OLS warm start and pass it to `MASS::rlm`
@@ -80,7 +81,7 @@ ContinKKRobustRegrIVWCSource = list(
 				assertFormula(model_formula, null.ok = TRUE)
 				assertChoice(method, c("M", "MM"))
 				if (!is.null(maxit)) assertCount(maxit, positive = TRUE)
-				if (!is.null(acc)) assertNumeric(acc, lower = .Machine$double.xmin, upper = 1)
+				if (!is.null(acc)) assertNumeric(acc, len = 1, lower = .Machine$double.xmin, upper = 1, any.missing = FALSE)
 				assertFlag(start_with_ols)
 				assertFlag(use_rcpp)
 			}
@@ -114,7 +115,9 @@ ContinKKRobustRegrIVWCSource = list(
 		#'   \eqn{w_k = 1/\widehat{\mathrm{Var}}(\hat\beta_{T,k})}; a component is dropped from the
 		#'   combination if it is not estimable (e.g. too few observations). See
 		#'   \code{\link[EDI:Inference]{Inference}} for the general estimate contract.
-		#' @param estimate_only Logical. If \code{TRUE}, skip variance-component calculations.
+		#' @param estimate_only Logical. If \code{TRUE}, omit only the final combined
+		#'   standard error. Component variances are still computed because inverse-variance
+		#'   weighting is required for the point estimate.
 		#' @return Numeric scalar treatment-effect estimate on the outcome's natural scale.
 		compute_estimate = function(estimate_only = FALSE){
 			private$shared(estimate_only = estimate_only)
@@ -132,7 +135,7 @@ ContinKKRobustRegrIVWCSource = list(
 		#'   nonestimable.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -147,7 +150,7 @@ ContinKKRobustRegrIVWCSource = list(
 		#' @return Numeric scalar p-value in \eqn{[0, 1]}, or \code{NA_real_} if nonestimable.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
@@ -183,15 +186,15 @@ ContinKKRobustRegrIVWCSource = list(
 				
 		# reduce_design_matrix_once() is inherited from InferenceMixinKKPassThroughCompound.
 		resolve_rlm_control = function(X){
-			p = ncol(X)
+			# The iteration cap is only a safeguard: converged fits stop at `acc`
+			# (MASS::rlm's relative residual-change test, which the Rcpp kernel
+			# uses too for method = "M"). The old p-dependent caps of 10/15/20
+			# (start_with_ols) were below rlm's own default of 20, and M-estimation
+			# with the MAD scale re-estimated every iteration needed up to 26
+			# iterations on a 20-subject reservoir with outliers, so rlm stopped
+			# unconverged and the fit came back NA (v1.0.6-TODO-50).
 			maxit = private$rlm_maxit
-			if (is.null(maxit)) {
-				maxit = if (isTRUE(private$rlm_start_with_ols)) {
-					if (p <= 3L) 10L else if (p <= 10L) 15L else 20L
-				} else {
-					if (p <= 3L) 15L else if (p <= 10L) 20L else 25L
-				}
-			}
+			if (is.null(maxit)) maxit = 100L
 			acc = private$rlm_acc
 			if (is.null(acc)) {
 				acc = if (isTRUE(private$rlm_start_with_ols)) 1e-4 else 1e-3
@@ -214,13 +217,15 @@ ContinKKRobustRegrIVWCSource = list(
 			nRT = KKstats$nRT
 			nRC = KKstats$nRC
 			if (m > 0){
-				private$robust_for_matched_pairs(estimate_only = estimate_only)
+				# IVWC needs the component variance to combine a point-only fit too.
+				# The outer caller still suppresses only the final combined SE.
+				private$robust_for_matched_pairs(estimate_only = FALSE)
 			}
 			beta_m = private$cached_values$beta_T_matched
 			ssq_m  = private$cached_values$ssq_beta_T_matched
 			m_ok   = !is.null(beta_m) && is.finite(beta_m) && !is.null(ssq_m) && is.finite(ssq_m) && ssq_m > 0
 			if (nRT > 0 && nRC > 0){
-				private$robust_for_reservoir(estimate_only = estimate_only)
+				private$robust_for_reservoir(estimate_only = FALSE)
 			}
 			beta_r = private$cached_values$beta_T_reservoir
 			ssq_r  = private$cached_values$ssq_beta_T_reservoir
@@ -243,6 +248,11 @@ ContinKKRobustRegrIVWCSource = list(
 		# estimate_only = TRUE forces "M" (fast, no LQS phase) for the point estimate.
 		fit_rlm_with_treatment = function(X, y, j_treat, estimate_only = FALSE){
 			if (nrow(X) <= ncol(X)) return(NULL)
+			# fast_robust_regression_cpp() silently returns a 0 coefficient on
+			# non-finite input (2026-10-23, release_v1_0_5.md TODO-131; same guard
+			# as InferenceContinKKRobustRegrOneLik's fit_rlm()). Non-finite rows
+			# mean the fit is not estimable, never beta = 0.
+			if (any(!is.finite(y)) || any(!is.finite(X))) return(NULL)
 			ctrl = private$resolve_rlm_control(X)
 			if (private$use_rcpp) {
 				method_to_try = if (estimate_only || isTRUE(private$rlm_force_M)) "M" else private$rlm_method
@@ -268,6 +278,9 @@ ContinKKRobustRegrIVWCSource = list(
 					error = function(e) NULL
 				)
 				if (is.null(fit)) return(NULL)
+				# Same rule as the MASS::rlm path below: a fit that has not converged
+				# within maxit is nonestimable (v1.0.6-TODO-50).
+				if (!isTRUE(fit$converged)) return(NULL)
 				coef_vec = as.numeric(fit$coefficients)
 				if (length(coef_vec) < j_treat || !is.finite(coef_vec[j_treat])) return(NULL)
 				beta = coef_vec[j_treat]
@@ -363,7 +376,7 @@ ContinKKRobustRegrIVWCSource = list(
 		robust_for_matched_pairs = function(estimate_only = FALSE){
 			yd = private$cached_values$KKstats$y_matched_diffs
 			m  = length(yd)
-			if (ncol(as.matrix(private$X)) > 0){
+			if (ncol(as.matrix(private$get_X())) > 0){
 				Xd = as.matrix(private$cached_values$KKstats$X_matched_diffs)
 				X = if (ncol(Xd) > 0L) cbind(1, Xd) else matrix(1, nrow = m, ncol = 1L)
 				reduced = private$reduce_design_matrix_once(
@@ -389,7 +402,7 @@ ContinKKRobustRegrIVWCSource = list(
 			w_r = private$cached_values$KKstats$w_reservoir
 			X_r = as.matrix(private$cached_values$KKstats$X_reservoir)
 			j_treat = 2L
-			if (ncol(as.matrix(private$X)) > 0){
+			if (ncol(as.matrix(private$get_X())) > 0){
 				X_full = cbind(1, w_r, X_r)
 				reduced = private$reduce_design_matrix_once(
 					X_full,
@@ -420,6 +433,10 @@ ContinKKRobustRegrIVWCSource = list(
 #' and reservoir outcomes, with treatment and, optionally, all recorded covariates
 #' as predictors.
 #'
+#' \strong{No Bayesian bootstrap.} Its MM-estimator fits have no weighted refit, so this class does not
+#' offer the Bayesian bootstrap (\code{supports_bayesian_bootstrap()} is \code{FALSE}).
+#' Its other resampling methods are unaffected.
+#'
 #' @examples
 #' \donttest{
 #' seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'continuous')
@@ -434,12 +451,26 @@ ContinKKRobustRegrIVWCSource = list(
 InferenceContinKKRobustRegrIVWC = define_inference_class(
 	classname = "InferenceContinKKRobustRegrIVWC",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "ContinKKRobustRegrIVWC"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"ContinKKRobustRegrIVWC"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other survival/count KK migration this session (RandCI's Zhang
 		# dispatch never applies to continuous data anyway).
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
+	),
+	private = list(
+		# v1.0.6-TODO-217: no Bayesian bootstrap. Without a weighted refit of this
+		# estimator the replicate fell through to the KK compound's generic
+		# mean-difference fallback, a different estimator from compute_estimate();
+		# its MM-estimator fits have no weighted refit here.
+		supports_bayesian_bootstrap = function() FALSE
 	),
 	metadata = list(likelihood_tier = "quasi"),
 	overrides = list(
@@ -458,6 +489,7 @@ InferenceContinKKRobustRegrIVWC = define_inference_class(
 			"compute_estimate_with_bootstrap_weights"
 		),
 		private = c(
+			"supports_bayesian_bootstrap",
 			"resolve_jackknife_unit",
 			"jackknife_block_size_gt_one_unsupported",
 			"mark_jackknife_nonestimable_if_block_unsupported",

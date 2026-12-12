@@ -78,7 +78,7 @@ ExactBinomialIncidenceSource = list(
 		},
 		compute_exact_confidence_interval_by_type = function(type, alpha, args_for_type){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 				private$assert_exact_inference_params(type, args_for_type)
 			}
 			switch(type,
@@ -87,7 +87,7 @@ ExactBinomialIncidenceSource = list(
 		},
 		compute_exact_two_sided_pval_for_treatment_effect_by_type = function(type, delta, args_for_type){
 			if (should_run_asserts()) {
-				assertNumeric(delta, len = 1)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 				private$assert_exact_inference_params(type, args_for_type)
 			}
 			switch(type,
@@ -122,7 +122,17 @@ ExactBinomialIncidenceSource = list(
 			if (stats$d_plus + stats$d_minus <= 0L) {
 				return(1)
 			}
-			zhang_exact_binom_pval_cpp(stats$d_plus, stats$d_minus, delta_0)
+			if (!is.finite(delta_0)) return(NA_real_)
+			# Use the equal-tail (central) binomial rule.  ci_exact_binomial()
+			# is the corresponding Clopper--Pearson interval, so this test and
+			# interval are inversions of one another even away from delta_0 = 0.
+			# The exported zhang_exact_binom_pval_cpp() intentionally retains its
+			# minlike convention for Zhang's separate exact-test machinery.
+			d_total = stats$d_plus + stats$d_minus
+			p_0 = stats::plogis(delta_0)
+			p_lower = stats::pbinom(stats$d_plus, d_total, p_0)
+			p_upper = stats::pbinom(stats$d_plus - 1L, d_total, p_0, lower.tail = FALSE)
+			min(1, 2 * min(p_lower, p_upper))
 		},
 		ci_exact_binomial = function(alpha){
 			stats = private$get_exact_binomial_stats()
@@ -185,13 +195,15 @@ ExactBinomialIncidenceSource = list(
 #' ratio \eqn{\log\left((d_+ + 0.5)/(d_- + 0.5)\right)}; the confidence interval
 #' inverts the exact (Clopper-Pearson) binomial confidence interval for
 #' \eqn{d_+ / (d_+ + d_-)} against \eqn{1/2} (via \code{stats::binom.test}) onto
-#' the log-odds scale; and the two-sided p-value is an exact binomial test of
-#' \eqn{d_+} vs. \eqn{d_-} (via \code{zhang_exact_binom_pval_cpp}) against a
-#' null log odds ratio. This class is available for
+#' the log-odds scale. Its two-sided p-value uses the corresponding equal-tail
+#' (central) exact binomial rule against a null log odds ratio, so the interval
+#' and test invert one another for every null value. This class is available for
 #' \code{DesignFixedBinaryMatch} and KK matching-on-the-fly designs. For KK
 #' designs, only the matched-pair data are used and the reservoir is ignored.
-#' If there are no matched pairs, or no discordant pairs, the relevant
-#' quantities are reported as non-estimable rather than as \code{NaN}/\code{Inf}.
+#' If there are no matched pairs, \code{compute_estimate()} returns \code{NA}
+#' and marks the estimate non-estimable. The exact confidence interval and
+#' p-value methods stop with an error when there are no matched pairs or no
+#' discordant pairs.
 #'
 #' @examples
 #' \donttest{
@@ -204,6 +216,7 @@ ExactBinomialIncidenceSource = list(
 #' inf$compute_estimate()
 #' }
 #' @name InferenceIncidExactBinomial
+#' @eval rd_small_sample_section("InferenceIncidExactBinomial")
 #' @export
 InferenceIncidExactBinomial = define_inference_class(
 	classname = "InferenceIncidExactBinomial",
@@ -228,4 +241,32 @@ NULL
 
 #' @R6method InferenceIncidExactBinomial$compute_estimate
 #' @template exact-binomial-compute-estimate
+NULL
+
+#' @R6method InferenceIncidExactBinomial$compute_exact_confidence_interval
+#' @description Exact confidence interval for the log odds ratio from the
+#'   discordant matched pairs: the Clopper-Pearson interval
+#'   (\code{\link[stats]{binom.test}}) for the share of discordant pairs in which
+#'   the treated member has the event, mapped to the log-odds scale with
+#'   \code{qlogis()}.
+#' @param alpha Significance level; the interval has level \code{1 - alpha}.
+#' @param pval_epsilon Accepted for interface compatibility and ignored: the
+#'   interval is closed form, so any value gives the same interval.
+#' @param type Exact inference type; only \code{"Binomial"} (the default) is accepted.
+#' @param args_for_type Optional list keyed by type; \code{list(Binomial = list())}
+#'   is the only valid form and has no settings.
+#' @return A length-2 numeric vector of lower and upper bounds.
+NULL
+
+#' @R6method InferenceIncidExactBinomial$compute_exact_two_sided_pval_for_treatment_effect
+#' @description Exact equal-tail binomial p-value for \eqn{H_0:} log odds ratio
+#'   \eqn{= \delta}, computed on the discordant matched pairs with success
+#'   probability \code{plogis(delta)}; it is the test that
+#'   \code{$compute_exact_confidence_interval()} inverts.
+#' @param delta Null log odds ratio. Default \code{0}.
+#' @param type Exact inference type; only \code{"Binomial"} (the default) is accepted.
+#' @param args_for_type Optional list keyed by type; \code{list(Binomial = list())}
+#'   is the only valid form and has no settings.
+#' @return A two-sided p-value. With no matched pair or no discordant pair the
+#'   method stops with an error.
 NULL

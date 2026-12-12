@@ -14,6 +14,16 @@
 #' (\code{likelihood_tier = "quasi"}): standard errors are GEE sandwich (robust)
 #' standard errors, not model-likelihood-based.
 #'
+#' Under (quasi-)complete separation (fitted means numerically 0 or
+#' 1) the logit GEE has no finite solution: the fitter stops at a huge estimate and
+#' the sandwich standard error collapses with it. The standard error is then treated
+#' as unavailable, so the asymptotic p-value and confidence interval are \code{NA}
+#' (not a spurious \eqn{p \approx 0}), with one warning of class
+#' \code{edi_logistic_separation_warning} per object (silent inside resampling).
+#' The point estimate is returned unchanged. Use a randomization test
+#' (\code{$compute_rand_two_sided_pval()}) or fewer
+#' covariates instead.
+#'
 #' @references Liang, K.-Y., and Zeger, S. L. (1986). "Longitudinal Data
 #'   Analysis Using Generalized Linear Models." \emph{Biometrika}, 73(1),
 #'   13-22, \doi{10.1093/biomet/73.1.13}, for the GEE estimating-equation
@@ -29,11 +39,17 @@
 #' inf = InferencePropKKGEE$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferencePropKKGEE")
 #' @export
 InferencePropKKGEE = define_inference_class(
 	classname = "InferencePropKKGEE",
 	inherit = Inference,
-	components = "KKGEE",
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"Jackknife",
+		"KKGEE"
+	),
 	public = list(
 		#' @description Initialize KK proportion-response GEE inference, validate
 		#'   the matched/reservoir design, and prepare the exchangeable-working-correlation
@@ -76,6 +92,7 @@ InferencePropKKGEE = define_inference_class(
 			"resolve_jackknife_unit",
 			"jackknife_block_size_gt_one_unsupported",
 			"mark_jackknife_nonestimable_if_block_unsupported",
+			"jackknife_full_fit_is_separated",
 			"supports_reusable_bootstrap_worker",
 			"create_bootstrap_worker_state",
 			"load_bootstrap_sample_into_worker",
@@ -119,6 +136,7 @@ InferencePropKKGEE = define_inference_class(
 #'   \doi{10.2307/2290687}, for the GLMM likelihood framework combined with the
 #'   conditional-logit term here.
 #'
+#' @eval rd_small_sample_section("InferencePropKKGLMM")
 #' @export
 InferencePropKKGLMM = R6::R6Class("InferencePropKKGLMM",
 	lock_objects = FALSE,
@@ -148,61 +166,7 @@ InferencePropKKGLMM = R6::R6Class("InferencePropKKGLMM",
 			private$shared(estimate_only = FALSE)
 			ctx = private$cached_values$likelihood_test_context
 			if (is.null(ctx) || is.null(private$cached_mod)) return(NULL)
-			d = ctx$d
-			j_treat = as.integer(ctx$j_T)
-			list(
-				X = d$X_conc,
-				j = j_treat,
-				d = d,
-				full_fit = private$cached_mod,
-				fit_null = function(delta, start = NULL){
-					fast_clogit_plus_glmm_cpp(
-						X_disc = d$X_disc, y_disc = d$y_disc,
-						X_conc = d$X_conc, y_conc = d$y_conc,
-						group_conc = d$group_conc,
-						has_discordant = d$has_discordant,
-						has_concordant = d$has_concordant,
-						warm_start_params = start %||% private$get_fit_warm_start_for_length("params", length(ctx$start)) %||% ctx$start,
-						warm_start_fisher_info = private$get_fit_warm_start_fisher(length(ctx$start)),
-						estimate_only = FALSE,
-						max_abs_log_sigma = private$max_abs_log_sigma,
-						fixed_idx = j_treat, fixed_values = delta,
-						optimization_alg = private$optimization_alg
-					)
-				},
-				extract_start = function(fit){ as.numeric(fit$params) },
-				score = function(fit){
-					as.numeric(get_clogit_plus_glmm_score_cpp(
-						d$X_disc, d$y_disc, d$X_conc, d$y_conc, d$group_conc,
-						as.numeric(fit$params), d$has_discordant, d$has_concordant,
-						private$max_abs_log_sigma
-					))
-				},
-				observed_information = function(fit){
-					as.matrix(get_clogit_plus_glmm_hessian_cpp(
-						d$X_disc, d$y_disc, d$X_conc, d$y_conc, d$group_conc,
-						as.numeric(fit$params), d$has_discordant, d$has_concordant,
-						private$max_abs_log_sigma
-					))
-				},
-				fisher_information = function(fit){
-					as.matrix(get_clogit_plus_glmm_hessian_cpp(
-						d$X_disc, d$y_disc, d$X_conc, d$y_conc, d$group_conc,
-						as.numeric(fit$params), d$has_discordant, d$has_concordant,
-						private$max_abs_log_sigma
-					))
-				},
-				information = function(fit){
-					as.matrix(get_clogit_plus_glmm_hessian_cpp(
-						d$X_disc, d$y_disc, d$X_conc, d$y_conc, d$group_conc,
-						as.numeric(fit$params), d$has_discordant, d$has_concordant,
-						private$max_abs_log_sigma
-					))
-				},
-				neg_loglik = function(fit){
-					as.numeric(fit$neg_loglik %||% fit$neg_ll)
-				}
-			)
+			clogit_plus_glmm_likelihood_spec(private, ctx, include_d = TRUE)
 		},
 		supports_lik_ratio_param_bootstrap = function() TRUE,
 		simulate_under_lik_null = function(spec, delta, null_fit){
@@ -236,9 +200,9 @@ InferencePropKKGLMM = R6::R6Class("InferencePropKKGLMM",
 
 			full_res = tryCatch(
 				fast_clogit_plus_glmm_cpp(
-					X_disc = d_sim$X_disc, y_disc = d_sim$y_disc,
-					X_conc = d_sim$X_conc, y_conc = d_sim$y_conc,
-					group_conc = d_sim$group_conc,
+					X_disc_r = d_sim$X_disc, y_disc_r = d_sim$y_disc,
+					X_conc_r = d_sim$X_conc, y_conc_r = d_sim$y_conc,
+					group_conc_r = d_sim$group_conc,
 					has_discordant = d_sim$has_discordant,
 					has_concordant = d_sim$has_concordant,
 					warm_start_params = params_null,
@@ -256,9 +220,9 @@ InferencePropKKGLMM = R6::R6Class("InferencePropKKGLMM",
 				fit_null = function(d2, start = NULL){
 					res = tryCatch(
 						fast_clogit_plus_glmm_cpp(
-							X_disc = d_sim$X_disc, y_disc = d_sim$y_disc,
-							X_conc = d_sim$X_conc, y_conc = d_sim$y_conc,
-							group_conc = d_sim$group_conc,
+							X_disc_r = d_sim$X_disc, y_disc_r = d_sim$y_disc,
+							X_conc_r = d_sim$X_conc, y_conc_r = d_sim$y_conc,
+							group_conc_r = d_sim$group_conc,
 							has_discordant = d_sim$has_discordant,
 							has_concordant = d_sim$has_concordant,
 							warm_start_params = start %||% full_fit_boot$params,

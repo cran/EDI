@@ -27,6 +27,7 @@
 #' Kapelner, A. and Krieger, A. M. (2014). Matching on-the-fly: Sequential
 #' allocation with higher power and efficiency. \emph{Biometrics}, 70(2),
 #' 378-388. \doi{10.1111/biom.12148}. (KK14 in \code{REFERENCES.md}.)
+#'
 #' Koenker, R. (2005). \emph{Quantile Regression}. Cambridge University Press.
 #'
 #' @seealso \code{\link[EDI:InferenceContinKKQuantileRegrIVWC]{InferenceContinKKQuantileRegrIVWC}}
@@ -36,6 +37,7 @@
 #'   regression} (orientation).
 #'
 #' @examples
+#' if (requireNamespace("quantreg", quietly = TRUE)) {
 #' \donttest{
 #' seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'continuous')
 #' for (i in 1:10) {
@@ -45,19 +47,27 @@
 #' inf = InferenceContinKKQuantileRegrOneLik$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' }
+#' @eval rd_small_sample_section("InferenceContinKKQuantileRegrOneLik")
 #' @export
 # Migrated 2026-08-18 (fix_inference_hierarchy.md "Full-Likelihood
 # Estimators" / "KK And IVWC Estimators"): formerly a thin R6 leaf on the
 # abstract base `InferenceAbstractKKQuantileRegrOneLik`; the machinery now
 # arrives via the registered `KKQuantileRegrOneLik` component (which itself
-# depends on `KKCompound` and `QuantileRandomizationCI` -- see
+# depends on `KKCompound` and the estimand-correct generic `RandomizationCI` -- see
 # inference_all_KK_quantile_regr_one_lik_abstract.R). `compute_rand_two_sided_
 # pval` is pinned from `InferenceRand`, same rationale as every other
 # continuous/survival KK migration this stretch.
 InferenceContinKKQuantileRegrOneLik = define_inference_class(
 	classname = "InferenceContinKKQuantileRegrOneLik",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "KKQuantileRegrOneLik"),
+	components = c(
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"KKQuantileRegrOneLik"
+	),
 	metadata = list(likelihood_tier = "none"),
 	overrides = list(
 		public = c(
@@ -67,7 +77,6 @@ InferenceContinKKQuantileRegrOneLik = define_inference_class(
 			"compute_estimate_with_bootstrap_weights",
 			"compute_asymp_confidence_interval",
 			"compute_asymp_two_sided_pval",
-			"compute_rand_confidence_interval",
 			"approximate_bootstrap_distribution_beta_hat_T"
 		),
 		private = c(

@@ -22,11 +22,14 @@ set to 0 for that subject) — matching does not begin until enough subjects hav
 accumulated to estimate a stable covariate covariance structure.
 
 \strong{Matching test.} Once past burn-in, for new subject \eqn{t} with covariate
-vector \eqn{x_t}, the squared Mahalanobis distance (via
-\code{compute_proportional_mahal_distances_cpp()}, using the sample covariance of
-all prior subjects' covariates, ridge-regularized by \code{.Machine$double.eps}) to
-every subject currently in the reservoir is computed, and the closest one is a
-candidate match. The match is \strong{accepted} only if that squared distance falls
+vector \eqn{x_t}, the Hotelling statistic
+\eqn{T^2 = \frac{1}{2}(x_t - x_j)^\top S^{-1}(x_t - x_j)} (half the squared
+Mahalanobis distance, since the difference of two exchangeable subjects has
+covariance \eqn{2\Sigma}; \eqn{S} is the sample covariance of all prior subjects'
+covariates, lightly ridge-regularized) is computed between the new subject and
+every subject \eqn{j} currently in the reservoir, and the closest one is a
+candidate match. The match is
+\strong{accepted} only if that \eqn{T^2} falls
 below a threshold \eqn{T^2_{\mathrm{cutoff}}} derived from an F critical value,
 \deqn{T^2_{\mathrm{cutoff}} = \frac{p(n-1)}{n-p} \, F_{p,\, t-p}(\lambda),}
 where \eqn{p} is the rank of the covariate matrix so far, \eqn{n} is the design's
@@ -50,8 +53,16 @@ assignment logic in this version of the class; treat them as reserved for future
 rather than as active configuration.
 }
 \examples{
-seq_des = DesignSeqOneByOneKK14$new(n = 6, response_type = 'continuous')
-seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
+set.seed(1)
+seq_des = DesignSeqOneByOneKK14$new(n = 20, response_type = 'continuous')
+for (i in 1:20) {
+  seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
+}
+# treatment assignments; matching begins after the burn-in, and a subject
+# matched to an earlier reservoir subject gets the opposite treatment
+seq_des$get_w()
+# matched pairs share a cluster id; reservoir subjects are singletons
+seq_des$get_matching_cluster_ids()
 }
 \references{
 Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
@@ -67,6 +78,7 @@ Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
 \section{Methods}{
 \subsection{Public methods}{
   \itemize{
+    \item \href{#method-DesignSeqOneByOneKK14-get_matching_cluster_ids}{\code{DesignSeqOneByOneKK14$get_matching_cluster_ids()}}
     \item \href{#method-DesignSeqOneByOneKK14-is_a_kk_matching_capable}{\code{DesignSeqOneByOneKK14$is_a_kk_matching_capable()}}
     \item \href{#method-DesignSeqOneByOneKK14-initialize}{\code{DesignSeqOneByOneKK14$new()}}
     \item \href{#method-DesignSeqOneByOneKK14-assign_wt}{\code{DesignSeqOneByOneKK14$assign_wt()}}
@@ -77,6 +89,7 @@ Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
 <ul>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject'><code>DesignSeqOneByOne$add_one_subject()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject_to_experiment_and_assign'><code>DesignSeqOneByOne$add_one_subject_to_experiment_and_assign()</code></a></li>
+  <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-draw_ws_according_to_design'><code>DesignSeqOneByOne$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-print_current_subject_assignment'><code>DesignSeqOneByOne$print_current_subject_assignment()</code></a></li>
 </ul>
 </details>
@@ -92,7 +105,6 @@ Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
   <li><a href='../../EDI/html/Design.html#method-Design-assert_fixed_sample'><code>Design$assert_fixed_sample()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-capabilities'><code>Design$capabilities()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-check_experiment_completed'><code>Design$check_experiment_completed()</code></a></li>
-  <li><a href='../../EDI/html/Design.html#method-Design-draw_ws_according_to_design'><code>Design$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-duplicate'><code>Design$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X'><code>Design$get_X()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X_imp'><code>Design$get_X_imp()</code></a></li>
@@ -134,6 +146,34 @@ Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
 </ul>
 </details>}}
 \if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-DesignSeqOneByOneKK14-get_matching_cluster_ids"></a>}}
+\if{latex}{\out{\hypertarget{method-DesignSeqOneByOneKK14-get_matching_cluster_ids}{}}}
+\subsection{\code{DesignSeqOneByOneKK14$get_matching_cluster_ids()}}{
+  Cluster ids implied by the matching: the two members of matched
+  pair \code{k} share id \code{k}, and every unmatched (reservoir) subject gets
+  its own singleton id, numbered after the largest pair id. Use these ids
+  wherever pair membership is needed, for example to cluster standard errors
+  or to cross-check a matched-pairs analysis outside EDI.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{DesignSeqOneByOneKK14$get_matching_cluster_ids(m_vec = private$m)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{m_vec}}{Optional integer match vector, one entry per subject: the pair id,
+or \code{0} / \code{NA} for an unmatched subject. Defaults to this design's
+own match vector.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    An integer vector of length \code{n}.
+  }
+}
+
+\if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-DesignSeqOneByOneKK14-is_a_kk_matching_capable"></a>}}
 \if{latex}{\out{\hypertarget{method-DesignSeqOneByOneKK14-is_a_kk_matching_capable}{}}}
 \subsection{\code{DesignSeqOneByOneKK14$is_a_kk_matching_capable()}}{
@@ -156,11 +196,12 @@ Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
 \subsection{\code{DesignSeqOneByOneKK14$new()}}{
   Initialize a KK14 sequential matching-on-the-fly experimental
   design (see class documentation for the burn-in and matching-test rules).
+  There is no \code{prob_T} argument: allocation is always 1:1
+  (\code{prob_T = 0.5}) because each matched pair adds one treated and one control subject.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{DesignSeqOneByOneKK14$new(
   response_type,
-  prob_T = 0.5,
   include_is_missing_as_a_new_feature = TRUE,
   n = NULL,
   verbose = FALSE,
@@ -179,9 +220,6 @@ Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
     \describe{
       \item{\code{response_type}}{"continuous", "incidence", "proportion", "count", "survival", or
 "ordinal".}
-      \item{\code{prob_T}}{Probability of treatment assignment used for burn-in/
-unmatched (reservoir) subjects; matched subjects instead always receive
-the opposite assignment of their match (see class documentation).}
       \item{\code{include_is_missing_as_a_new_feature}}{Flag for missingness indicators.}
       \item{\code{n}}{The sample size.}
       \item{\code{verbose}}{A flag for verbosity.}
@@ -189,7 +227,9 @@ the opposite assignment of their match (see class documentation).}
 matching-acceptance test is (default 0.1; smaller values accept fewer,
 closer matches). See class documentation for the exact threshold formula.}
       \item{\code{t_0_pct}}{The fraction of \code{n} subjects to randomize into the
-reservoir before matching begins (default 0.35).}
+ reservoir before matching begins (default 0.35).
+With \code{n = NULL} there is no planned sample size, so \code{t_0_pct} is not used: matching begins once the
+ covariate model matrix exists (more than p + 2 subjects have arrived).}
       \item{\code{morrison}}{Currently unused by this class's matching/assignment logic;
 reserved for future use.}
       \item{\code{p}}{Currently unused by this class's matching/assignment logic;

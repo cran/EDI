@@ -1,3 +1,75 @@
+# TODO-111: a warm start at (or very near) the optimum can make lbfgs return
+# converged = FALSE with a NaN gradient norm (seen on covariate-free fits, where
+# the observed-w refit starts exactly at the already-optimal point); a cold
+# start converges. Retry cold, only when a warm-started fit failed (not
+# converged / non-finite coefficients), so fits that already work are
+# bit-identical. A plain function (not a private method) so the component's
+# private-method contract is unchanged.
+weibull_fit_with_cold_retry = function(private, X, y, dead, warm_start_params = NULL, warm_start_fisher_info = NULL,
+                                       estimate_only = FALSE, smart_cold_start = TRUE, optimization_alg = "lbfgs") {
+	fit = function(ws, wsf) private$weibull_kernel_fit(
+		X = X, y = y, dead = dead, warm_start_params = ws, warm_start_fisher_info = wsf,
+		estimate_only = estimate_only, smart_cold_start = smart_cold_start, optimization_alg = optimization_alg
+	)
+	res = fit(warm_start_params, warm_start_fisher_info)
+	warm_failed = is.null(res) || !isTRUE(res$converged) || !all(is.finite(if (is.null(res$b)) res$params else res$b))
+	if (warm_failed && !is.null(warm_start_params)) res = fit(NULL, NULL)
+	if (weibull_fit_failed(res)) {
+		res = weibull_fit_standardized_retry(
+			fit_X = function(X_try, ws) private$weibull_kernel_fit(
+				X = X_try, y = y, dead = dead, warm_start_params = ws, warm_start_fisher_info = NULL,
+				estimate_only = estimate_only, smart_cold_start = smart_cold_start, optimization_alg = optimization_alg
+			),
+			X = X, failed_res = res
+		)
+	}
+	res
+}
+
+weibull_fit_failed = function(res) {
+	is.null(res) || !isTRUE(res$converged) || !all(is.finite(if (is.null(res$b)) res$params else res$b))
+}
+
+# v1.0.6-TODO-161: on unscaled covariates (age in years, node counts, times in
+# days) the Weibull likelihood is badly conditioned and lbfgs can stop at its
+# iteration cap (maxit = 100) short of the optimum, e.g. on survival::colon,
+# where survreg() converges in 5 iterations. The failed full fit then made
+# fit_with_hardened_qr_column_dropping() drop real covariates. Only when a fit
+# has already failed: refit cold on centered and scaled columns (an affine
+# reparametrization, so the optimum is the same model), map the solution back to
+# the original columns, and polish there from that warm start so every returned
+# field (params, information, vcov) is on the original scale. Columns that are
+# constant or held fixed (fixed_idx, 1-based) are left untouched; centering is
+# skipped when there is no free intercept column to absorb it. Returns the
+# polished fit if it converged, otherwise failed_res unchanged.
+weibull_fit_standardized_retry = function(fit_X, X, failed_res, fixed_idx = NULL) {
+	p = ncol(X)
+	if (is.null(p) || p < 1L || nrow(X) < 2L || !all(is.finite(X))) return(failed_res)
+	fixed = if (is.null(fixed_idx)) integer(0) else as.integer(fixed_idx)
+	col_sd = apply(X, 2L, stats::sd)
+	is_const = !is.finite(col_sd) | col_sd <= 0
+	int_j = which(is_const & abs(X[1L, ]) > 0)
+	int_j = setdiff(int_j, fixed)
+	int_j = if (length(int_j) > 0L) int_j[1L] else NA_integer_
+	to_scale = setdiff(which(!is_const), fixed)
+	if (length(to_scale) == 0L) return(failed_res)
+	ctr = numeric(p)
+	scl = rep(1, p)
+	if (!is.na(int_j)) ctr[to_scale] = colMeans(X[, to_scale, drop = FALSE])
+	scl[to_scale] = col_sd[to_scale]
+	X_s = X
+	X_s[, to_scale] = sweep(sweep(X[, to_scale, drop = FALSE], 2L, ctr[to_scale], "-"), 2L, scl[to_scale], "/")
+	res_s = tryCatch(fit_X(X_s, NULL), error = function(e) NULL)
+	if (weibull_fit_failed(res_s)) return(failed_res)
+	params_s = as.numeric(if (is.null(res_s$b)) res_s$params else c(res_s$b, res_s$log_sigma))
+	b_s = params_s[seq_len(p)]
+	b = b_s / scl
+	if (!is.na(int_j)) b[int_j] = b_s[int_j] - sum(ctr * b) / X[1L, int_j]
+	start = c(b, params_s[p + 1L])
+	res = tryCatch(fit_X(X, start), error = function(e) NULL)
+	if (weibull_fit_failed(res)) failed_res else res
+}
+
 #' Weibull likelihood component source
 #'
 #' Source list for the \code{SurvivalWeibullLikelihood} component composed by \code{InferenceSurvivalWeibullRegr}.
@@ -19,8 +91,11 @@ SurvivalWeibullLikelihoodSource = list(
 		#'   design's imputed covariates.
 		#' @param verbose Whether to print progress messages.
 		#' @param smart_cold_start_default Whether to use smart optimizer start values by default.
-		#' @param optimization_alg Character scalar specifying the optimization algorithm. 
-		#'   Default is dispatched via policy.
+		#' @param optimization_alg Character scalar specifying the optimization algorithm:
+		#'   \code{"lbfgs"} or \code{"newton_raphson"} (IRLS is not available for this
+		#'   class). \code{NULL} (the default) uses the optimization dispatch policy
+		#'   (\code{\link{get_optimization_dispatch_policy}}), which gives \code{"lbfgs"}.
+		#'   Can be changed later with \code{$set_optimization_alg()}.
 		initialize = function(des_obj, model_formula = NULL, verbose = FALSE, smart_cold_start_default = NULL, optimization_alg = NULL){
 			if (should_run_asserts()) {
 				assertResponseType(des_obj$get_response_type(), "survival")
@@ -49,12 +124,13 @@ SurvivalWeibullLikelihoodSource = list(
 		#'   surrogate fit assumes ordinary right-censoring semantics.
 		#' @param subject_or_block_weights Subject-, block-, cluster-, or matched-set
 		#'   bootstrap weights.
-		#' @param estimate_only If \code{TRUE}, compute only the weighted point
-		#'   estimate.
+		#' @param estimate_only If \code{TRUE}, cache only the weighted point
+		#'   estimate. Otherwise, also cache the surrogate fit's treatment-coefficient
+		#'   standard error for studentized Bayesian-bootstrap inference.
 		compute_estimate_with_bootstrap_weights = function(subject_or_block_weights, estimate_only = FALSE){
 			row_weights = private$expand_subject_or_block_weights_to_row_weights(subject_or_block_weights)
 			if (weights_are_effectively_constant(row_weights)) {
-				beta_hat_T = as.numeric(self$compute_estimate(estimate_only = TRUE))[1L]
+				beta_hat_T = as.numeric(self$compute_estimate(estimate_only = estimate_only))[1L]
 				if (is.finite(beta_hat_T)) return(beta_hat_T)
 			}
 			if (isTRUE(private$has_general_censoring)) {
@@ -68,7 +144,7 @@ SurvivalWeibullLikelihoodSource = list(
 			colnames(X_fit)[1L] = "treatment"
 			fit = weighted_weibull_bootstrap_surrogate_fit(private$y, private$dead, X_fit, row_weights)
 			private$cached_values$beta_hat_T = if (is.null(fit)) NA_real_ else as.numeric(fit$beta_hat)
-			private$cached_values$s_beta_hat_T = NA_real_
+			private$cached_values$s_beta_hat_T = if (!estimate_only && !is.null(fit)) as.numeric(fit$se) else NA_real_
 			private$cached_values$beta_hat_T
 		},
 		#' @description Wald confidence interval for the log-time-ratio \eqn{\beta_T}
@@ -99,11 +175,16 @@ SurvivalWeibullLikelihoodSource = list(
 		#' @param delta Null treatment effect value.
 		#' @param B Number of Bayesian-bootstrap replicates.
 		#' @param type Bootstrap p-value type.
-		#' @param na.rm Whether to drop non-finite replicate estimates.
+		#' @param na.rm Whether to remove non-finite bootstrap replicates. Default
+		#'   \code{FALSE}: any non-finite replicate makes the p-value \code{NA}, with a
+		#'   once-per-object warning of class \code{edi_bootstrap_nonfinite_na_warning}.
 		#' @param show_progress Whether to print a progress bar.
 		#' @param min_number_usable_samples Minimum number of finite replicates required.
 		#' @param weighting_unit_type Resampling unit type for the bootstrap weights.
-		compute_bayesian_bootstrap_two_sided_pval = function(delta = 0, B = 501, type = NULL, na.rm = FALSE, show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL){
+		#' @param min_fraction_usable_samples Minimum fraction of the \code{B} replicates that must be
+		#'   finite when \code{na.rm = TRUE}. Default 0.95. See
+		#'   \code{InferenceBayesianBootstrap$compute_bayesian_bootstrap_two_sided_pval}.
+		compute_bayesian_bootstrap_two_sided_pval = function(delta = 0, B = 501, type = NULL, na.rm = FALSE, show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL, min_fraction_usable_samples = 0.95){
 			if (isTRUE(private$has_general_censoring)) {
 				stop(
 					"Bayesian bootstrap is not yet supported for left-/interval-censored survival data ",
@@ -121,7 +202,8 @@ SurvivalWeibullLikelihoodSource = list(
 			# inference_survival_dep_cens_transform.R.
 			private$bayesian_boot_compute_bayesian_bootstrap_two_sided_pval(
 				delta = delta, B = B, type = type, na.rm = na.rm, show_progress = show_progress,
-				min_number_usable_samples = min_number_usable_samples, weighting_unit_type = weighting_unit_type
+				min_number_usable_samples = min_number_usable_samples, weighting_unit_type = weighting_unit_type,
+				min_fraction_usable_samples = min_fraction_usable_samples
 			)
 		},
 		#' @description Bartlett-corrected likelihood-ratio two-sided p-value; see
@@ -146,26 +228,22 @@ SurvivalWeibullLikelihoodSource = list(
 			private$compute_lik_ratio_bartlett_approx_two_sided_pval_impl(delta, B = B)
 		},
 		#' @description Randomization-test two-sided p-value; see
-		#'   \code{\link[EDI:Inference]{Inference}}. A nonzero null shift
-		#'   (\code{delta != 0}) is blocked outright under left-/interval-censored
-		#'   data for the same reason as the other bootstrap guards in this class:
-		#'   the underlying shift-template guard in
-		#'   \code{setup_randomization_template_and_shifts()} would otherwise only
-		#'   surface as a silently all-\code{NA} randomization distribution.
+		#'   \code{\link[EDI:Inference]{Inference}}. Under left-/interval-censored
+		#'   data a nonzero null shift (\code{delta != 0}) rescales the treated
+		#'   subjects' censoring bounds \code{y_L} and \code{y_R} by
+		#'   \eqn{e^{\delta}}{exp(delta)}, as it rescales exact times.
 		#' @param r Number of randomization replicates.
 		#' @param delta Null treatment effect shift.
 		#' @param transform_responses Response transform used for the randomization statistic.
-		#' @param na.rm Whether to drop non-finite replicate statistics.
+		#' @param na.rm Drop non-finite draws. They are always dropped (\code{na.rm = FALSE} does not keep
+		#'   them); at least \eqn{\max(10, \lfloor r/10 \rfloor)}{max(10, floor(r/10))} finite draws are
+		#'   required, otherwise \code{NA}. See \code{InferenceRand$compute_rand_two_sided_pval()}.
 		#' @param show_progress Whether to print a progress bar.
 		#' @param permutations Optional pre-generated permutation matrix.
 		#' @param zero_one_logit_clamp Clamp used for logit-transformed responses.
-		compute_rand_two_sided_pval = function(r = 501, delta = 0, transform_responses = "none", na.rm = TRUE, show_progress = TRUE, permutations = NULL, zero_one_logit_clamp = .Machine$double.eps){
-			if (isTRUE(private$has_general_censoring) && delta != 0) {
-				stop(
-					"Randomization tests with a nonzero null shift (delta != 0) are not yet supported for ",
-					"left-/interval-censored survival data."
-				)
-			}
+		#' @param alternative \code{"two.sided"} (default), \code{"greater"} or \code{"less"};
+		#'   see \code{InferenceRand$compute_rand_two_sided_pval()}.
+		compute_rand_two_sided_pval = function(r = 501, delta = 0, transform_responses = "none", na.rm = TRUE, show_progress = TRUE, permutations = NULL, zero_one_logit_clamp = .Machine$double.eps, alternative = "two.sided"){
 			# Pinned like compute_bayesian_bootstrap_two_sided_pval above --
 			# RandomizationTest's compute_rand_two_sided_pval is also a full
 			# self-contained implementation. Pinned from plain InferenceRand
@@ -174,7 +252,8 @@ SurvivalWeibullLikelihoodSource = list(
 			# incidence-only Zhang-dispatch case.
 			private$rand_compute_rand_two_sided_pval(
 				r = r, delta = delta, transform_responses = transform_responses, na.rm = na.rm,
-				show_progress = show_progress, permutations = permutations, zero_one_logit_clamp = zero_one_logit_clamp
+				show_progress = show_progress, permutations = permutations, zero_one_logit_clamp = zero_one_logit_clamp,
+				alternative = alternative # v1.0.6-TODO-328
 			)
 		}
 	),
@@ -250,8 +329,8 @@ SurvivalWeibullLikelihoodSource = list(
 			n_params = ncol(X) + 1L
 			ws_args = private$get_backend_warm_start_args(n_params)
 			
-			res = private$weibull_kernel_fit(
-				X = X, y = private$y, dead = private$dead,
+			res = weibull_fit_with_cold_retry(
+				private, X = X, y = private$y, dead = private$dead,
 				warm_start_params = ws_args$start_params,
 				warm_start_fisher_info = ws_args$warm_start_fisher_info,
 				smart_cold_start = private$smart_cold_start_default,
@@ -358,6 +437,17 @@ SurvivalWeibullLikelihoodSource = list(
 						),
 						error = function(e) NULL
 					)
+					if (weibull_fit_failed(res)) {
+						res = weibull_fit_standardized_retry(
+							fit_X = function(X_try, ws) private$weibull_kernel_fit(
+								X = X_try, y = y, dead = dead, warm_start_params = ws,
+								fixed_idx = j_treat, fixed_values = delta,
+								smart_cold_start = private$smart_cold_start_default,
+								optimization_alg = private$optimization_alg
+							),
+							X = X_fit, failed_res = res, fixed_idx = j_treat
+						)
+					}
 					if (is.null(res) || !isTRUE(res$converged)) return(NULL)
 					list(b = as.numeric(res$params[seq_len(ncol(X_fit))]), log_sigma = as.numeric(res$params[ncol(X_fit) + 1L]), neg_loglik = as.numeric(res$neg_ll), fisher_information = res$information)
 				},
@@ -391,8 +481,8 @@ SurvivalWeibullLikelihoodSource = list(
 				fit_fun = function(X_fit){
 					n_params = ncol(X_fit) + 1L
 					ws_args = private$get_backend_warm_start_args(n_params)
-					res = private$weibull_kernel_fit(
-						X = X_fit, y = private$y, dead = private$dead,
+					res = weibull_fit_with_cold_retry(
+						private, X = X_fit, y = private$y, dead = private$dead,
 						warm_start_params = ws_args$start_params,
 						warm_start_fisher_info = ws_args$warm_start_fisher_info,
 						smart_cold_start = private$smart_cold_start_default,
@@ -432,7 +522,7 @@ SurvivalWeibullLikelihoodSource = list(
 			attempt$fit
 		},
 		build_design_matrix = function(){
-			X_cov = private$X
+			X_cov = private$get_X()
 			if (is.null(X_cov) || ncol(X_cov) == 0) {
 				X = cbind(`(Intercept)` = 1, treatment = private$w)
 			} else {
@@ -454,7 +544,7 @@ SurvivalWeibullLikelihoodSource = list(
 #' \strong{log-time-ratio} (log acceleration factor): \eqn{\exp(\hat\beta_T)}
 #' is the estimated multiplicative effect of treatment on survival time (an
 #' AFT model, not a proportional-hazards model — the Weibull distribution is
-#' the one location where AFT and proportional-hazards parameterizations
+#' the one case where AFT and proportional-hazards parameterizations
 #' coincide, since \eqn{\exp(-\beta_T/\sigma)} also equals the treatment
 #' hazard ratio). \code{likelihood_tier = "full"}: likelihood-ratio, score,
 #' gradient, and Wald tests are all available when the model converges, plus
@@ -463,6 +553,22 @@ SurvivalWeibullLikelihoodSource = list(
 #' their appropriate survival/density contributions. Validity requires the
 #' Weibull shape assumption for the (log-)survival-time distribution and,
 #' when interpreted causally, the usual design-based/model-based assumptions.
+#' The Bayesian bootstrap
+#' (\code{$compute_bayesian_bootstrap_confidence_interval()},
+#' \code{$compute_bayesian_bootstrap_two_sided_pval()} and
+#' \code{$approximate_bayesian_bootstrap_distribution_beta_hat_T()}) stops
+#' with an error on left- or interval-censored data, because its weighted re-fit
+#' (\code{weighted_weibull_bootstrap_surrogate_fit()}) assumes right-censoring; use the
+#' nonparametric bootstrap there instead. On right-censored data it is
+#' unaffected.
+#'
+#' \strong{Small samples.} The score test can reject a true null too often in
+#' small samples: up to about 9.5\% at a nominal 5\% level for a
+#' treatment-only fit at n = 50, and, with unequal allocation (\code{prob_T =
+#' 0.2}, about 10 treated subjects at n = 50), up to about 9.5\% with
+#' covariate adjustment and about 11\% treatment-only. The excess shrinks as n
+#' grows and is close to nominal by n = 200. With samples this small, use a
+#' larger sample or a randomization or bootstrap test.
 #'
 #' @references Kalbfleisch, J. D., and Prentice, R. L. (2002). \emph{The
 #'   Statistical Analysis of Failure Time Data} (2nd ed.). Wiley, for the
@@ -501,17 +607,47 @@ SurvivalWeibullLikelihoodSource = list(
 #' inf$set_seed(1)
 #' inf$compute_lik_ratio_bootstrap_two_sided_pval(delta = 0, B = 9, show_progress = FALSE)
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferenceSurvivalWeibullRegr")
 #' @export
 InferenceSurvivalWeibullRegr = define_inference_class(
 	classname = "InferenceSurvivalWeibullRegr",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "SurvivalWeibullLikelihood"),
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio", response_types = "survival"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"SurvivalWeibullLikelihood"
+	),
+	public = list(
+		compute_lik_ratio_bootstrap_two_sided_pval = function(delta = 0, B = 199, show_progress = FALSE, min_number_usable_samples = 5L, max_attempts_per_replicate = 2L){
+			private$stop_weibull_parametric_bootstrap_for_general_censoring()
+			private$param_boot_compute_lik_ratio_bootstrap_two_sided_pval(
+				delta = delta, B = B, show_progress = show_progress,
+				min_number_usable_samples = min_number_usable_samples,
+				max_attempts_per_replicate = max_attempts_per_replicate
+			)
+		},
+		compute_lik_ratio_bootstrap_confidence_interval = function(alpha = 0.05, B = 199, show_progress = FALSE, min_number_usable_samples = 5L, max_attempts_per_replicate = 2L, root_tolerance = NULL, max_root_iterations = 8L){
+			private$stop_weibull_parametric_bootstrap_for_general_censoring()
+			private$param_boot_compute_lik_ratio_bootstrap_confidence_interval(
+				alpha = alpha, B = B, show_progress = show_progress,
+				min_number_usable_samples = min_number_usable_samples,
+				max_attempts_per_replicate = max_attempts_per_replicate,
+				root_tolerance = root_tolerance, max_root_iterations = max_root_iterations
+			)
+		}
+	),
+	metadata = list(likelihood_tier = "full", response_types = "survival"),
 	overrides = list(
 		public = c(
 			"compute_estimate", "compute_estimate_with_bootstrap_weights",
 			"compute_asymp_confidence_interval", "compute_asymp_two_sided_pval",
 			"compute_bayesian_bootstrap_two_sided_pval",
+			"compute_lik_ratio_bootstrap_two_sided_pval",
+			"compute_lik_ratio_bootstrap_confidence_interval",
 			"compute_lik_ratio_bartlett_approx_two_sided_pval",
 			"compute_rand_two_sided_pval", "get_supported_testing_types", "set_testing_type"
 		),
@@ -552,7 +688,20 @@ InferenceSurvivalWeibullRegr = define_inference_class(
 		# This is the first class in this migration effort whose composed
 		# component overrides this specific method, so the gap was never
 		# exercised until now.
-		supports_interval_or_left_censored_data = function() TRUE
+		supports_interval_or_left_censored_data = function() TRUE,
+		stop_weibull_parametric_bootstrap_for_general_censoring = function(){
+			if (isTRUE(private$has_general_censoring)) {
+				stop(
+					"Parametric-bootstrap LR calibration is not yet supported for left-/interval-censored ",
+					"survival data: the Weibull null simulator only knows how to re-censor a simulated exact ",
+					"time against one right-censoring threshold.",
+					call. = FALSE
+				)
+			}
+			invisible(NULL)
+		},
+		param_boot_compute_lik_ratio_bootstrap_two_sided_pval = InferenceParamBootstrap$public_methods$compute_lik_ratio_bootstrap_two_sided_pval,
+		param_boot_compute_lik_ratio_bootstrap_confidence_interval = InferenceParamBootstrap$public_methods$compute_lik_ratio_bootstrap_confidence_interval
 	)
 )
 
@@ -564,3 +713,37 @@ NULL
 #' @template rand-supports-pval-incidence
 NULL
 
+#' @R6method InferenceSurvivalWeibullRegr$compute_lik_ratio_bootstrap_two_sided_pval
+#' @description Computes a parametric-bootstrap likelihood-ratio p-value for the
+#'   treatment effect (see \code{InferenceParamBootstrap}). Not available under
+#'   general (non-right) censoring.
+#' @param delta Null treatment effect. Default 0.
+#' @param B Number of bootstrap replicates. Default 199.
+#' @param show_progress Logical; show a progress bar. Default \code{FALSE}.
+#' @param min_number_usable_samples Minimum number of usable bootstrap
+#'   replicates required to return a finite p-value. Default \code{5L}.
+#' @param max_attempts_per_replicate Maximum number of simulation/refit
+#'   retries per bootstrap replicate. Default \code{2L}.
+#' @return A scalar p-value, or \code{NA_real_} if the computation fails.
+NULL
+
+#' @R6method InferenceSurvivalWeibullRegr$compute_lik_ratio_bootstrap_confidence_interval
+#' @description Computes a confidence interval by inverting the
+#'   parametric-bootstrap likelihood-ratio p-value (see
+#'   \code{InferenceParamBootstrap}). Not available under general (non-right)
+#'   censoring.
+#' @param alpha Significance level. Default 0.05.
+#' @param B Bootstrap replicates per p-value evaluation. Default 199. The
+#'   smallest attainable bootstrap p-value is \eqn{2 / (B + 1)}, so \code{B}
+#'   must be at least \eqn{2/\alpha - 1} (39 for \code{alpha = 0.05});
+#'   smaller values error.
+#' @param show_progress Logical; show a progress bar. Default \code{FALSE}.
+#' @param min_number_usable_samples Minimum number of usable bootstrap
+#'   replicates required within each p-value evaluation. Default \code{5L}.
+#' @param max_attempts_per_replicate Maximum number of simulation/refit
+#'   retries per bootstrap replicate. Default \code{2L}.
+#' @param root_tolerance Effect-scale tolerance for the inversion root; if
+#'   \code{NULL}, proportional to the Wald standard error.
+#' @param max_root_iterations Maximum bisection iterations per bound. Default \code{8L}.
+#' @return Named two-element numeric vector with the confidence-interval bounds.
+NULL

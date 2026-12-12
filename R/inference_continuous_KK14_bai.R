@@ -5,7 +5,7 @@
 #' Kapelner-Krieger 2014 sequential matching-on-the-fly design). The point
 #' estimate and its variance are the closed-form Bai-adjusted-t combination of
 #' the matched-pairs mean difference and the unmatched-reservoir mean
-#' difference, inverse-variance-weighted when both are usable; the full
+#' difference, inverse-variance-weighted when both are usable and \code{convex_flag = TRUE}; the full
 #' formula, pair-distance definition, and confidence-interval/p-value
 #' construction are shared with
 #' \code{\link[EDI:InferenceBaiAdjustedTKK21]{InferenceBaiAdjustedTKK21}}.
@@ -18,7 +18,12 @@
 #'
 #' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 #'
+#' \strong{No Bayesian bootstrap.} Its weights come from the Bai et al. pair-of-pairs variance, which has no weighted analogue, so this class does not
+#' offer the Bayesian bootstrap (\code{supports_bayesian_bootstrap()} is \code{FALSE}).
+#' Its other resampling methods are unaffected.
+#'
 #' @examples
+#' if (requireNamespace("nbpMatching", quietly = TRUE)) {
 #' \donttest{
 #' seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'continuous')
 #' for (i in 1:10) {
@@ -28,6 +33,8 @@
 #' inf = InferenceBaiAdjustedTKK14$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' }
+#' @eval rd_small_sample_section("InferenceBaiAdjustedTKK14")
 #' @export
 # Migrated 2026-08-18 (fix_inference_hierarchy.md "KK And IVWC Estimators"):
 # formerly a thin R6 leaf on the abstract base `InferenceBaiAdjustedT`; the
@@ -38,13 +45,25 @@
 InferenceBaiAdjustedTKK14 = define_inference_class(
 	classname = "InferenceBaiAdjustedTKK14",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "BaiAdjustedT"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"BaiAdjustedT"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other KK migration this stretch.
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),
 	private = list(
+		# v1.0.6-TODO-217: no Bayesian bootstrap. Without a weighted refit of this
+		# estimator the replicate fell through to the KK compound's generic
+		# mean-difference fallback, a different estimator from compute_estimate();
+		# the Bai et al. pair-of-pairs variance that sets its weights has no weighted analogue.
+		supports_bayesian_bootstrap = function() FALSE,
 		distance = function(avg1, avg2){
 			sum((avg1 - avg2)^2)
 		}
@@ -64,6 +83,7 @@ InferenceBaiAdjustedTKK14 = define_inference_class(
 			"compute_estimate_with_bootstrap_weights"
 		),
 		private = c(
+			"supports_bayesian_bootstrap",
 			"resolve_jackknife_unit",
 			"jackknife_block_size_gt_one_unsupported",
 			"mark_jackknife_nonestimable_if_block_unsupported",

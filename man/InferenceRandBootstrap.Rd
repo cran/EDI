@@ -103,8 +103,9 @@ question; the two specific gaps are:
     i.i.d. \emph{and matched pairs as intact units} — preserving each pair's true,
     historically realized within-pair covariate distance rather than fabricating an
     artificial zero-distance one. This is the correct fix for the naive-duplicate-row
-    concern, and it is already active for every BRT draw on a matching-capable design
-    (\code{InferenceRandBootstrap} inherits \code{bootstrap_sample_indices()} from the
+    concern, and it is already active for every BRT draw on a supported
+    matching-capable design (currently \code{DesignFixedBinaryMatch}; see
+    "Design restriction") (\code{InferenceRandBootstrap} inherits \code{bootstrap_sample_indices()} from the
     same chain, so no separate wiring is needed). \strong{What remains open, narrower
     than the naive concern above:} reservoir subjects are still resampled i.i.d.
     independently of the intact pairs, so a single reservoir subject can still appear
@@ -136,8 +137,24 @@ package inherits from it, so its methods (\code{compute_rand_bootstrap_two_sided
 inference object. See \code{\link{InferenceRandBootstrapCI}} for the companion
 confidence interval.
 }
+\section{Design restriction}{
+
+Like the nonparametric bootstrap, the randomization bootstrap resamples subject rows
+with replacement, so it is not supported for \code{DesignSeqOneByOne} designs and
+their subclasses (including the KK matching-on-the-fly designs), except the concrete
+\code{DesignSeqOneByOneBernoulli} class. Its validity on adaptive sequential designs
+is unproven. Calling a restricted method reports that the method is not supported,
+and \code{supports()} returns \code{FALSE} for \code{randomization_bootstrap} and
+\code{randomization_bootstrap_ci}. KK estimators still offer it on the fixed
+matched-pairs design \code{DesignFixedBinaryMatch}. Where the Details below
+mention the matching-on-the-fly designs (\code{DesignSeqOneByOneKK14}/\code{KK21}/
+\code{KK21stepwise}), they describe how the construction would apply in
+principle; in this package the BRT does not run on those designs, and the
+pair-aware resampling applies to \code{DesignFixedBinaryMatch}.
+}
+
 \examples{
-seq_des = DesignSeqOneByOneKK14$new(n = 20, response_type = "continuous")
+seq_des = DesignSeqOneByOneBernoulli$new(n = 20, response_type = "continuous")
 for (i in 1:20) {
   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1), x2 = rnorm(1)))
 }
@@ -165,10 +182,29 @@ Kallus, N. (2018), "Optimal a priori balance in the design of controlled
   the-fly family) and response types, and pairing it with a confidence-interval
   inversion (\code{\link{InferenceRandBootstrapCI}}); it does not resolve the open
   validity question.
+
+Monte Carlo randomization p-value (v1.2.0-TODO-207; see \code{[PhipsonSmyth2010]}
+  in REFERENCES.md): Phipson, B. and Smyth, G. K. (2010). Permutation P-values should never
+  be zero: calculating exact P-values when permutations are randomly drawn.
+  \emph{Statistical Applications in Genetics and Molecular Biology}, 9(1), Article 39,
+  \doi{10.2202/1544-6115.1585}; also arXiv:1603.05766. The same rule is implemented by
+  \code{permp()} in the CRAN package statmod (\url{https://CRAN.R-project.org/package=statmod};
+  help page \url{https://search.r-project.org/CRAN/refmans/statmod/html/permp.html}).
+  Hemerik, J. and Goeman, J. (2017). Exact testing with random permutations.
+  \emph{TEST}, \doi{10.1007/s11749-017-0571-1}; arXiv:1411.7565.
+  Howes, M. (2023). Markov chain Monte Carlo significance tests. arXiv:2310.04924.
+  Fischer, L. and Ramdas, A. (2025). Sequential Monte-Carlo testing by betting.
+  \emph{Journal of the Royal Statistical Society Series B}, qkaf014,
+  \doi{10.1093/jrsssb/qkaf014}; arXiv:2401.07365.
+  Zeng, Z., Adjaho, C., Bucarey, A., Qin, C., Zhang, R., Hoban, P., Johari, R. and
+  Wager, S. (2026). Sequentially-rerandomized switchback experiments. arXiv:2604.02489.
+  Coppock, A. Randomization inference with ri2 (vignette of the CRAN package ri2,
+  \url{https://CRAN.R-project.org/package=ri2};
+  \url{https://alexandercoppock.com/ri2/articles/ri2_vignette.html}).
 }
 \keyword{internal}
 \section{Super classes}{
-\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}} -> \code{InferenceRandBootstrap}
+\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceResamplingCore]{InferenceResamplingCore}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}} -> \code{InferenceRandBootstrap}
 }
 \section{Methods}{
 \subsection{Public methods}{
@@ -212,6 +248,7 @@ Kallus, N. (2018), "Optimal a priori balance in the design of controlled
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -221,15 +258,20 @@ Kallus, N. (2018), "Optimal a priori balance in the design of controlled
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -287,7 +329,10 @@ values. Runs serially. Default \code{FALSE}.}
       \item{\code{rand_bootstrap_draws}}{Optional pre-generated draws (as returned by the private
 method \code{generate_rand_bootstrap_draws}) enabling common random numbers across
 calls with different \code{delta} values (used by the CI inversion). Default \code{NULL}.}
-      \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging.}
+      \item{\code{zero_one_logit_clamp}}{Clamping distance from the 0/1 boundaries used by the
+\code{"logit"} response transform: responses are clamped to
+\code{[zero_one_logit_clamp, 1 - zero_one_logit_clamp]} before taking the logit,
+so exact 0 and 1 values stay finite. Default \code{.Machine$double.eps}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -319,7 +364,8 @@ calls with different \code{delta} values (used by the CI inversion). Default \co
   bootstrap_type = NULL,
   rand_bootstrap_draws = NULL,
   zero_one_logit_clamp = .Machine$double.eps,
-  type = "percentile"
+  type = "percentile",
+  min_fraction_usable_samples = 0.95
 )}
     \if{html}{\out{</div>}}
   }
@@ -327,33 +373,61 @@ calls with different \code{delta} values (used by the CI inversion). Default \co
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{B}}{Number of bootstrap randomization draws. Default 501.}
-      \item{\code{delta}}{The null treatment effect. Default 0.}
+      \item{\code{delta}}{The sharp-null shift of the responses (on the
+\code{transform_responses} scale), not a value of the estimand. Default 0, the null
+of no effect for every class, including ratio estimands (risk ratio 1, log risk ratio
+0); the studentized types center their pivot at the estimand's no-effect value (1 for
+the raw risk-ratio g-computation classes).}
       \item{\code{transform_responses}}{Type of response transformation for the sharp null shift.
 The default "none" resolves by response type (logit for proportion, log for count
 and survival, identity otherwise), matching \code{compute_rand_two_sided_pval}.}
-      \item{\code{na.rm}}{Remove non-finite null draws. Default \code{TRUE}.}
+      \item{\code{na.rm}}{Remove non-finite null draws. Default \code{TRUE}, subject to
+\code{min_fraction_usable_samples}. With \code{FALSE}, any non-finite null draw (for
+the studentized types: also a missing or non-positive draw standard error) makes the
+p-value \code{NA}, with one \code{edi_bootstrap_nonfinite_na_warning} per object
+(silent inside an outer resampling operation). Under the sequential Monte Carlo
+early-stopping path (\code{brt_mc_control}) only the draws evaluated before stopping
+are checked. With \code{TRUE} that path applies \code{min_fraction_usable_samples}
+(see there).}
       \item{\code{show_progress}}{A flag indicating whether a progress bar should be displayed.}
       \item{\code{bootstrap_type}}{Optional bootstrap-resampling scheme; see
 \code{approximate_bootstrap_distribution_beta_hat_T} for legal values. Default \code{NULL}.}
       \item{\code{rand_bootstrap_draws}}{Optional pre-generated draws for common random numbers
 across \code{delta} values. Default \code{NULL}.}
-      \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging.}
+      \item{\code{zero_one_logit_clamp}}{Clamping distance from the 0/1 boundaries used by the
+\code{"logit"} response transform: responses are clamped to
+\code{[zero_one_logit_clamp, 1 - zero_one_logit_clamp]} before taking the logit,
+so exact 0 and 1 values stay finite. Default \code{.Machine$double.eps}.}
       \item{\code{type}}{Test statistic type. \code{"percentile"} (default) uses the raw
   estimator as the BRT test statistic, giving an asymptotic p-value that inherits
   the unconditional superpopulation validity of the BRT.
   \code{"studentized"} divides each null draw's signed deviation from the null by its
-  per-draw standard error: \eqn{p = 2\min(P(z^0_b \ge z), P(z^0_b \le z))} where
+  per-draw standard error and doubles the smaller tail of
   \eqn{z^0_b = (t^0_b - \delta)/\hat{s}^0_b}; yields asymmetric CI under inversion.
-  \code{"symmetric-percentile-t"} uses the absolute pivot
-  \eqn{p = P(|t^0_b - \delta|/\hat{s}^0_b \ge |t - \delta|/\hat{s})}; CI is symmetric.
+  \code{"symmetric-percentile-t"} uses the absolute pivot: it counts the draws with
+  \eqn{|t^0_b - \delta|/\hat{s}^0_b \ge |t - \delta|/\hat{s}}, no doubling; CI is symmetric.
+  Every type counts the observed statistic as one of the \eqn{B} finite draws
+  (v1.2.0-TODO-207, Phipson and Smyth 2010): the doubled-tail types
+  (\code{"percentile"}, \code{"smoothed"}, \code{"studentized"}) return
+  \eqn{\min(1, 2(1 + \min(b_{\ge}, b_{\le}))/(1 + B))}{min(1, 2 (1 + min(b_ge, b_le)) / (1 + B))}
+  (smallest \eqn{2/(B + 1)}), and \code{"symmetric-percentile-t"} returns
+  \eqn{(1 + b_{|\cdot|})/(1 + B)}{(1 + b_abs) / (1 + B)}, where \eqn{b_{|\cdot|}}{b_abs}
+  counts the draws with an absolute pivot at least as large (smallest \eqn{1/(B + 1)}).
+  Neither is ever 0.
   Both SE-based types require the class to expose \code{s_beta_hat_T}; fall back to
   \code{"percentile"} if the SE is unavailable.
+  \code{"smoothed"} is refused (with an error) for left- or interval-censored survival
+  responses: censored subjects have no exact time to smooth (v1.0.6-TODO-146); use
+  \code{"percentile"} there.
   \code{"smoothed"} adds kernel noise \eqn{\varepsilon_b \sim N(0, \hat{\sigma}/\sqrt{n})}
   to each resampled draw before imposing the null shift, reducing discreteness in the
-  null distribution. Only meaningful for continuous responses. For count responses the
-  noisy draw is rounded and floored at zero so it stays on the non-negative integer
-  support the Poisson-family likelihoods require; at the default bandwidth this makes
-  the smoothing nearly a no-op for low counts.
+  null distribution. Supported for real-valued statistics on coded responses and
+  for continuous, count, and survival responses. Categorical or bounded model
+  refits and ordinal Ridit/Jonckheere-Terpstra estimators reject this type because Gaussian noise
+  leaves their response support. For count responses the noisy draw is rounded and
+  floored at zero so it stays on the non-negative integer support the Poisson-family
+  likelihoods require; at the default bandwidth this makes smoothing nearly a no-op
+  for low counts.
 
   \strong{Theoretical justification.} Order-statistic/rank-based estimators (e.g. the
   Hodges-Lehmann pseudo-median) take only finitely many values, so their bootstrap/
@@ -378,11 +452,28 @@ across \code{delta} values. Default \code{NULL}.}
   \emph{resampling distribution itself} with a bandwidth chosen to trade off bias against
   variance (often shrinking slower than \eqn{n^{-1/2}}, e.g. \eqn{n^{-1/5}}-type
   KDE rates); here, noise is instead added directly to each already-resampled response at
-  a fixed \eqn{n^{-1/2}} rate. The bandwidth is not exposed as a parameter, has no
+  a fixed \eqn{n^{-1/2}} rate. The bandwidth is not exposed as a parameter and has no
   zero-noise escape hatch (the only way to disable smoothing is to pick a different
-  \code{type}), and its coverage behavior has not been validated by simulation in this
-  package. Treat it as a discreteness patch that is qualitatively motivated by the
-  literature above, not a certified implementation of it.
+  \code{type}). Treat it as a discreteness patch that is qualitatively motivated by the
+  literature above, not a certified implementation of it. A true-null simulation (nine
+  continuous and count classes, \code{n = 148}, \code{B = 101}, at least 500 data sets
+  each, smoothed and percentile p-values computed on the same draws) found the two
+  rejecting at the same rate in every class, so smoothing does not change the test's size.
+
+  \strong{Limitation: many covariates per observation.} The \code{"percentile"} and
+  \code{"smoothed"} types use the unstudentized estimator, so their null distribution is
+  only as wide as the refits on resampled rows make it. A resample of \code{n} rows holds
+  only about \eqn{0.63 n} distinct ones, so when the model has many covariates relative
+  to \code{n} each refit overfits and the null distribution comes out too narrow, which
+  makes the test anti-conservative. In the simulation above, \code{InferenceContinOLS}
+  with \code{model_formula = ~ .} (24 columns at \code{n = 148}) rejected 13-14\% at
+  nominal 5\% (the null spread was about 0.71 of the true sampling spread), and
+  \code{InferenceCountPoisson} with \code{~ .} rejected 7.6\%; with \code{~ 1} or few
+  covariates both were nominal, and OLS's Wald test on the same data rejected 4.2\%. Small
+  samples show a milder version of the same effect. With many covariates, prefer
+  \code{type = "studentized"} where the class supports it, a smaller
+  \code{model_formula}, or the class's model-based or randomization (\code{compute_rand_*})
+  tests.
 
   \strong{Performance.} Every class with a C++ \code{compute_fast_rand_bootstrap_distr}
   kernel that operates on real-valued responses (Wilcox HL, simple mean difference, OLS,
@@ -401,6 +492,22 @@ across \code{delta} values. Default \code{NULL}.}
   (\code{InferenceOrdinalRidit}, \code{InferenceOrdinalJonckheereTerpstraTest}) still use the
   slower R-level fallback in every case, because adding continuous Gaussian noise to integer
   category codes is not statistically meaningful — see the response-type caveat above.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the null draws that must be
+finite when \code{na.rm = TRUE} (for the studentized types: a finite statistic and a
+positive finite standard error). A number in \eqn{[0, 1]}; default \code{0.95},
+which mirrors the 5\% cap on invalid intervals that EDI's coverage calibration
+applies to confidence intervals. Below it the p-value is \code{NA} with the recorded
+reason \code{"rand_bootstrap_too_few_valid_replicates_fraction"} and one
+\code{edi_procedure_na_warning} (silent inside an outer resampling operation). Fewer
+than \code{max(10, 10\%)} finite draws keep the existing reason
+\code{"randomization_too_few_finite_estimates"}. \code{0} turns the check off;
+\code{1} requires every draw. The sequential Monte Carlo early-stopping path
+(\code{brt_mc_control}) does not stop on a prefix of the draws with too few valid
+draws: it draws the next batch, and applies the check to all \code{B} draws when it
+gets there (v1.0.6-TODO-219). A prefix that clears the check can still stop early,
+so a run that stops early never sees the later draws. Not applied inside
+\code{compute_rand_bootstrap_confidence_interval()}, which inverts these p-values
+and has its own failure reasons.}
     }
     \if{html}{\out{</div>}}
   }

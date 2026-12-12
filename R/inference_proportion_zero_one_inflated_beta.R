@@ -12,10 +12,11 @@
 #' will report a null treatment coefficient here even though \eqn{E[Y]} changed.
 #'
 #' @details
-#' The beta mean submodel uses treatment alone in the univariate class and
-#' treatment plus covariates in the multivariate class. The zero/one inflation
-#' submodels use \code{model_formula_zero_one}, which defaults to \code{~ .}
-#' so that treatment plus all available covariates enter those auxiliary pieces.
+#' The beta mean submodel uses treatment plus the covariates given by
+#' \code{model_formula}. The zero/one inflation submodels use
+#' \code{model_formula_zero_one}; if that is \code{NULL} (default), they use
+#' \code{model_formula} when it is supplied and otherwise \code{~ .}, so that
+#' treatment plus all available covariates enter those auxiliary pieces.
 #' See the class-level description above for what the reported coefficient does
 #' and does not represent.
 #'
@@ -65,6 +66,8 @@
 #' inf = InferencePropZeroOneInflatedBetaRegr$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferencePropZeroOneInflatedBetaRegr")
 #' @export
 InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 	classname = "InferencePropZeroOneInflatedBetaRegr",
@@ -72,8 +75,16 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 	# 2026-08-20 (fix_inference_hierarchy.md "Base Deletion" / per-class
 	# migration ladders): like InferencePropBetaRegr, no pre-registered
 	# per-class component existed for this class -- declared inline.
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "StandardModelCache", "MarginalEstimand"),
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"StandardModelCache",
+		"MarginalEstimand"
+	),
+	metadata = list(likelihood_tier = "full"),
 	overrides = list(
 		public = c(
 			"compute_estimate", "compute_rand_two_sided_pval",
@@ -83,7 +94,7 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 		private = c(
 			"compute_treatment_estimate_during_randomization_inference",
 			"supports_likelihood_tests", "supports_reusable_bootstrap_worker",
-			"generate_mod", "get_likelihood_test_spec",
+			"generate_mod", "get_likelihood_test_spec", "get_bootstrap_worker_spec",
 			"supports_lik_ratio_param_bootstrap", "simulate_under_lik_null",
 			"resolve_jackknife_unit", "jackknife_block_size_gt_one_unsupported",
 			"mark_jackknife_nonestimable_if_block_unsupported",
@@ -112,7 +123,8 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 		#'   design matrix is reused. If a formula is provided, a new design matrix is
 		#'   constructed from the design's imputed covariates.
 		#' @param model_formula_zero_one Formula for the zero/one inflation submodels.
-		#'   Defaults to \code{~ .}, meaning treatment plus all available covariates.
+		#'   If \code{NULL} (default), uses \code{model_formula} when it is supplied and
+		#'   otherwise \code{~ .}, meaning treatment plus all available covariates.
 		#' @param verbose Whether to print progress messages.
 		#' @param smart_cold_start_default Whether to use smart cold start values.
 		initialize = function(des_obj, model_formula = NULL, model_formula_zero_one = NULL, verbose = FALSE, smart_cold_start_default = NULL){
@@ -231,12 +243,30 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 				lik_ratio_bartlett_exact = private$compute_lik_ratio_bartlett_exact_two_sided_pval_impl(delta)
 			)
 		},
-		#' @description Refits the zero/one-inflated beta model with subject/block-level
-		#'   weights applied to the fitting log-likelihood (Bayesian-bootstrap or
-		#'   nonparametric-bootstrap draw weights, expanded to row level via
-		#'   \code{private$expand_subject_or_block_weights_to_row_weights()}), and
-		#'   returns the reweighted conditional log-odds-ratio estimate
-		#'   \eqn{\hat\beta_T^{(w)}}.
+		#' @description Weighted refit for the bootstrap contract. The
+		#'   subject/block-level weights (Bayesian-bootstrap or
+		#'   nonparametric-bootstrap draw weights) are expanded to row level via
+		#'   \code{private$expand_subject_or_block_weights_to_row_weights()}. This is
+		#'   \emph{not} a weighted joint maximum-likelihood fit of the
+		#'   zero/one-inflated beta model; the parts are refit separately:
+		#'   \itemize{
+		#'     \item two weighted logistic regressions, of \eqn{1(y = 0)} and of
+		#'       \eqn{1(y = 1)}, on the zero/one design matrix;
+		#'     \item a weighted \code{betareg::betareg()} fit on the interior rows
+		#'       \eqn{0 < y < 1} only. If \pkg{betareg} is not installed, the fit
+		#'       errors, or its treatment coefficient is not finite, it falls back to
+		#'       a weighted least-squares fit (\code{stats::lm.wfit}) of
+		#'       \eqn{\mathrm{logit}(y)} on the interior rows.
+		#'   }
+		#'   Under the default conditional estimand it returns the treatment
+		#'   coefficient of that interior-row fit, a log-odds-ratio
+		#'   \eqn{\hat\beta_T^{(w)}}. Under \code{estimand = "marginal_mean_diff"} it
+		#'   returns the g-computation marginal mean difference built from the
+		#'   three reweighted fits (when both logistic fits succeed). Because the
+		#'   parts are fit separately, even unit weights do not reproduce the joint
+		#'   MLE that \code{compute_estimate()} returns (see v1.2.0-TODO-250).
+		#'   No standard error is computed; returns \code{NA_real_} when there are
+		#'   no interior rows or every fit fails.
 		#' @param subject_or_block_weights Bootstrap weights at the subject or block level.
 		#' @param estimate_only If TRUE, skip variance calculations.
 		compute_estimate_with_bootstrap_weights = function(subject_or_block_weights, estimate_only = FALSE){
@@ -354,6 +384,10 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 		# entirely (created dynamically on first assignment).
 		cached_mod = NULL,
 		cached_vc_params = NULL,
+		# Reusable-worker fallback only (TODO-1 option (a), 2026-10-22): when the
+		# direct estimate_only fit on the full-rank candidate matrix was already
+		# non-finite, generate_mod() skips refitting that identical matrix.
+		zoib_skip_full_fit_ncol = NULL,
 		best_X_colnames = NULL,
 		best_X_zero_one_colnames = NULL,
 		model_formula_zero_one = NULL,
@@ -365,22 +399,28 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 		get_supported_estimands_impl = function(){
 			c("conditional", "marginal_mean_diff")
 		},
-		# Model-implied unconditional mean E[Y | x, w] for the ZOIB mixture,
-		# given the beta-submodel and zero/one-submodel coefficients: the same
-		# normalized-mixture-probability construction private$simulate_under_
-		# lik_null() uses to actually draw from this model (raw p0/p1 aren't
-		# guaranteed to sum to <= 1, so they're renormalized against a
-		# pmax(1 - p0 - p1, 0) "interior" mass before combining). E[Y] = p1*1 +
-		# p_mid*mu + p0*0 (the zero mass contributes 0).
+		# The zero/one submodel has the likelihood's reference-category softmax:
+		# alpha0/alpha1 are logits against the interior beta component, not two
+		# independent Bernoulli logits. Center first so large linear predictors
+		# remain finite. Keeping this helper shared with the null simulator makes
+		# marginal inference and parametric-bootstrap draws use one model.
+		zoib_softmax_probabilities = function(X_zero_one, b_zero, b_one){
+			eta0 = as.numeric(X_zero_one %*% b_zero)
+			eta1 = as.numeric(X_zero_one %*% b_one)
+			shift = pmax(0, eta0, eta1)
+			denom = exp(-shift) + exp(eta0 - shift) + exp(eta1 - shift)
+			list(
+				p0 = exp(eta0 - shift) / denom,
+				p1 = exp(eta1 - shift) / denom,
+				p_mid = exp(-shift) / denom
+			)
+		},
+		# Model-implied unconditional mean E[Y | x, w] for the ZOIB mixture.
+		# E[Y] = p1*1 + p_mid*mu + p0*0 (the zero mass contributes 0).
 		zoib_mean_from_coefs = function(b_beta, b_zero, b_one, X, X_zero_one){
 			mu = plogis(as.numeric(X %*% b_beta))
-			p0 = plogis(as.numeric(X_zero_one %*% b_zero))
-			p1 = plogis(as.numeric(X_zero_one %*% b_one))
-			p_mid = pmax(1 - p0 - p1, 0)
-			tot = p0 + p1 + p_mid
-			tot[!is.finite(tot) | tot <= 0] = 1
-			p0 = p0 / tot; p1 = p1 / tot; p_mid = p_mid / tot
-			p1 + p_mid * mu
+			probs = private$zoib_softmax_probabilities(X_zero_one, b_zero, b_one)
+			probs$p1 + probs$p_mid * mu
 		},
 		# G-computation average mean difference: every subject plugged in at
 		# w = 1 and w = 0 (column 2 of both design matrices, per
@@ -452,14 +492,14 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 					X_cov = private$get_X()
 				} else {
 					X_imp = private$des_obj$get_X_imp()
-					X_cov = if (is.null(X_imp)) matrix(NA_real_, nrow = private$n, ncol = 0) else create_model_matrix_from_features(model_formula, X_imp)
+					X_cov = if (is.null(X_imp)) matrix(NA_real_, nrow = private$n, ncol = 0) else edi_drop_perfect_predictor_cols(private, create_model_matrix_from_features(model_formula, X_imp))  # v1.0.6-TODO-158
 				}
 			} else {
 				if (identical(model_formula, ~ .)) {
 					X_cov_all = private$get_X()
 				} else {
 					X_imp = private$des_obj$get_X_imp()
-					X_cov_all = if (is.null(X_imp)) matrix(NA_real_, nrow = private$n, ncol = 0) else create_model_matrix_from_features(model_formula, X_imp)
+					X_cov_all = if (is.null(X_imp)) matrix(NA_real_, nrow = private$n, ncol = 0) else edi_drop_perfect_predictor_cols(private, create_model_matrix_from_features(model_formula, X_imp))  # v1.0.6-TODO-158
 				}
 				X_cov = if (is.null(X_cov_all) || !length(selected_colnames)) matrix(NA_real_, nrow = private$n, ncol = 0) else as.matrix(X_cov_all[, intersect(selected_colnames, colnames(X_cov_all)), drop = FALSE])
 			}
@@ -485,7 +525,15 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 			start_len = ncol(X) + 1L + 2L * ncol(X_zero_one)
 			vc_start = ncol(X) + 1L
 			n_vc = 1L + 2L * ncol(X_zero_one)
-			has_vc = !is.null(private$cached_vc_params) && length(private$cached_vc_params) == n_vc && all(is.finite(private$cached_vc_params))
+			# v1.0.6-TODO-184: under estimand = "marginal_mean_diff" the statistic is
+			# the g-computation mean difference, which depends on the zero/one
+			# coefficients (including their treatment coefficients). Holding those at
+			# the observed fit would freeze the inflation part of the statistic across
+			# permutations, so the marginal path refits every parameter (as
+			# compute_estimate() and the bootstrap worker do). The conditional path
+			# keeps its fixed log(phi) / zero/one values, unchanged.
+			is_marginal = identical(self$get_estimand(), "marginal_mean_diff")
+			has_vc = !is_marginal && !is.null(private$cached_vc_params) && length(private$cached_vc_params) == n_vc && all(is.finite(private$cached_vc_params))
 			res = tryCatch(
 				fast_zero_one_inflated_beta_cpp(
 					X, X_zero_one, private$y,
@@ -499,10 +547,147 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 			)
 			if (is.null(res) || length(res$b) < 2 || !is.finite(res$b[2])) return(NA_real_)
 			private$set_fit_warm_start(as.numeric(res$params), "params", fisher = res$fisher_information)
-			as.numeric(res$b[2])
+			if (!is_marginal) return(as.numeric(res$b[2]))
+			# v1.0.6-TODO-184: return the statistic on the estimand's own scale (the
+			# randomization test, the BRT slow path and the BRT worker all compare
+			# against compute_estimate(), which is the marginal mean difference here).
+			p = ncol(X)
+			q = ncol(X_zero_one)
+			params = as.numeric(res$params)
+			if (length(params) != p + 1L + 2L * q) return(NA_real_)
+			point = tryCatch(
+				private$zoib_marginal_mean_diff_functional(params, X, X_zero_one, p, q),
+				error = function(e) NA_real_
+			)
+			if (is.finite(point)) as.numeric(point) else NA_real_
 		},
 		supports_reusable_bootstrap_worker = function(){
-			FALSE
+			TRUE
+		},
+		# Materialize the two design matrices once per resampling run. The primary
+		# matrix deliberately keeps all candidate columns: generate_mod() starts
+		# every fold from that full matrix and may accept a column that the
+		# full-sample fit dropped. Freezing its selected columns would therefore
+		# change jackknife values. The zero/one matrix follows generate_mod()'s
+		# existing contract and reuses its full-sample selected columns.
+		get_bootstrap_worker_spec = function(){
+			# Resampling callers first obtain the original estimate with
+			# estimate_only=TRUE. Preserve that exact fit/warm state; upgrading it
+			# to a variance fit here can move the optimizer by solver tolerance and
+			# would make a performance-only worker change alter later Wald calls.
+			private$shared(estimate_only = TRUE)
+			X_full = private$build_component_matrix(private$model_formula)
+			X_zero_one_full = private$build_component_matrix(
+				private$model_formula_zero_one,
+				private$best_X_zero_one_colnames
+			)
+			list(
+				X_full = X_full,
+				X_zero_one_full = X_zero_one_full,
+				best_X_colnames = private$best_X_colnames,
+				best_X_zero_one_colnames = private$best_X_zero_one_colnames,
+				j_treat = 2L,
+				valid = ncol(X_full) >= 2L && ncol(X_zero_one_full) >= 2L &&
+					identical(colnames(X_full)[2L], "treatment") &&
+					identical(colnames(X_zero_one_full)[2L], "treatment")
+			)
+		},
+		create_bootstrap_worker_state = function(){
+			spec = private$get_bootstrap_worker_spec()
+			state = private$create_design_backed_bootstrap_worker_state()
+			state$spec = spec
+			state$runtime = new.env(parent = emptyenv())
+			state$runtime$X = NULL
+			state$runtime$X_zero_one = NULL
+			state$runtime$fast_path_ready = FALSE
+			state
+		},
+		load_bootstrap_sample_into_worker = function(worker_state, indices){
+			private$load_bootstrap_sample_into_design_backed_worker(worker_state, indices)
+			indices_int = if (is.list(indices)) as.integer(indices$i_b) else as.integer(indices)
+			spec = worker_state$spec
+			X = spec$X_full[indices_int, , drop = FALSE]
+			X_zero_one = spec$X_zero_one_full[indices_int, , drop = FALSE]
+			worker_state$runtime$X = X
+			worker_state$runtime$X_zero_one = X_zero_one
+			# Removing rows can, in unusual fixtures, reduce rank even though it
+			# cannot change the columns.  Preserve correctness by falling back to
+			# the ordinary hardened fit for such a draw.
+			worker_state$runtime$fast_path_ready = isTRUE(spec$valid) &&
+				nrow(X) >= ncol(X) && nrow(X_zero_one) >= ncol(X_zero_one) &&
+				qr(X)$rank == ncol(X) && qr(X_zero_one)$rank == ncol(X_zero_one)
+			invisible(worker_state)
+		},
+		compute_bootstrap_worker_estimate = function(worker_state){
+			fallback = function(known_failed_full_fit = FALSE){
+				wp = worker_state$worker_priv
+				if (isTRUE(known_failed_full_fit)) {
+					# The direct fit just failed on the full-rank candidate matrix with
+					# the exact inputs generate_mod()'s first two attempts (rank-certificate
+					# and full-keep) would use: same X, X_zero_one, y, and warm state
+					# (resampling fits never update the warm state), and estimate_only only
+					# skips the post-fit Hessian. Those p-column refits are deterministic
+					# repeats of a non-finite fit, so skip them and enter the column-
+					# dropping loop directly. Results are unchanged.
+					wp$zoib_skip_full_fit_ncol = ncol(worker_state$runtime$X)
+					on.exit(wp$zoib_skip_full_fit_ncol <- NULL, add = TRUE)
+				}
+				as.numeric(worker_state$worker$compute_estimate(estimate_only = TRUE))[1L]
+			}
+			if (!isTRUE(worker_state$runtime$fast_path_ready)) return(fallback())
+			X = worker_state$runtime$X
+			X_zero_one = worker_state$runtime$X_zero_one
+			y = as.numeric(worker_state$worker_priv$y)
+			j_treat = worker_state$spec$j_treat
+			# Fit the worker's CURRENT w, not the treatment column snapshotted by
+			# load_bootstrap_sample_into_worker(). The bootstrap randomization test
+			# reuses this estimator, and its loader replaces the worker's w with a
+			# fresh design draw (and y with the sharp-null responses) after the row
+			# snapshot was taken. Fitting the snapshot's observed w against the null
+			# y made every BRT "null" draw an ordinary bootstrap replicate centred at
+			# the estimate (rand p 0.01 vs BRT p 0.85; v1.0.6-TODO-167, same bug as
+			# v1.0.6-TODO-150). On the plain bootstrap path w equals the snapshot
+			# column, so results there are unchanged.
+			w = as.numeric(worker_state$worker_priv$w)
+			if (length(w) != nrow(X) || length(y) != nrow(X)) return(fallback())
+			if (!identical(w, as.numeric(X[, j_treat])) || !identical(w, as.numeric(X_zero_one[, j_treat]))) {
+				X[, j_treat] = w
+				X_zero_one[, j_treat] = w
+				# The rank certificate in the loader was for the observed column.
+				if (qr(X)$rank < ncol(X) || qr(X_zero_one)$rank < ncol(X_zero_one)) return(fallback())
+			}
+			start_len = ncol(X) + 1L + 2L * ncol(X_zero_one)
+			res = tryCatch(
+				fast_zero_one_inflated_beta_cpp(
+					X, X_zero_one, y,
+					# The slow path duplicates the fitted parent for every fold, so each
+					# fold starts from the same full-sample warm state. The design-backed
+					# loader restores that base state before every reused-worker draw.
+					warm_start_params = worker_state$worker_priv$get_fit_warm_start_for_length("params", start_len) %||% rep(0, start_len),
+					smart_cold_start = worker_state$worker_priv$smart_cold_start_default,
+					warm_start_fisher_info = worker_state$worker_priv$get_fit_warm_start_fisher(start_len),
+					estimate_only = TRUE
+				),
+				error = function(e) NULL
+			)
+			if (is.null(res)|| length(res$b) < j_treat) return(fallback())
+			if (!is.finite(res$b[j_treat])) return(fallback(known_failed_full_fit = TRUE))
+			if (!identical(worker_state$worker$get_estimand(), "marginal_mean_diff")) {
+				return(as.numeric(res$b[j_treat]))
+			}
+			p = ncol(X)
+			q = ncol(X_zero_one)
+			params = as.numeric(res$params)
+			if (length(params) != p + 1L + 2L * q) return(fallback())
+			b_zero = params[(p + 2L):(p + 1L + q)]
+			b_one = params[(p + 2L + q):(p + 1L + 2L * q)]
+			point = tryCatch(
+				worker_state$worker_priv$zoib_marginal_mean_diff_from_coefs(
+					as.numeric(res$b), b_zero, b_one, X, X_zero_one
+				),
+				error = function(e) NA_real_
+			)
+			if (is.finite(point)) as.numeric(point) else fallback()
 		},
 		supports_likelihood_tests = function(){
 			TRUE
@@ -563,6 +748,8 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 				X_full = X_full,
 				required_cols = 2L,
 				fit_fun = function(X_fit, keep){
+					if (!is.null(private$zoib_skip_full_fit_ncol) &&
+							ncol(X_fit) == private$zoib_skip_full_fit_ncol) return(NULL)
 					j_treat = which(keep == 2L)
 					if (is.null(private$best_X_zero_one_colnames)) {
 						X_zero_one_full = private$build_component_matrix(private$model_formula_zero_one)
@@ -653,12 +840,9 @@ InferencePropZeroOneInflatedBetaRegr = define_inference_class(
 			b_one    = params[(p + 1L + q + 1L):(p + 1L + 2L * q)]
 			phi_val  = exp(min(log_phi, 15))
 			if (!is.finite(phi_val) || phi_val <= 0) return(NULL)
-			mu_i  = plogis(as.numeric(X %*% b_beta))
-			p0_i  = plogis(as.numeric(X_zo %*% b_zero))
-			p1_i  = plogis(as.numeric(X_zo %*% b_one))
-			p_b_i = pmax(1 - p0_i - p1_i, 0)
-			tot   = p0_i + p1_i + p_b_i
-			p0_i  = p0_i / tot; p1_i = p1_i / tot; p_b_i = p_b_i / tot
+			mu_i = plogis(as.numeric(X %*% b_beta))
+			probs = private$zoib_softmax_probabilities(X_zo, b_zero, b_one)
+			p0_i = probs$p0; p1_i = probs$p1; p_b_i = probs$p_mid
 			u = runif(n)
 			y_sim = numeric(n)
 			for (i in seq_len(n)){

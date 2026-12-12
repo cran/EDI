@@ -44,11 +44,21 @@
 #' inf = InferenceCountQuasiPoisson$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferenceCountQuasiPoisson")
 #' @export
 InferenceCountQuasiPoisson = define_inference_class(
 	classname = "InferenceCountQuasiPoisson",
 	inherit = Inference,
-	components = c("CountCompositeLikelihood", "BayesianBootstrap", "Wald", "MarginalEstimand"),
+	components = c(
+		"CountCompositeLikelihood",
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"MarginalEstimand"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -190,7 +200,7 @@ InferenceCountQuasiPoisson = define_inference_class(
 		#'   with its delta-method standard error. Both use a normal reference. See
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
 		#'   asymptotic confidence-interval contract this delegates to.
-		#' @param alpha Confidence level.
+		#' @param alpha Significance level. Default 0.05.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			self$compute_estimate(estimate_only = FALSE)
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -209,6 +219,9 @@ InferenceCountQuasiPoisson = define_inference_class(
 		}
 	),
 	private = list(
+		# v1.0.6-TODO-345: never warm-start from a separated fit (see
+		# edi_poisson_warm_start_on_boundary()).
+		warm_start_on_separation_boundary = function(start) edi_poisson_warm_start_on_boundary(start),
 		best_X_colnames = NULL,
 		# Conditional plus the g-computed marginal mean difference / log-ratio of the average fitted count.
 		get_supported_estimands_impl = function(){
@@ -242,7 +255,7 @@ InferenceCountQuasiPoisson = define_inference_class(
 			poisson_family_marginal_estimand_estimate(private, private$cached_mod, estimand, estimate_only, reason_prefix = "quasipoisson")
 		},
 		build_design_matrix = function(){
-			X_cov = private$X
+			X_cov = private$get_X()
 			if (is.null(X_cov) || ncol(X_cov) == 0) {
 				X = cbind(`(Intercept)` = 1, treatment = private$w)
 			} else {
@@ -270,7 +283,11 @@ InferenceCountQuasiPoisson = define_inference_class(
 			if (is.null(res) || !is.finite(res$b[2])){
 				return(NA_real_)
 			}
-			as.numeric(res$b[2])
+			# v1.0.6-TODO-189: under a marginal estimand return the g-computed
+			# functional, the scale compute_estimate() and the reused worker use.
+			estimand = self$get_estimand()
+			if (identical(estimand, "conditional")) return(as.numeric(res$b[2]))
+			edi_rand_statistic_marginal_point(function() private$quasipoisson_marginal_functional(as.numeric(res$b), X, estimand))
 		},
 		supports_reusable_bootstrap_worker = function(){
 			TRUE
@@ -291,7 +308,7 @@ InferenceCountQuasiPoisson = define_inference_class(
 							smart_cold_start = private$smart_cold_start_default,
 							estimate_only = TRUE
 						)
-						list(b = res$b, XtWX = res$XtWX, w = res$w, ssq_b_j = NA_real_, j_treat = j_treat)
+						list(b = res$b, XtWX = res$XtWX, w = res$w, ssq_b_j = NA_real_, j_treat = j_treat, converged = res$converged)
 					} else {
 						res = fast_quasipoisson_regression_with_var_cpp(
 							X = X_fit, y = private$y, j = j_treat,
@@ -307,6 +324,9 @@ InferenceCountQuasiPoisson = define_inference_class(
 				fit_ok = function(mod, X_fit, keep){
 					j_treat = mod$j_treat
 					if (is.null(mod) || length(mod$b) < j_treat || !is.finite(mod$b[j_treat])) return(FALSE)
+					# v1.0.6-TODO-395: an unconverged IRLS fit (e.g. stuck at the zero start for
+					# large counts) is not an estimate, even when the Pearson dispersion is finite.
+					if (isFALSE(mod$converged)) return(FALSE)
 					if (estimate_only) return(TRUE)
 					is.finite(mod$ssq_b_j) && mod$ssq_b_j > .Machine$double.eps
 				}

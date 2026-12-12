@@ -22,16 +22,17 @@ ExactZhangIncidenceSource = list(
 		# Computes the exact-Zhang estimate. Documented via @R6method
 		# below (see InferenceIncidExactZhang$compute_estimate).
 		compute_estimate = function(estimate_only = FALSE){
-			stats = zhang_get_exact_stats(self)
-			zhang_incid_treatment_estimate(stats)
+			# Pooled table over all subjects, as documented (v1.0.6-TODO-147); the
+			# reservoir-only table gave 0 whenever every subject was matched.
+			zhang_incid_treatment_estimate(zhang_get_pooled_table(self))
 		},
 		# Computes an exact confidence interval for the log odds ratio.
 		# Documented via @R6method below (see
 		# InferenceIncidExactZhang$compute_exact_confidence_interval).
-		compute_exact_confidence_interval = function(alpha = 0.05, pval_epsilon = 0.005, type = NULL, args_for_type = NULL){
+		compute_exact_confidence_interval = function(alpha = 0.05, pval_epsilon = 1e-6, type = NULL, args_for_type = NULL){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
-				assertNumeric(pval_epsilon, lower = .Machine$double.xmin, upper = 1)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
+				assertNumeric(pval_epsilon, len = 1, lower = .Machine$double.xmin, upper = 1, any.missing = FALSE)
 			}
 			exact_type = private$resolve_exact_type(type)
 			exact_args = private$normalize_exact_inference_args(
@@ -79,7 +80,7 @@ ExactZhangIncidenceSource = list(
 		},
 		compute_exact_confidence_interval_by_type = function(type, alpha, args_for_type){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 				private$assert_exact_inference_params(type, args_for_type)
 			}
 			switch(type,
@@ -93,7 +94,7 @@ ExactZhangIncidenceSource = list(
 		},
 		compute_exact_two_sided_pval_for_treatment_effect_by_type = function(type, delta, args_for_type){
 			if (should_run_asserts()) {
-				assertNumeric(delta, len = 1)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 				private$assert_exact_inference_params(type, args_for_type)
 			}
 			switch(type,
@@ -135,6 +136,33 @@ ExactZhangIncidenceSource = list(
 #' normal-approximation (Haldane-Anscombe MLE) interval as the search bracket.
 #' Requires a Bernoulli-capable or matching-capable design.
 #'
+#' Both component p-values are two-sided "minimum likelihood" exact p-values
+#' (as in \code{stats::binom.test} and \code{stats::fisher.test}), which jump
+#' wherever another outcome ties the observed one in probability, so the
+#' combined p-value is not monotone in the log odds ratio and the set of values
+#' the test accepts can have gaps. The confidence interval is the convex hull
+#' of that set: the smallest interval containing every log odds ratio whose
+#' combined p-value is at least \code{alpha}. This is the usual convention for
+#' inverting such tests (Blaker 2000; Fay 2010); it can be slightly
+#' conservative, and it keeps the interval consistent with the test (a value
+#' the test accepts is never outside the interval). An endpoint that falls on
+#' one of these jumps is reported at the jump itself, where the test accepts.
+#'
+#' On a matching design the point estimate and the exact confidence interval
+#' are different quantities: the estimate is the log odds ratio of the pooled
+#' table over all subjects, while the interval inverts the combined test, which
+#' uses only the discordant matched pairs and the reservoir table. The estimate
+#' therefore is not guaranteed to lie inside the exact confidence interval,
+#' although it usually does.
+#'
+#' @references
+#' Blaker, H. (2000). Confidence curves and improved exact confidence intervals
+#' for discrete distributions. \emph{Canadian Journal of Statistics}, 28(4),
+#' 783--798. \doi{10.2307/3315916}
+#'
+#' Fay, M. P. (2010). Two-sided exact tests and matching confidence intervals for
+#' discrete data. \emph{The R Journal}, 2(1), 53--58. \doi{10.32614/RJ-2010-008}
+#'
 #' @examples
 #' seq_des = DesignSeqOneByOneKK14$new(n = 20, response_type = 'incidence')
 #' for (i in 1:20) {
@@ -145,6 +173,7 @@ ExactZhangIncidenceSource = list(
 #' inf$compute_estimate()
 #' inf$compute_exact_two_sided_pval_for_treatment_effect()
 #' @name InferenceIncidExactZhang
+#' @eval rd_small_sample_section("InferenceIncidExactZhang")
 #' @export
 InferenceIncidExactZhang = define_inference_class(
 	classname = "InferenceIncidExactZhang",
@@ -174,4 +203,17 @@ NULL
 
 #' @R6method InferenceIncidExactZhang$compute_exact_confidence_interval
 #' @template exact-zhang-compute-exact-confidence-interval
+NULL
+
+#' @R6method InferenceIncidExactZhang$compute_exact_two_sided_pval_for_treatment_effect
+#' @description Exact combined two-sided p-value for \eqn{H_0:} log odds ratio
+#'   \eqn{= \delta}, combining the matched-pairs and reservoir exact tests as
+#'   described in the class documentation.
+#' @param delta Null log odds ratio. Default \code{0}.
+#' @param type Exact inference type; only \code{"Zhang"} (the default) is accepted.
+#' @param args_for_type Optional list keyed by type, e.g.
+#'   \code{list(Zhang = list(combination_method = "Stouffer"))};
+#'   \code{combination_method} is \code{"Fisher"} (default), \code{"Stouffer"} or
+#'   \code{"min_p"}.
+#' @return A two-sided p-value.
 NULL

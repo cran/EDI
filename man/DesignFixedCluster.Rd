@@ -19,11 +19,11 @@ subjects, and a corresponding need for cluster-aware inference.
 
 \strong{Randomization mechanism.} \code{draw_ws_raw(r)} extracts each subject's
 cluster ID from \code{cluster_col} (erroring if any are missing) and calls
-\code{\link[randomizr]{cluster_ra}} (\pkg{randomizr}) once per replicate, which
+\code{block_ra_batch()} once for all replicates (same law as \pkg{randomizr}'s cluster_ra), which
 performs complete random assignment at the cluster level: subject to rounding,
 \code{prob_T} of clusters are assigned to treatment, and all subjects sharing a
 cluster inherit that cluster's assignment. \code{r} independent replicate columns are
-generated via \code{replicate()} (one \pkg{randomizr} call per replicate).
+generated in one vectorized \code{block_ra_batch()} pass (no per-replicate loop).
 
 \strong{Cluster-aware bootstrap.} \code{draw_bootstrap_indices()} overrides the
 default subject-level bootstrap to resample whole clusters with replacement (via
@@ -31,6 +31,30 @@ default subject-level bootstrap to resample whole clusters with replacement (via
 correlated within a cluster (shared assignment plus, typically, shared context) and
 the exchangeable resampling unit for a valid bootstrap variance/interval estimate is
 therefore the cluster, not the subject.
+
+\strong{Cluster-aware asymptotic inference.} \code{cluster_col} is an
+assignment-unit label and is excluded from the default \code{~ .} covariate
+formula. \code{\link[EDI:InferenceContinOLS]{InferenceContinOLS}} and
+\code{\link[EDI:InferenceContinLin]{InferenceContinLin}} use a CR2
+(Bell-McCaffrey) cluster-robust standard error with Bell-McCaffrey (Satterthwaite) degrees of
+freedom (G - 1 if that cannot be computed) on this design. A user
+\code{model_formula} that uses the cluster column warns
+(\code{edi_cluster_col_in_model_formula_warning}), because treatment is
+collinear with the cluster indicators. Other regression-based inference classes still treat subjects as
+independent in their Wald/score/LR standard errors; for those use randomization
+(\code{compute_rand_*}), the cluster-resampling bootstrap
+(\code{compute_bootstrap_*}), or the cluster jackknife
+(\code{compute_jackknife_wald_*(unit = "cluster")}).
+
+\strong{Interim warning.} Until per-class cluster-robust variances exist, such a
+class emits one warning per inference object and procedure family (Wald; or
+likelihood-based: score, gradient, likelihood-ratio, Bartlett and the parametric
+bootstrap) saying subjects are treated as independent, so SEs, p-values and CIs
+may be too narrow. OLS and Lin are silent for Wald inference (CR2), but their
+likelihood-based and parametric-bootstrap procedures still warn. Randomization,
+bootstrap and jackknife routes do not warn. The condition has class
+\code{edi_cluster_independence_warning}; silence it with
+\code{suppressWarnings(expr, classes = "edi_cluster_independence_warning")}.
 }
 \examples{
 des = DesignFixedCluster$new(n = 20, response_type = 'continuous', cluster_col = 'cl')
@@ -63,7 +87,6 @@ Middleton, J. A., and Aronow, P. M. (2015). "Unbiased estimation of the
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subject_responses'><code>DesignFixed$add_all_subject_responses()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subjects_to_experiment'><code>DesignFixed$add_all_subjects_to_experiment()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-assign_w_to_all_subjects'><code>DesignFixed$assign_w_to_all_subjects()</code></a></li>
-  <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-overwrite_all_subject_assignments'><code>DesignFixed$overwrite_all_subject_assignments()</code></a></li>
 </ul>
 </details>
 <details><summary>+ inherited public methods from Design</summary>
@@ -106,6 +129,7 @@ Middleton, J. A., and Aronow, P. M. (2015). "Unbiased estimation of the
   <li><a href='../../EDI/html/Design.html#method-Design-is_blocking_design'><code>Design$is_blocking_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_fixed_sample_size'><code>Design$is_fixed_sample_size()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_matching_design'><code>Design$is_matching_design()</code></a></li>
+  <li><a href='../../EDI/html/Design.html#method-Design-overwrite_all_subject_assignments'><code>Design$overwrite_all_subject_assignments()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-prepare_for_resampling_replay'><code>Design$prepare_for_resampling_replay()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-randomization_family'><code>Design$randomization_family()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-supports'><code>Design$supports()</code></a></li>
@@ -162,9 +186,16 @@ Middleton, J. A., and Aronow, P. M. (2015). "Unbiased estimation of the
       \item{\code{cluster_col}}{The column name in the data that identifies the cluster for each subject.}
       \item{\code{response_type}}{The data type of response values.}
       \item{\code{prob_T}}{The target probability that a given cluster is assigned to
-treatment (subjects inherit their cluster's assignment).}
+treatment (subjects inherit their cluster's assignment). It is the share
+of \emph{clusters} treated, not of subjects: with unequal cluster sizes
+the share of subjects treated varies from draw to draw around it.}
       \item{\code{include_is_missing_as_a_new_feature}}{Flag for missingness indicators.}
-      \item{\code{n}}{The sample size.}
+      \item{\code{n}}{The sample size. If \code{NULL} (default), \code{n} is set to
+\code{nrow(X_all)} when the subjects are added with
+\code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+\code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+(a covariate-free design such as iBCRD or Bernoulli can then assign without
+\code{X}).}
       \item{\code{verbose}}{Flag for verbosity.}
       \item{\code{missingness_method}}{How to handle missing values in covariates.}
       \item{\code{design_formula}}{A formula object.}

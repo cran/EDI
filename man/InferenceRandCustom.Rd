@@ -4,22 +4,104 @@
 \alias{InferenceRandCustom}
 \title{Randomization test/CI on a user-supplied statistic}
 \description{
-Runs a randomization test (and, via \code{compute_rand_confidence_
-interval()}, a randomization confidence interval) for an arbitrary
+Runs a randomization test (and, via
+\code{compute_rand_confidence_interval()}, a randomization confidence interval) for an arbitrary
 user-supplied statistic, without writing an \code{Inference} subclass.
 The statistic function is called once per permutation as
 \code{fn(y, w, dead)} -- plain numeric/integer vectors: the current
 (possibly permuted) response, treatment assignment, and event indicator.
-It must return one scalar. For maximum speed, supply
+It must return one scalar (a value of any other length is an error). For maximum speed, supply
 \code{custom_randomization_statistic_cpp} instead: C++ source defining a
 function of \code{(NumericVector y, IntegerVector w)} or
 \code{(NumericVector y, IntegerVector w, IntegerVector dead)} returning a
 scalar \code{double}, using the same convention as
-\code{DesignFixedOptimal}'s \code{custom_objective}.
+\code{DesignFixedOptimal}'s \code{custom_objective}. The source is compiled with
+\code{Rcpp::cppFunction()}, which adds its own \code{// [[Rcpp::export]]} tag
+in front of the first function in the source, so the source must contain exactly
+one function, the statistic: no helper functions before it (not even a forward
+declaration or an \code{inline} helper; the first one would be taken as the
+statistic and fail the argument check) and no \code{// [[Rcpp::export]]} line of
+your own (the function would be exported twice and the compile fails). Put helper
+logic in a lambda inside the statistic.
 
 Only a randomization test and randomization confidence interval are
 available -- there is no package point-estimator, Wald path, or bootstrap
 machinery on this class, so no other action needs disabling.
+
+The confidence interval inverts the randomization test over the shift
+\eqn{\delta} (see below for its scale by response type), whatever the
+statistic's own units (a t statistic, or \code{-10 * mean difference}, give the
+same interval). The search is centred on the observed difference in mean
+response on the shift scale, not on the statistic's observed value. The
+statistic must respond to the shift (be monotone in \eqn{\delta}); if the test
+rejects every \eqn{\delta} tried the CI errors instead of returning a rejected
+band.
+
+Draws on which the statistic returns \code{NA}, \code{NaN} or an infinite
+value are dropped silently (whatever \code{na.rm} is) and the p-value is
+computed over the finite draws; at least
+\eqn{\max(10, \lfloor r/10 \rfloor)}{max(10, floor(r/10))} finite draws are
+required, otherwise the p-value is \code{NA}. See
+\code{InferenceRand$compute_rand_two_sided_pval()}.
+
+\strong{The p-value rule.} With \eqn{B} finite draws, \eqn{b_{\ge}}{b_ge} of them at
+least and \eqn{b_{\le}}{b_le} at most the observed statistic, the observed allocation
+counts as one draw: the default two-sided p-value doubles the smaller tail,
+\eqn{\min(1, 2(1 + \min(b_{\ge}, b_{\le}))/(1 + B))}{min(1, 2 (1 + min(b_ge, b_le)) / (1 + B))},
+smallest value \eqn{2/(B + 1)}; \code{alternative = "greater"} gives
+\eqn{(1 + b_{\ge})/(1 + B)}{(1 + b_ge) / (1 + B)}, smallest \eqn{1/(B + 1)} (use it for a
+statistic that is already an absolute value or a squared or omnibus measure). The
+p-value is exact (a true sharp null is rejected with probability at most
+\eqn{\alpha}) and never 0 (Phipson and Smyth 2010). The realized allocation is never
+also one of the \eqn{B} draws: a seeded design's replay of it as the first draw is
+skipped, and a supplied full enumeration has its copy removed. The randomization CI
+inverts the two-sided rule.
+
+\strong{The scale of \code{delta} by response type.} A nonzero \code{delta}
+tests the sharp null that treatment moves every subject's response by
+\eqn{\delta} on the \code{transform_responses} scale. The shift is removed from
+the observed treated units and re-imposed on each draw's treated units on that
+same scale, and the statistic always sees responses on their own scale. Under
+the default \code{transform_responses = "none"}:
+\itemize{
+  \item continuous: additive, \eqn{y_i(1) = y_i(0) + \delta};
+    \code{compute_rand_confidence_interval()} is an interval for the additive effect.
+  \item survival: \eqn{\delta} is a log time ratio, \eqn{y_i(1) = y_i(0) e^\delta}
+    (censoring times are scaled alike, event indicators unchanged);
+    \code{compute_rand_confidence_interval()} is an interval for \eqn{\delta}, so
+    exponentiate its bounds for an interval for the time ratio \eqn{e^\delta}.
+  \item count: \eqn{\delta} is a log rate ratio, the treated counts multiplied by
+    \eqn{e^\delta} and rounded to integers.
+  \item proportion: \eqn{\delta} is a shift on the logit scale (responses clamped by
+    \code{zero_one_logit_clamp}).
+  \item incidence: a nonzero \code{delta} is refused.
+}
+\code{transform_responses = "log"} or \code{"logit"} selects the multiplicative or
+logit-scale shift explicitly (on continuous responses too, which then must be
+positive, or in (0, 1), for the null to make sense). The randomization CI is
+refused for incidence, count and proportion responses (its bounds would not be
+on the scale of this class's raw-scale estimate); on those types use the
+p-value, at \code{delta = 0} or at a chosen \code{delta}.
+}
+\references{
+Monte Carlo randomization p-value (v1.2.0-TODO-207; see \code{[PhipsonSmyth2010]}
+  in REFERENCES.md): Phipson, B. and Smyth, G. K. (2010). Permutation P-values should never
+  be zero: calculating exact P-values when permutations are randomly drawn.
+  \emph{Statistical Applications in Genetics and Molecular Biology}, 9(1), Article 39,
+  \doi{10.2202/1544-6115.1585}; also arXiv:1603.05766. The same rule is implemented by
+  \code{permp()} in the CRAN package statmod (\url{https://CRAN.R-project.org/package=statmod};
+  help page \url{https://search.r-project.org/CRAN/refmans/statmod/html/permp.html}).
+  Hemerik, J. and Goeman, J. (2017). Exact testing with random permutations.
+  \emph{TEST}, \doi{10.1007/s11749-017-0571-1}; arXiv:1411.7565.
+  Howes, M. (2023). Markov chain Monte Carlo significance tests. arXiv:2310.04924.
+  Fischer, L. and Ramdas, A. (2025). Sequential Monte-Carlo testing by betting.
+  \emph{Journal of the Royal Statistical Society Series B}, qkaf014,
+  \doi{10.1093/jrsssb/qkaf014}; arXiv:2401.07365.
+  Zeng, Z., Adjaho, C., Bucarey, A., Qin, C., Zhang, R., Hoban, P., Johari, R. and
+  Wager, S. (2026). Sequentially-rerandomized switchback experiments. arXiv:2604.02489.
+  Coppock, A. Randomization inference with ri2 (vignette of the CRAN package ri2,
+  \url{https://CRAN.R-project.org/package=ri2};
+  \url{https://alexandercoppock.com/ri2/articles/ri2_vignette.html}).
 }
 \section{Super classes}{
 \code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceCustomRand]{InferenceCustomRand}} -> \code{InferenceRandCustom}
@@ -44,6 +126,7 @@ machinery on this class, so no other action needs disabling.
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
@@ -52,14 +135,19 @@ machinery on this class, so no other action needs disabling.
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>

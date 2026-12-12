@@ -11,8 +11,8 @@
 #' two arms), e.g. a single two-level factor — the product of levels across all
 #' \code{factors} entries must equal exactly 2; the constructor errors otherwise. In this
 #' two-arm regime, the design reduces to a balanced complete randomization between cell 1
-#' (\eqn{w = 0}) and cell 2 (\eqn{w = 1}), and \code{w} follows the same \{0,1\}
-#' internal / \{-1,+1\} public convention as every other \code{Design} subclass, so
+#' (\eqn{w = 0}) and cell 2 (\eqn{w = 1}), and \code{w} is coded \{0,1\} (1 = treated)
+#' both internally and in the public accessors, as in every other \code{Design} subclass, so
 #' \code{DesignFixedFactorial} inherits \code{assign_w_to_all_subjects()},
 #' \code{draw_ws_according_to_design()}, and \code{get_w()} unmodified from
 #' \code{\link[EDI:DesignFixed]{DesignFixed}}/\code{\link[EDI:Design]{Design}} and works
@@ -21,7 +21,7 @@
 #' \code{get_w_factorial()} (an additional factor-level accessor, see below) are
 #' specific to this class. Support for more than two combinations (true multi-factor,
 #' multi-arm designs) is tracked separately — see
-#' \code{package_metadata/new_feature_plans/multi_arm_designs.md}.
+#' \code{package_metadata/new_feature_plans/v1_1_0/multi_arm_designs.md}.
 #'
 #' @details
 #' \strong{Allocation generation.} \code{draw_ws_raw(r)} builds a base allocation vector
@@ -46,8 +46,9 @@ DesignFixedFactorial = define_design_class(
 		#'   class documentation); any other total raises an error.
 		#'
 		#' @param factors         A list where names are factor names and values are number of
-		#'   levels (e.g. list(treatment = 2)). The product of levels across all factors must
-		#'   currently equal exactly 2 (two-arm only).
+		#'   levels (e.g. list(treatment = 2)). Every entry must be named (unique, non-empty
+		#'   names) and be a whole number of levels >= 2. The product of levels across all
+		#'   factors must currently equal exactly 2 (two-arm only).
 		#' @param response_type 	The data type of response values.
 		#' @param include_is_missing_as_a_new_feature  Flag for missingness indicators.
 		#' @param n  		The sample size.
@@ -71,6 +72,21 @@ DesignFixedFactorial = define_design_class(
 			if (should_run_asserts()) {
 				assertList(factors, types = "numeric", min.len = 1)
 			}
+			# v1.0.6-TODO-305: 2.5 levels ran as a two-level factor (1:2.5 is 1:2) and an unnamed
+			# list got the column name Var1. Checked even with asserts off: it decides the design.
+			nms = names(factors)
+			if (is.null(nms) || any(is.na(nms) | !nzchar(nms)) || anyDuplicated(nms)) {
+				stop("factors must be a fully named list with unique, non-empty factor names, e.g. list(subject_line = 2).",
+					call. = FALSE)
+			}
+			for (nm in nms) {
+				l = factors[[nm]]
+				if (!(is.numeric(l) && length(l) == 1L && !is.na(l) && is.finite(l) && l == round(l) && l >= 2)) {
+					stop("factors$", nm, " must be a whole number of levels >= 2 (got ",
+						paste(format(l), collapse = ", "), ").", call. = FALSE)
+				}
+			}
+			factors = lapply(factors, as.integer)
 			# We don't use prob_T in the standard way here, as we have multiple factors
 			# But base Design needs it. We'll set it to 0.5.
 			super$initialize(response_type, 0.5, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)
@@ -96,7 +112,7 @@ DesignFixedFactorial = define_design_class(
 		#'   inverse of the encoding \code{draw_ws_raw()} produces, and is the only way
 		#'   to recover individual factor levels once support for more than two total
 		#'   combinations lands, since \code{get_w()} (inherited, see class
-		#'   documentation) only ever returns the scalar 0/1 (or -1/+1) cell index.
+		#'   documentation) only ever returns the scalar 0/1 cell index.
 		#'
 		#' @return A data frame with \code{n} rows and one column per entry of
 		#'   \code{factors}, giving each subject's level (an integer in

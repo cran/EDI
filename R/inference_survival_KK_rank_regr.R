@@ -7,6 +7,7 @@
 #' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 #'
 #' @examples
+#' if (requireNamespace("aftgee", quietly = TRUE)) {
 #' seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'survival')
 #' for (i in 1:10) {
 #'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1), x2 = rnorm(1)))
@@ -14,6 +15,7 @@
 #' seq_des$add_all_subject_responses(runif(10))
 #' inf = InferenceSurvivalKKRankRegrIVWC$new(seq_des)
 #' inf$compute_estimate()
+#' }
 #' @export
 # Migrated 2026-08-18 (fix_inference_hierarchy.md "KK And IVWC Estimators"):
 # formerly a thin R6 leaf on the abstract base
@@ -25,7 +27,14 @@
 InferenceSurvivalKKRankRegrIVWC = define_inference_class(
 	classname = "InferenceSurvivalKKRankRegrIVWC",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "SurvivalKKRankRegrIVWC"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"SurvivalKKRankRegrIVWC"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other survival/count KK migration this stretch.

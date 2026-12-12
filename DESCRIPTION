@@ -1,7 +1,7 @@
 Package: EDI
 Type: Package
 Title: Experimental Design and Inference
-Version: 1.0.2
+Version: 1.0.5
 Authors@R: c(person(given = "Adam",
                   family = "Kapelner",
                   role = c("aut", "cre", "cph"),
@@ -28,7 +28,7 @@ Description: Implements a comprehensive suite of experimental designs, both
     handled automatically via built-in imputation. Core numerical routines
     are implemented in C++ via 'Rcpp' for speed on large designs and
     simulation studies. Machine-specific tuning for optimization is
-    included.
+    included. EDI replaces the 'SeqExpMatch' package.
 License: GPL-3
 Encoding: UTF-8
 Language: en-US
@@ -38,11 +38,12 @@ Imports: R6, checkmate, Rcpp, data.table, survival, missRanger,
         missForest, numDeriv, digest, methods, MASS, RhpcBLASctl,
         randomizr
 Suggests: anticlust, blockTools, clinfun, coin, dplyr, mirai, aftgee,
-        betareg, copula, doParallel, ggplot2, fixest, gamlss.dist,
-        geepack, glmmTMB, glmnet, icenReg, interval, jsonlite, knitr,
-        lme4, multgee, nbpMatching, nlme, nnet, ordinal, pscl, qpdf,
-        quantreg, R.utils, RcppXPtrUtils, Rfit, rmarkdown, testthat,
-        VGAM, ompr, ompr.roi, ROI.plugin.glpk, sandwich, withr
+        betareg (>= 3.2-6), copula, doParallel, ggplot2, fixest,
+        gamlss.dist, geepack, glmmTMB, glmnet, icenReg, interval,
+        jsonlite, knitr, lme4, multgee, nbpMatching, nlme, nnet,
+        optmatch, ordinal, pscl, qpdf, quantreg, R.utils,
+        RcppXPtrUtils, Rfit, rmarkdown, testthat, VGAM, ompr, ompr.roi,
+        ROI.plugin.glpk, clubSandwich, sandwich, withr
 VignetteBuilder: knitr
 Collate: 'design_abstract.R' 'design_blocking_abstract.R'
         'design_matching_abstract.R' 'design_fixed_abstract.R'
@@ -85,6 +86,7 @@ Collate: 'design_abstract.R' 'design_blocking_abstract.R'
         'inference_mixin_lemonte_gradient_approx.R'
         'inference_mixin_kk_gee_shared.R'
         'inference_mixin_kk_glmm_shared.R'
+        'helper_reused_worker_private_cache.R'
         'inference_mixin_kk_passthrough.R'
         'inference_mixin_kk_passthrough_compound.R'
         'helper_bootstrap_ci.R' 'contracts_resampling_draws.R'
@@ -93,6 +95,7 @@ Collate: 'design_abstract.R' 'design_blocking_abstract.R'
         'inference_ext_minimum_volatility_selector.R'
         'inference_ext_m_out_of_n_bootstrap.R'
         'inference_ext_prw_subsampling.R'
+        'inference_all_abstract_resampling_core.R'
         'inference_all_abstract_non_param_boot.R'
         'inference_all_abstract_rand_bootstrap.R'
         'inference_all_abstract_rand_bootstrap_ci.R'
@@ -167,6 +170,7 @@ Collate: 'design_abstract.R' 'design_blocking_abstract.R'
         'inference_ordinal_cauchit.R' 'inference_ordinal_cloglog.R'
         'inference_ordinal_gcomp.R'
         'inference_ordinal_jonckheere_terpstra_test.R'
+        'helper_ordinal_mixed_fit.R'
         'inference_ordinal_KK_clmm_abstract.R'
         'inference_ordinal_KK_combined.R'
         'inference_ordinal_KK_cond_adj_cat_logit.R'
@@ -185,6 +189,8 @@ Collate: 'design_abstract.R' 'design_blocking_abstract.R'
         'inference_proportion_KK_quantile_regr_one_lik.R'
         'inference_proportion_quantile_regr.R'
         'inference_proportion_zero_one_inflated_beta.R'
+        'inference_procedure_regime.R' 'inference_small_sample_doc.R'
+        'inference_validity_n_eff.R' 'inference_validity_lookup.R'
         'inference_suite.R' 'inference_survival_coxph.R'
         'inference_survival_dep_cens_transform.R'
         'inference_survival_gehan_wilcox.R'
@@ -216,9 +222,9 @@ URL: https://github.com/kapelner/EDI, https://kapelner.github.io/EDI/,
 BugReports: https://github.com/kapelner/EDI/issues
 Config/roxygen2/version: 8.0.0.9000
 NeedsCompilation: yes
-Packaged: 2026-09-25 14:50:44 UTC; kapelner
+Packaged: 2026-12-11 03:59:18 UTC; kapelner
 Author: Adam Kapelner [aut, cre, cph] (ORCID:
     <https://orcid.org/0000-0001-5985-6792>)
 Maintainer: Adam Kapelner <adam.kapelner@mail.huji.ac.il>
 Repository: CRAN
-Date/Publication: 2026-10-07 09:00:15 UTC
+Date/Publication: 2026-12-12 15:30:18 UTC

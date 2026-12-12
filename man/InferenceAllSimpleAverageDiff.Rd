@@ -4,9 +4,8 @@
 \alias{InferenceAllSimpleAverageDiff}
 \title{Simple Mean-Difference Inference for Continuous Responses}
 \value{
-A two-sided p-value.
-
-The setting-appropriate (see description) numeric estimate of the treatment effect
+The difference in sample means (treated minus control) as a single
+  number, or \code{NA_real_} if either arm has no observations.
 }
 \description{
 Fits the simplest possible treatment-effect estimator for a continuous
@@ -62,16 +61,48 @@ Recomputes the simple mean-difference estimate under
   y_C^w}, weighted arm means \eqn{\bar y_T^w = \sum_i r_i y_i \mathbb{1}[w_i=1]
   / \sum_i r_i \mathbb{1}[w_i=1]} (and analogously for control), where
   \eqn{r_i} are the expanded row weights. Unless \code{estimate_only =
-  TRUE}, the standard error uses a \strong{weighted, effective-sample-size}
-  Welch formula: \eqn{n_{\mathrm{eff}} = (\sum r_i)^2 / \sum r_i^2}
-  (the usual Kish effective-sample-size correction for unequal weights)
-  in place of the raw \eqn{n} in both the per-arm weighted variance
-  denominator and the Satterthwaite-Welch degrees-of-freedom formula (see
-  \code{$compute_asymp_confidence_interval()} for the unweighted version
-  of the same formula). Rows with non-finite or non-positive weight, or a
+  TRUE}, the standard error treats the bootstrap weights as frequency
+  weights. Within each arm, with total weight \eqn{W = \sum r_i} and
+  weighted residual sum of squares \eqn{Q = \sum r_i(y_i - \bar y_w)^2},
+  the variance contribution is \eqn{Q / [W(W - 1)]}; the
+  Satterthwaite-Welch degrees of freedom likewise use \eqn{W - 1}.
+  This reduces exactly to the ordinary Welch formula for unit weights.
+  Rows with non-finite or non-positive weight, or a
   non-finite response, are dropped before computing; if no rows survive,
   returns \code{NA} with all cached variance components set to \code{NA}.
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab subjects \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate is unbiased under randomization (theory: [Neyman1923], [ImbensRubin2015]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+
+Design-specific differences from the table:
+\itemize{
+\item On any design with unequal allocation (\code{prob_T} not 0.5), for \code{wald}, \code{jackknife}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the size of the smaller arm.
+\item On \code{DesignFixedBinaryMatch}, \code{DesignFixedBlocking}, \code{DesignFixedGreedy}, \code{DesignFixedGreedyDOptimal}, \code{DesignFixedMatchingGreedyPairSwitching}, \code{DesignFixedOptimal}, \code{DesignFixedOptimalBlocks}, \code{DesignFixedRerandomization}, \code{DesignSeqOneByOneKK14}, \code{DesignSeqOneByOneKK21}, \code{DesignSeqOneByOneKK21stepwise}, \code{DesignSeqOneByOnePocockSimon}, \code{DesignSeqOneByOneSPBR}, for \code{wald}: the error order is \eqn{O(1)}{O(1)} (design mismatch; [BaiRomanoShaikh2021], [BugniCanayShaikh2018], [MaHuZhang2015], [LiDingRubin2018]).
+\item On \code{DesignFixedBlockedCluster}, \code{DesignFixedCluster}, for \code{wald}, \code{jackknife}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the number of clusters.
+}
+}
+
 \examples{
 seq_des = DesignSeqOneByOneBernoulli$new(n = 6, response_type = "continuous")
 seq_des$add_one_subject_to_experiment_and_assign(MASS::biopsy[1, 2 : 10])
@@ -93,6 +124,32 @@ Welch, B. L. (1947). "The Generalization of 'Student's' Problem
   34(1-2), 28-35, \doi{10.1093/biomet/34.1-2.28}, for the unequal-variance
   t-test and its Satterthwaite-Welch degrees-of-freedom approximation used
   here.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[BaiRomanoShaikh2021] Bai, Y., Romano, J. P., and Shaikh, A. M. (2021; in print 2022). "Inference in Experiments with Matched Pairs." \emph{Journal of the American Statistical Association}, 117(540), 1726-1737.
+
+[BugniCanayShaikh2018] Bugni, F. A., Canay, I. A., and Shaikh, A. M. (2018). "Inference under Covariate-Adaptive Randomization." \emph{Journal of the American Statistical Association}, 113(524), 1784-1796.
+
+[MaHuZhang2015] Ma, W., Hu, F., and Zhang, L. (2015). "Testing Hypotheses of Covariate-Adaptive Randomized Clinical Trials." \emph{Journal of the American Statistical Association}, 110(510), 669-680.
+
+[LiDingRubin2018] Li, X., Ding, P., and Rubin, D. B. (2018). "Asymptotic Theory of Rerandomization in Treatment-Control Experiments." \emph{Proceedings of the National Academy of Sciences}, 115(37), 9157-9162.
+
+[Neyman1923] Neyman, J. (1923, transl. 1990). "On the Application of Probability Theory to Agricultural Experiments." \emph{Statistical Science}, 5(4), 465-472.
+
+[ImbensRubin2015] Imbens, G. W., and Rubin, D. B. (2015). \emph{Causal Inference for Statistics, Social, and Biomedical Sciences}. Cambridge University Press.
 }
 \section{Super class}{
 \code{\link[EDI:Inference]{Inference}} -> \code{InferenceAllSimpleAverageDiff}
@@ -112,20 +169,26 @@ Welch, B. L. (1947). "The Generalization of 'Student's' Problem
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -137,9 +200,11 @@ Welch, B. L. (1947). "The Generalization of 'Student's' Problem
 \subsection{\code{InferenceAllSimpleAverageDiff$compute_rand_two_sided_pval()}}{
   Uses the randomization-CI layer's two-sided p-value contract
   (\code{InferenceRandCI}'s version, not \code{InferenceRand}'s): for
-  incidence responses this dispatches to the Zhang exact randomization
-  test where applicable rather than refusing outright, matching this
-  class's pre-migration old-ladder behavior (see
+  incidence responses it does not refuse outright; the default p-value
+  comes from the randomization draws, and the Zhang exact randomization
+  test is used only when \code{type = "Zhang"} is passed explicitly
+  (where applicable), matching this class's pre-migration old-ladder
+  behavior of not refusing (see
   \code{InferenceIncidRiskDiff}'s identical rationale). Previously bound
   to \code{InferenceRand}'s version instead, which silently regressed
   Zhang dispatch after migration -- see
@@ -157,7 +222,8 @@ Welch, B. L. (1947). "The Generalization of 'Student's' Problem
   permutations = NULL,
   type = NULL,
   args_for_type = NULL,
-  zero_one_logit_clamp = .Machine$double.eps
+  zero_one_logit_clamp = .Machine$double.eps,
+  alternative = "two.sided"
 )}
     \if{html}{\out{</div>}}
   }
@@ -176,11 +242,35 @@ and Ying 2003); see \code{compute_rand_confidence_interval()} for the assumption
       \item{\code{na.rm}}{Whether to remove non-finite simulated statistics.}
       \item{\code{show_progress}}{Whether to show progress.}
       \item{\code{permutations}}{Optional pre-generated assignment draws.}
-      \item{\code{type}}{Optional incidence-specific exact randomization type.}
-      \item{\code{args_for_type}}{Optional arguments keyed by \code{type}.}
+      \item{\code{type}}{\code{NULL} (default) or \code{"Zhang"}, the only accepted value.
+\code{NULL} computes the p-value from the randomization draws. \code{"Zhang"}
+instead returns the Zhang exact combined test (see
+\code{\link[EDI:InferenceIncidExactZhang]{InferenceIncidExactZhang}}); it applies
+only to incidence responses on a Bernoulli or matching design. For any other
+response or design, a non-\code{NULL} \code{type} is an error; other strings
+(for example \code{"Fisher"} or \code{"exact"}) are rejected.}
+      \item{\code{args_for_type}}{\code{NULL} or a list keyed by \code{type}, used only with
+\code{type = "Zhang"}: \code{list(Zhang = list(combination_method = "Stouffer"))},
+where \code{combination_method} is \code{"Fisher"} (default), \code{"Stouffer"}
+or \code{"min_p"}.}
       \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
+      \item{\code{alternative}}{\code{"two.sided"} (default), \code{"greater"} or \code{"less"};
+use \code{"greater"} for a non-negative, one-tailed-by-construction statistic.
+The observed allocation counts as one of the \eqn{B} finite draws: two-sided is
+\eqn{\min(1, 2(1 + \min(b_{\ge}, b_{\le}))/(1 + B))}{min(1, 2 (1 + min(b_ge, b_le)) / (1 + B))}
+(doubled smaller tail, smallest value \eqn{2/(B + 1)}); \code{"greater"} is
+\eqn{(1 + b_{\ge})/(1 + B)}{(1 + b_ge) / (1 + B)} (smallest \eqn{1/(B + 1)}), where
+\eqn{b_{\ge}}{b_ge} and \eqn{b_{\le}}{b_le} count the draws at least as large / as
+small as the observed statistic. This exact Monte Carlo p-value (Phipson and Smyth
+2010) has size at most \eqn{\alpha} and is never 0; the realized allocation is never
+counted twice (a seeded design's replay of it is skipped, a full enumeration's copy
+removed); see
+\code{InferenceRand$compute_rand_two_sided_pval()}.}
     }
     \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A two-sided p-value (a single-tail p-value when \code{alternative} is not \code{"two.sided"}).
   }
 }
 
@@ -204,10 +294,10 @@ and Ying 2003); see \code{compute_rand_confidence_interval()} for the assumption
     \describe{
       \item{\code{des_obj}}{A DesignSeqOneByOne object whose entire n subjects are assigned
 and response y is recorded within.}
-      \item{\code{model_formula}}{Optional formula for covariate adjustment. If \code{NULL} (default),
-the formula from the design object is used and its pre-computed design matrix is
-reused. If a formula is provided, a new design matrix is constructed from the
-design's imputed covariates.}
+      \item{\code{model_formula}}{Optional covariate formula. It is accepted for interface
+consistency but does not change the estimate or standard error, which use only
+the responses and treatment assignments (no covariate adjustment). If \code{NULL}
+(default), the formula from the design object is used.}
       \item{\code{verbose}}{Whether to print progress messages. Default \code{FALSE}.}
       \item{\code{max_resample_attempts}}{Maximum number of times a single bootstrap replicate
 may be redrawn when the drawn sample fails validity screening. If all attempts
@@ -231,7 +321,7 @@ Must be a positive integer. Default \code{50L}.}
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{alpha}}{Confidence level.}
+      \item{\code{alpha}}{Significance level; the interval has confidence level 1 - alpha. Default 0.05.}
     }
     \if{html}{\out{</div>}}
   }

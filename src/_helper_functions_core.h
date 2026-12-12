@@ -38,6 +38,8 @@
 #include "ordinal_fixed_link_helpers.h"
 #include "optimization_starts.h"
 #include "fast_erfc.h"
+#include "omp_policy.h"
+#include "edi_simd.h"
 
 #ifdef EDI_CORE_ONLY
 #include <Eigen/Dense>
@@ -188,36 +190,6 @@ struct ModelResult {
         dispersion_at_poisson_boundary(false) {}
 };
 
-// Fallback-path-only diagnostic for hand-rolled-loop result structs that
-// carry their own `converged`/`min_eigenvalue_information` fields (ModelResult,
-// CoxFitResult, ...) -- parallel to compute_min_eigenvalue_if_suspect above,
-// which operates on LikelihoodFitResult via a functor. Symmetrizes H and
-// stores its minimum eigenvalue into res.min_eigenvalue_information, but only
-// when res.converged is already false. Takes H directly (rather than a
-// functor + params) because these producers already have their curvature
-// matrix (XtWX, total_hess, ...) sitting in a local variable -- this reuses
-// it rather than rebuilding it from a functor. Templated (not overloaded per
-// struct) so any current or future result struct with the two required
-// fields works without a new overload.
-//
-// Disabled for v1.0.0 (body commented out, not deleted, so v1.1.0 can turn
-// it back on without starting from scratch): nothing in R or Python reads
-// min_eigenvalue_information yet, but a spuriously-false `converged` --
-// common on LBFGS exits, see optimizer_diagnostics_report.md TODO-4 -- was
-// making this fire on most calls, costing a full extra Hessian-equivalent
-// build + eigendecomposition every time.
-template <typename ResultStruct>
-inline void set_min_eigenvalue_if_suspect(const Eigen::MatrixXd& H, ResultStruct& res) {
-    (void)H;
-    (void)res;
-    // if (res.converged || H.rows() != H.cols() || H.rows() == 0 || !H.allFinite()) return;
-    // Eigen::MatrixXd H_sym = (H + H.transpose()) / 2.0;
-    // Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(H_sym, Eigen::EigenvaluesOnly);
-    // if (es.info() == Eigen::Success) {
-    //     res.min_eigenvalue_information = es.eigenvalues()(0);
-    // }
-}
-
 // Pure C++ internal helpers
 inline double compute_diagonal_inverse_entry(const Eigen::Ref<const Eigen::MatrixXd>& M, int j) {
     Eigen::VectorXd b = Eigen::VectorXd::Unit(M.rows(), j - 1);
@@ -294,12 +266,16 @@ inline ContiguousGroupLayout build_contiguous_group_layout(int n, GroupIdAccesso
     return layout;
 }
 
+// R has separate controls for R workers and package OpenMP threads. Replicate
+// kernels follow the package thread budget; Python builds keep the explicit
+// num_cores argument through EDI_KERNEL_NUM_THREADS().
 inline bool should_parallelize_replicates(int n_work_items,
                                           int item_size,
                                           int num_cores,
                                           int min_items = 128,
                                           long long min_total_work = 20000) {
-    return num_cores > 1 &&
+    int available_threads = EDI_KERNEL_NUM_THREADS(num_cores);
+    return available_threads > 1 &&
            n_work_items >= min_items &&
            static_cast<long long>(n_work_items) * static_cast<long long>(item_size) >= min_total_work;
 }
@@ -329,7 +305,7 @@ inline Eigen::MatrixXd weighted_crossprod(const Eigen::MatrixBase<Derived>& X,
                 // This is a vectorization hint only, safe to omit on MSVC
                 // rather than pass an extra compiler flag just for this.
 #ifndef _MSC_VER
-#pragma omp simd
+EDI_SIMD
 #endif
                 for (int k = j; k < p; ++k) {
                     res(j, k) += w_xij * X(i, k);
@@ -372,7 +348,7 @@ inline Eigen::MatrixXd weighted_crossprod(const Eigen::Map<const Eigen::Matrix<d
             double xij = X(i, j);
             double w_xij = wi * xij;
 #ifndef _MSC_VER
-#pragma omp simd
+EDI_SIMD
 #endif
             for (int k = j; k < p; ++k) {
                 res(j, k) += w_xij * X(i, k);
@@ -382,6 +358,72 @@ inline Eigen::MatrixXd weighted_crossprod(const Eigen::Map<const Eigen::Matrix<d
     res.triangularView<Eigen::Lower>() = res.transpose();
     return res;
 }
+
+// Exact/right-censored Weibull AFT negative log-likelihood.  This is shared
+// by the public Weibull kernel and the KK21 survival-weight kernels so their
+// optimization target cannot drift apart.  Parameters are [beta, log(sigma)].
+class WeibullAFTLikelihood {
+private:
+    const Eigen::Ref<const Eigen::VectorXd> m_y;
+    const Eigen::Ref<const Eigen::VectorXd> m_dead;
+    const Eigen::Ref<const Eigen::MatrixXd> m_X;
+    const int m_n;
+    const int m_p;
+    const Eigen::VectorXd m_log_y;
+    Eigen::VectorXd m_eta;
+    Eigen::ArrayXd m_w;
+    Eigen::ArrayXd m_exp_w;
+    Eigen::VectorXd m_d_eta;
+    Eigen::VectorXd m_beta_weights;
+    Eigen::VectorXd m_cross_weights;
+
+public:
+    WeibullAFTLikelihood(const Eigen::Ref<const Eigen::VectorXd>& y,
+                         const Eigen::Ref<const Eigen::VectorXd>& dead,
+                         const Eigen::Ref<const Eigen::MatrixXd>& X) :
+        m_y(y), m_dead(dead), m_X(X), m_n(y.size()), m_p(X.cols()),
+        m_log_y(y.array().log().matrix()), m_eta(m_n), m_w(m_n),
+        m_exp_w(m_n), m_d_eta(m_n), m_beta_weights(m_n),
+        m_cross_weights(m_n) {}
+
+    double operator()(const Eigen::VectorXd& params, Eigen::VectorXd& grad) {
+        const auto beta = params.head(m_p);
+        const double log_sigma = params[m_p];
+        const double sigma = std::exp(log_sigma);
+
+        m_eta.noalias() = m_X * beta;
+        m_w = ((m_log_y - m_eta) / sigma).array().min(700.0);
+        m_exp_w = m_w.exp();
+        const auto dead = m_dead.array();
+        const double loglik = (dead * (m_w - log_sigma - m_log_y.array()) - m_exp_w).sum();
+        m_d_eta = ((m_exp_w - dead) / sigma).matrix();
+        const double d_ll_d_log_sigma = (m_exp_w * m_w - dead * (m_w + 1.0)).sum();
+
+        grad.setZero();
+        grad.head(m_p).noalias() = -m_X.transpose() * m_d_eta;
+        grad[m_p] = -d_ll_d_log_sigma;
+        return -loglik;
+    }
+
+    Eigen::MatrixXd hessian(const Eigen::VectorXd& params) {
+        const int total_p = params.size();
+        Eigen::MatrixXd H = Eigen::MatrixXd::Zero(total_p, total_p);
+        const auto beta = params.head(m_p);
+        const double sigma = std::exp(params[m_p]);
+        m_eta.noalias() = m_X * beta;
+        m_w = ((m_log_y - m_eta) / sigma).array().min(700.0);
+        m_exp_w = m_w.exp();
+        m_beta_weights = (m_exp_w / (sigma * sigma)).matrix();
+        m_cross_weights =
+            ((m_exp_w * (m_w + 1.0) - m_dead.array()) / sigma).matrix();
+
+        H.topLeftCorner(m_p, m_p).noalias() = weighted_crossprod(m_X, m_beta_weights);
+        H.topRightCorner(m_p, 1).noalias() = m_X.transpose() * m_cross_weights;
+        H(m_p, m_p) = (m_exp_w * (m_w.square() + m_w) - m_dead.array() * m_w).sum();
+        H.bottomLeftCorner(1, m_p) = H.topRightCorner(m_p, 1).transpose();
+        return H;
+    }
+};
 
 template <typename Derived, typename WDerived, typename YDerived>
 inline Eigen::VectorXd weighted_crossprod_rhs(const Eigen::MatrixBase<Derived>& X,
@@ -399,7 +441,7 @@ inline Eigen::VectorXd weighted_crossprod_rhs(const Eigen::MatrixBase<Derived>& 
             double wi_yi = w(i) * y(i);
             if (wi_yi == 0.0) continue;
 #ifndef _MSC_VER
-#pragma omp simd
+EDI_SIMD
 #endif
             for (int j = 0; j < p; ++j) {
                 res(j) += X(i, j) * wi_yi;
@@ -427,7 +469,7 @@ inline Eigen::VectorXd weighted_crossprod_rhs(const Eigen::Map<const Eigen::Matr
         double wi_yi = w(i) * y(i);
         if (wi_yi == 0.0) continue;
 #ifndef _MSC_VER
-#pragma omp simd
+EDI_SIMD
 #endif
         for (int j = 0; j < p; ++j) {
             res(j) += X(i, j) * wi_yi;
@@ -567,21 +609,40 @@ inline void score_weighted_crossprod_colwise_assign(const Eigen::MatrixXd& X,
     out.setZero();
     for (int j = 0; j < p; ++j) {
         const double* xj = X.col(j).data();
-        for (int k = j; k < p; ++k) {
+        {
+            double acc = 0.0;
+            double score_acc = 0.0;
+            for (int i = 0; i < n; ++i) {
+                acc += xj[i] * w[i] * xj[i];
+                score_acc += xj[i] * residual[i];
+            }
+            score[j] = score_acc;
+            out(j, j) = acc;
+        }
+        int k = j + 1;
+        // Two off-diagonal columns per pass over i: each accumulator is still
+        // summed in the same i-order with the same expression, so results are
+        // bit-identical, but the two add-latency chains overlap.
+        for (; k + 1 < p; k += 2) {
+            const double* xk0 = X.col(k).data();
+            const double* xk1 = X.col(k + 1).data();
+            double acc0 = 0.0;
+            double acc1 = 0.0;
+            for (int i = 0; i < n; ++i) {
+                acc0 += xj[i] * w[i] * xk0[i];
+                acc1 += xj[i] * w[i] * xk1[i];
+            }
+            out(j, k) = acc0;
+            out(k, j) = acc0;
+            out(j, k + 1) = acc1;
+            out(k + 1, j) = acc1;
+        }
+        for (; k < p; ++k) {
             const double* xk = X.col(k).data();
             double acc = 0.0;
-            if (k == j) {
-                double score_acc = 0.0;
-                for (int i = 0; i < n; ++i) {
-                    acc += xj[i] * w[i] * xj[i];
-                    score_acc += xj[i] * residual[i];
-                }
-                score[j] = score_acc;
-            } else {
-                for (int i = 0; i < n; ++i) acc += xj[i] * w[i] * xk[i];
-            }
+            for (int i = 0; i < n; ++i) acc += xj[i] * w[i] * xk[i];
             out(j, k) = acc;
-            if (k != j) out(k, j) = acc;
+            out(k, j) = acc;
         }
     }
 }
@@ -607,10 +668,47 @@ inline Eigen::MatrixXd subset_matrix(const Eigen::MatrixXd& M, const Eigen::Vect
 }
 
 inline Eigen::VectorXd apply_fixed_values(Eigen::VectorXd params, const FixedParamSpec& spec) {
+    if (spec.fixed_idx.size() != spec.fixed_values.size()) {
+        throw std::invalid_argument("fixed_idx and fixed_values must have the same length");
+    }
     for (int i = 0; i < spec.fixed_idx.size(); ++i) {
+        if (spec.fixed_idx[i] < 0 || spec.fixed_idx[i] >= params.size()) {
+            throw std::invalid_argument("fixed_idx entry is out of bounds for the parameter vector");
+        }
         params[spec.fixed_idx[i]] = spec.fixed_values[i];
     }
     return params;
+}
+
+// Validate externally supplied starts before an optimizer (and, in several
+// kernels, before an OpenMP region) can consume them. Eigen permits assigning
+// a dynamic-size vector to another dynamic-size vector; without this boundary
+// check, a malformed direct R/Python call could shrink the coefficient vector
+// and cause an unchecked later product to access invalid memory.
+inline void require_length(const std::optional<Eigen::VectorXd>& value,
+                           Eigen::Index expected,
+                           const char* what) {
+    if (value.has_value() && value->size() != expected) {
+        throw std::invalid_argument(std::string(what) + " must have length " + std::to_string(expected));
+    }
+}
+
+inline void require_length(const Eigen::VectorXd* value,
+                           Eigen::Index expected,
+                           const char* what) {
+    if (value != nullptr && value->size() != expected) {
+        throw std::invalid_argument(std::string(what) + " must have length " + std::to_string(expected));
+    }
+}
+
+inline void require_square_matrix(const std::optional<Eigen::MatrixXd>& value,
+                                  Eigen::Index expected,
+                                  const char* what) {
+    if (value.has_value() &&
+        (value->rows() != expected || value->cols() != expected)) {
+        throw std::invalid_argument(std::string(what) + " must have dimensions " +
+                                    std::to_string(expected) + " x " + std::to_string(expected));
+    }
 }
 
 inline Eigen::VectorXd expand_free_params(const Eigen::VectorXd& free_params,
@@ -639,6 +737,34 @@ inline Eigen::MatrixXd expand_free_covariance(int n_params,
         }
     }
     return cov;
+}
+
+// Invert a free-parameter information block without silently accepting a
+// singular or non-finite matrix.  FullPivLU is used only for the decision:
+// the value for every invertible input still comes from MatrixXd::inverse(),
+// preserving the pre-guard numerical result at the five migrated call sites.
+// The status is returned separately so bindings can expose the rejection to
+// later diagnostics instead of inferring it from the NaN covariance alone.
+inline Eigen::MatrixXd invert_free_information(const Eigen::MatrixXd& information,
+                                               bool& information_invertible) {
+    const int n = information.rows();
+    if (n == 0) {
+        information_invertible = true;
+        return Eigen::MatrixXd(0, 0);
+    }
+    if (information.cols() != n || !information.allFinite()) {
+        information_invertible = false;
+        return Eigen::MatrixXd::Constant(
+            information.rows(), information.cols(),
+            std::numeric_limits<double>::quiet_NaN());
+    }
+    Eigen::FullPivLU<Eigen::MatrixXd> lu(information);
+    information_invertible = lu.isInvertible();
+    if (!information_invertible) {
+        return Eigen::MatrixXd::Constant(
+            n, n, std::numeric_limits<double>::quiet_NaN());
+    }
+    return information.inverse();
 }
 
 inline Eigen::MatrixXd symmetric_pseudo_inverse(const Eigen::MatrixXd& M, double tol = 1e-10) {
@@ -907,9 +1033,10 @@ inline WeibullStart weibull_aft_start(const Eigen::MatrixXd& X,
     }
 
     // R survival package (survreg) uses Method of Moments on the log scale:
-    // mean(log_y) + 0.572 and var(log_y) / 1.64
+    // mean(log_y) + Euler's gamma and var(log_y) / 1.64.
     // Here we apply this to the OLS fit on uncensored data.
-    Eigen::VectorXd log_y_adj = log_y.array() + 0.5722;
+    constexpr double euler_gamma = 0.5772156649015329;
+    Eigen::VectorXd log_y_adj = log_y.array() + euler_gamma;
     out.beta = safe_ols_solve(X_sub, log_y_adj);
     if (!out.beta.allFinite()) {
         out.beta = Eigen::VectorXd::Zero(p);
@@ -1116,61 +1243,6 @@ struct LikelihoodFitResult {
         reduced_model() {}
 };
 
-// SFINAE detection of an optional fun.hessian(params) method -- mirrors
-// has_expected_hessian below. Not every LikelihoodFunctor passed to
-// optimize_likelihood_lbfgs implements .hessian() (some, e.g.
-// LogisticLbfgsObjective, only ever needed operator() for the gradient), so
-// the eigenvalue diagnostic below must be conditional on this, not assume it.
-template <class T, class = void>
-struct has_hessian_method : std::false_type {};
-
-template <class T>
-struct has_hessian_method<T, decltype(void(
-    std::declval<T&>().hessian(std::declval<const Eigen::VectorXd&>())
-))> : std::true_type {};
-
-// Fallback-path-only diagnostic (optimizer_diagnostics_report.md TODO-1):
-// computes the minimum eigenvalue of fun's Hessian at fit.params and stores
-// it in fit.min_eigenvalue_information, but only when fit.converged is
-// already false -- a fit already flagged suspect by the gradient-norm
-// criterion is exactly the case this is meant to help diagnose (is it also
-// ill-conditioned, or just slow to converge?). Symmetrizes the Hessian
-// before the eigendecomposition (observed-information Hessians from
-// finite-difference or accumulated paths are not always exactly symmetric
-// to floating-point precision). Silently leaves min_eigenvalue_information
-// as NaN if the Hessian can't be built, isn't finite, or the functor has no
-// .hessian() method at all (see has_hessian_method above).
-//
-// Disabled for v1.0.0 (body commented out, not deleted, so v1.1.0 can turn
-// it back on without starting from scratch): nothing in R or Python reads
-// min_eigenvalue_information yet, and "converged" coming back spuriously
-// false turned out to be common on LBFGS exits (TODO-4's delta/tol-coupling
-// discussion), not rare as this was designed assuming -- so in practice
-// this was firing on most calls, each paying for a full extra Hessian
-// build plus an O(p^3) eigendecomposition it never used to pay for
-// (confirmed via interval_censored_survival_response.md TODO-28: this, not
-// the Weibull kernel itself, was the real source of a measured 2-4x
-// slowdown across every likelihood-based kernel using this wrapper).
-template <typename LikelihoodFunctor>
-inline void compute_min_eigenvalue_if_suspect(LikelihoodFunctor& fun, LikelihoodFitResult& fit) {
-    (void)fun;
-    (void)fit;
-    // if (fit.converged || fit.params.size() == 0) return;
-    // if constexpr (has_hessian_method<LikelihoodFunctor>::value) {
-    //     try {
-    //         Eigen::MatrixXd H = fun.hessian(fit.params);
-    //         if (H.rows() != H.cols() || H.rows() == 0 || !H.allFinite()) return;
-    //         Eigen::MatrixXd H_sym = (H + H.transpose()) / 2.0;
-    //         Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(H_sym, Eigen::EigenvaluesOnly);
-    //         if (es.info() == Eigen::Success) {
-    //             fit.min_eigenvalue_information = es.eigenvalues()(0);
-    //         }
-    //     } catch (...) {
-    //         // Leave as NaN -- see function comment.
-    //     }
-    // }
-}
-
 inline std::string normalize_optimizer_algorithm(const std::string& optimization_alg,
                                                  const std::string& default_optimization_alg,
                                                  bool allow_irls) {
@@ -1280,6 +1352,194 @@ public:
     }
 };
 
+// v1.0.6-TODO-169 / v1.0.6-TODO-170 (2026-11-20; PATCHED, needs owner build): the shared scale-aware convergence rule.
+// The optimizers' gradient test |g| < tol is absolute, so it is not invariant to
+// the scale or location of the covariates: with a column like age x 1000 or
+// age + 1e5, rounding keeps |g| above tol at the optimum (a correct fit is
+// reported as not converged), and L-BFGS, whose relative-decrease stop fires
+// long before the optimum on such ill-conditioned problems, was reported as
+// converged with a large gradient left (fast_neg_bin_cpp on the colon design:
+// treatment -0.2478 vs the MLE -0.211, gradient 4.95). The Newton decrement
+// lambda^2 = g' H^{-1} g (twice the decrease a further Newton step predicts) is
+// invariant to any linear reparametrization of the parameters, so the rule is
+// lambda^2 <= tol * (2 |f| + 0.1), with f the negative log-likelihood: glm()'s
+// relative deviance tolerance, the same rule as the logistic IRLS and
+// log-binomial / identity-binomial fixes (fast_logistic_regression.cpp,
+// fast_log_binomial_regression.cpp). lambda^2 is computed on the
+// column-equilibrated matrix S H S (S = diag(H)^{-1/2}): the same number in
+// exact arithmetic, but the LDLT stays usable when the columns differ in scale
+// by orders of magnitude. No verdict (ok = false) when H is not finite or not
+// numerically positive definite (a boundary or non-identified fit); callers
+// then keep their previous verdict.
+struct NewtonDecrementResult {
+    bool ok = false;
+    double lambda2 = std::numeric_limits<double>::quiet_NaN();
+    Eigen::VectorXd step;   // H^{-1} g (so params - step is the Newton point)
+};
+
+inline NewtonDecrementResult newton_decrement(const Eigen::VectorXd& grad,
+                                              const Eigen::MatrixXd& H) {
+    NewtonDecrementResult out;
+    const int k = static_cast<int>(grad.size());
+    if (k == 0 || H.rows() != k || H.cols() != k || !grad.allFinite() || !H.allFinite()) return out;
+    const Eigen::VectorXd diag = H.diagonal();
+    if (!(diag.minCoeff() > 0.0)) return out;
+    const Eigen::VectorXd s = diag.cwiseSqrt().cwiseInverse();
+    const Eigen::MatrixXd Hs = s.asDiagonal() * (0.5 * (H + H.transpose())) * s.asDiagonal();
+    Eigen::LDLT<Eigen::MatrixXd> ldlt(Hs);
+    if (ldlt.info() != Eigen::Success || !ldlt.isPositive()) return out;
+    const Eigen::VectorXd D = ldlt.vectorD();
+    if (!(D.minCoeff() > 1e-13 * D.maxCoeff())) return out;
+    const Eigen::VectorXd gs = s.cwiseProduct(grad);
+    const Eigen::VectorXd z = ldlt.solve(gs);
+    if (!z.allFinite()) return out;
+    out.step = s.cwiseProduct(z);
+    out.lambda2 = gs.dot(z);
+    out.ok = std::isfinite(out.lambda2) && out.lambda2 >= 0.0;
+    return out;
+}
+
+inline bool newton_decrement_within_tol(double lambda2, double neg_loglik, double tol) {
+    return std::isfinite(lambda2) && std::isfinite(neg_loglik) &&
+           lambda2 <= tol * (2.0 * std::abs(neg_loglik) + 0.1);
+}
+
+// IRLS / Fisher-scoring form: score and information at the returned point.
+// TRUE only when the rule can be evaluated and holds.
+inline bool newton_decrement_converged(const Eigen::VectorXd& score,
+                                       const Eigen::MatrixXd& information,
+                                       double neg_loglik,
+                                       double tol) {
+    const NewtonDecrementResult nd = newton_decrement(score, information);
+    return nd.ok && newton_decrement_within_tol(nd.lambda2, neg_loglik, tol);
+}
+
+template <class T, class = void>
+struct has_hessian_method : std::false_type {};
+
+template <class T>
+struct has_hessian_method<T, decltype(void(
+    std::declval<T&>().hessian(std::declval<const Eigen::VectorXd&>())
+))> : std::true_type {};
+
+// The functor's own Hessian of the objective when it has one, else a central
+// difference of its gradient (the probit / logistic L-BFGS objectives).
+template <class F>
+inline Eigen::MatrixXd objective_hessian_for_convergence(F& fun, const Eigen::VectorXd& params) {
+    if constexpr (has_hessian_method<F>::value) {
+        return fun.hessian(params);
+    } else {
+        return numerical_hessian(fun, params);
+    }
+}
+
+template <class T, class = void>
+struct has_expected_hessian_method : std::false_type {};
+
+template <class T>
+struct has_expected_hessian_method<T, decltype(void(
+    std::declval<T&>().expected_hessian(std::declval<const Eigen::VectorXd&>())
+))> : std::true_type {};
+
+// Newton decrement on the observed Hessian; where that is not positive definite
+// (far from the optimum, e.g. a poor start on badly scaled columns) and the
+// functor has an expected information, on that instead (Fisher scoring: still a
+// descent direction, and the rule is still scale invariant).
+template <class F>
+inline NewtonDecrementResult objective_newton_decrement(F& fun,
+                                                        const Eigen::VectorXd& params,
+                                                        const Eigen::VectorXd& grad) {
+    NewtonDecrementResult nd = newton_decrement(grad, objective_hessian_for_convergence(fun, params));
+    if constexpr (has_expected_hessian_method<F>::value) {
+        if (!nd.ok) nd = newton_decrement(grad, fun.expected_hessian(params));
+    }
+    return nd;
+}
+
+// Generic-functor form: TRUE when the rule holds at params (one gradient and
+// one Hessian evaluation; used only on exits the gradient test rejected, so
+// fits that pass |g| < tol pay nothing).
+template <class F>
+inline bool likelihood_newton_decrement_converged(F& fun,
+                                                  const Eigen::VectorXd& params,
+                                                  double tol) {
+    if (params.size() == 0 || !params.allFinite()) return false;
+    Eigen::VectorXd p = params;
+    Eigen::VectorXd grad(p.size());
+    const double f = fun(p, grad);
+    if (!std::isfinite(f) || !grad.allFinite()) return false;
+    const NewtonDecrementResult nd = objective_newton_decrement(fun, p, grad);
+    return nd.ok && newton_decrement_within_tol(nd.lambda2, f, tol);
+}
+
+// v1.0.6-TODO-169: finish an L-BFGS run that the gradient test rejected. While
+// the Hessian is usable and the rule fails, take damped Newton steps (step
+// halving on the objective, within the iteration budget) and declare convergence
+// as soon as the rule or the gradient test holds. Newton is invariant to the
+// column scaling that stalls L-BFGS, so on the colon probes this reaches the
+// MLE in a few steps. A start where the rule cannot be evaluated (Hessian not
+// positive definite) keeps `fallback_verdict`, the wrapper's previous verdict
+// (stopped before the cap), so boundary fits behave as before. A start that
+// already passes is returned unchanged (bit for bit).
+template <class F>
+inline void lbfgs_finish_with_newton_decrement(F& fun,
+                                               LikelihoodFitResult& fit,
+                                               Eigen::VectorXd grad,
+                                               double tol,
+                                               bool fallback_verdict,
+                                               int max_steps) {
+    // At most 50 Newton steps, and never past the caller's iteration budget
+    // (max_steps = maxit - iterations used; 0 at the cap, where the rule only
+    // judges the returned point and nothing moves).
+    const int kMaxPolish = std::max(0, std::min(50, max_steps));
+    if (fit.params.size() == 0 || !fit.params.allFinite() || !std::isfinite(fit.value) ||
+        grad.size() != fit.params.size() || !grad.allFinite()) {
+        fit.converged = false;
+        return;
+    }
+    Eigen::VectorXd params = fit.params;
+    double value = fit.value;
+    bool converged = false;
+    int n_steps = 0;
+    for (int it = 0; it <= kMaxPolish; ++it) {
+        edi_check_R_user_interrupt_every(it);
+        const NewtonDecrementResult nd = objective_newton_decrement(fun, params, grad);
+        if (!nd.ok) {
+            // The rule cannot judge this point (Hessian not positive definite):
+            // keep the wrapper's previous verdict, also after damped steps that
+            // walked toward a boundary (a variance component -> 0, a loading ->
+            // +-Inf), where the curvature vanishes and the point only improved.
+            converged = fallback_verdict;
+            break;
+        }
+        if (newton_decrement_within_tol(nd.lambda2, value, tol)) { converged = true; break; }
+        if (it == kMaxPolish) break;
+        double t = 1.0;
+        bool accepted = false;
+        while (t > 1e-4) {
+            Eigen::VectorXd cand = params - t * nd.step;
+            Eigen::VectorXd g_c(cand.size());
+            const double v_c = fun(cand, g_c);
+            if (std::isfinite(v_c) && g_c.allFinite() && v_c < value) {
+                params = cand;
+                value = v_c;
+                grad = g_c;
+                accepted = true;
+                break;
+            }
+            t *= 0.5;
+        }
+        if (!accepted) break;
+        ++n_steps;
+        if (grad.norm() < tol) { converged = true; break; }
+    }
+    fit.params = params;
+    fit.value = value;
+    fit.gradient_norm = grad.norm();
+    fit.niter += n_steps;
+    fit.converged = converged;
+}
+
 template <typename LikelihoodFunctor>
 inline LikelihoodFitResult optimize_likelihood_lbfgs(LikelihoodFunctor& fun,
                                                      Eigen::VectorXd params,
@@ -1317,8 +1577,33 @@ inline LikelihoodFitResult optimize_likelihood_lbfgs(LikelihoodFunctor& fun,
         // exhausting the iteration budget -- kept as an OR'd fallback so a
         // fit isn't misclassified as unconverged just because the gradient
         // check alone is stricter than what LBFGS can practically achieve.
+        //
+        // v1.0.6-TODO-169 (2026-11-20): "stopped before the cap" is no longer
+        // convergence by itself. The relative-decrease stop (past = 1,
+        // delta = tol) also fires far from the optimum on an ill-conditioned
+        // problem (large-scale or offset covariates), and those fits were
+        // reported converged with a large gradient left. A run the gradient
+        // test rejects is now finished by lbfgs_finish_with_newton_decrement():
+        // converged iff the scale-aware Newton-decrement rule holds, after
+        // damped Newton steps if needed. The old `niter < maxit` verdict is
+        // kept only where the Hessian is not positive definite at the stop
+        // (the rule cannot judge it). Fits that pass the rule at LBFGSpp's
+        // stop are returned unchanged.
         bool lbfgs_own_converged = (fit.niter < maxit);
         fit.converged = (fit.gradient_norm < tol) || lbfgs_own_converged;
+        if (!(fit.gradient_norm < tol)) {
+            const LikelihoodFitResult lbfgs_only = fit;
+            try {
+                lbfgs_finish_with_newton_decrement(fun, fit, solver.final_grad(), tol, lbfgs_own_converged,
+                                                   maxit - fit.niter);
+#ifndef EDI_CORE_ONLY
+            } catch (Rcpp::internal::InterruptedException&) {
+                throw;
+#endif
+            } catch (...) {
+                fit = lbfgs_only;
+            }
+        }
         fit.hit_iteration_cap = !lbfgs_own_converged && !fit.converged;
 #ifndef EDI_CORE_ONLY
     } catch (Rcpp::internal::InterruptedException&) {
@@ -1330,7 +1615,35 @@ inline LikelihoodFitResult optimize_likelihood_lbfgs(LikelihoodFunctor& fun,
         fit.hit_iteration_cap = false;
         fit.niter = maxit;
     }
-    compute_min_eigenvalue_if_suspect(fun, fit);
+    // v1.0.6-TODO-169: an L-BFGS run that ends non-finite (LBFGSpp's line
+    // search throwing, or iterating into NaN: fast_neg_bin_cpp's smart cold
+    // start with age x 1000 or age + 1e5 ran all maxit iterations to NaN) used
+    // to come back NaN. Try the damped-Newton finish from the start point
+    // instead (scale invariant; 2 steps to the MLE there). It replaces the
+    // failure only if the rule holds; otherwise the failure stands as before.
+    if (!fit.converged && (!std::isfinite(fit.value) || !fit.params.allFinite())) {
+        try {
+            Eigen::VectorXd p0 = params;
+            Eigen::VectorXd g0(p0.size());
+            const double f0 = fun(p0, g0);
+            if (std::isfinite(f0) && g0.allFinite()) {
+                LikelihoodFitResult rescue;
+                rescue.params = p0;
+                rescue.value = f0;
+                rescue.niter = 0;
+                lbfgs_finish_with_newton_decrement(fun, rescue, g0, tol, false, maxit);
+                if (rescue.converged) {
+                    rescue.hit_iteration_cap = false;
+                    fit = rescue;
+                }
+            }
+#ifndef EDI_CORE_ONLY
+        } catch (Rcpp::internal::InterruptedException&) {
+            throw;
+#endif
+        } catch (...) {
+        }
+    }
     return fit;
 }
 
@@ -1358,6 +1671,28 @@ inline bool is_valid_warm_start_information(const Eigen::MatrixXd& H, int expect
     return llt.info() == Eigen::Success;
 }
 
+// TODO-123 (optimize_likelihood_newton_false_nonconvergence.md): accept a Newton
+// terminal state that stalled at (numerically) the optimum. The gradient is a
+// SUM over observations, so the absolute `tol` is not scale-free; tol * lambda_max(H)
+// is the gradient size that corresponds to a parameter error of ~tol
+// (|theta - theta*| ~ H^-1 g). 10x slack plus an absolute cap of 1e-4.
+// Returns false for any non-finite quantity, so true failures are never loosened.
+template <typename LikelihoodFunctor>
+inline bool newton_stalled_at_optimum(LikelihoodFunctor& fun,
+                                      const Eigen::VectorXd& params,
+                                      double gnorm,
+                                      double tol) {
+    if (!std::isfinite(gnorm)) return false;
+    Eigen::MatrixXd H = hessian_for_opt(fun, params);
+    if (!H.allFinite()) return false;
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(
+        0.5 * (H + H.transpose()), Eigen::EigenvaluesOnly);
+    if (es.info() != Eigen::Success) return false;
+    const double lam_max = es.eigenvalues().cwiseAbs().maxCoeff();
+    if (!std::isfinite(lam_max)) return false;
+    return gnorm < std::min(1e-4, 10.0 * tol * std::max(1.0, lam_max));
+}
+
 template <typename LikelihoodFunctor>
 inline LikelihoodFitResult optimize_likelihood_newton(LikelihoodFunctor& fun,
                                                       Eigen::VectorXd params,
@@ -1371,6 +1706,9 @@ inline LikelihoodFitResult optimize_likelihood_newton(LikelihoodFunctor& fun,
     // out to the non-converged fallback return, so that path can report a
     // gradient norm too without a re-evaluation.
     double last_grad_norm = std::numeric_limits<double>::quiet_NaN();
+    // TODO-123: set only by the line-search-failure exit; the singular-Hessian
+    // and non-finite exits never set it, so they are never loosened.
+    bool stalled = false;
 
     for (int iter = 0; iter < maxit; ++iter) {
         edi_check_R_user_interrupt_every(iter);
@@ -1411,7 +1749,7 @@ inline LikelihoodFitResult optimize_likelihood_newton(LikelihoodFunctor& fun,
             }
             step_scale *= 0.5;
         }
-        if (!accepted) break;
+        if (!accepted) { stalled = true; break; }
 
         fit.niter = iter + 1;
         if ((step_scale * step).norm() < tol) {
@@ -1426,9 +1764,15 @@ inline LikelihoodFitResult optimize_likelihood_newton(LikelihoodFunctor& fun,
             last_grad_norm = grad_post.allFinite() ? grad_post.norm() : last_grad_norm;
             fit.params = params;
             fit.gradient_norm = last_grad_norm;
-            fit.converged = (last_grad_norm < tol);
+            // TODO-123: also accept a step-size exit whose gradient is within
+            // the Hessian-scaled tolerance (false non-convergence at the optimum).
+            // v1.0.6-TODO-170: or the scale-aware Newton-decrement rule (a fit
+            // at the optimum on large-scale covariates, where rounding keeps the
+            // absolute gradient above both tolerances). Declaration only.
+            fit.converged = (last_grad_norm < tol) ||
+                            newton_stalled_at_optimum(fun, params, last_grad_norm, tol) ||
+                            likelihood_newton_decrement_converged(fun, params, tol);
             fit.hit_iteration_cap = (fit.niter >= maxit) && !fit.converged;
-            compute_min_eigenvalue_if_suspect(fun, fit);
             return fit;
         }
     }
@@ -1441,10 +1785,20 @@ inline LikelihoodFitResult optimize_likelihood_newton(LikelihoodFunctor& fun,
     // needs no special-casing, matching the template's analysis.
     fit.params = params;
     fit.value = likelihood_value(fun, params);
-    fit.converged = (last_grad_norm < tol);
+    // TODO-123: a line-search failure (stalled) exactly at the optimum is
+    // converged when the gradient passes the Hessian-scaled rule. params and
+    // last_grad_norm refer to the same point on that exit (params not updated).
+    // v1.0.6-TODO-170: a stalled or capped exit at the optimum also passes on
+    // the scale-aware Newton-decrement rule (declaration only; params are the
+    // returned point). It judges the point, not the exit: a FullPivLU
+    // "singular" exit on badly scaled columns (age + 1e5) passes when the
+    // equilibrated Hessian is positive definite and the decrement is small;
+    // a non-finite point or a non-PD Hessian fails it.
+    fit.converged = (last_grad_norm < tol) ||
+                    (stalled && newton_stalled_at_optimum(fun, params, last_grad_norm, tol)) ||
+                    (std::isfinite(last_grad_norm) && likelihood_newton_decrement_converged(fun, params, tol));
     fit.hit_iteration_cap = (fit.niter >= maxit) && !fit.converged;
     fit.gradient_norm = last_grad_norm;
-    compute_min_eigenvalue_if_suspect(fun, fit);
     return fit;
 }
 

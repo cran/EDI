@@ -18,11 +18,14 @@
 #' accumulated to estimate a stable covariate covariance structure.
 #'
 #' \strong{Matching test.} Once past burn-in, for new subject \eqn{t} with covariate
-#' vector \eqn{x_t}, the squared Mahalanobis distance (via
-#' \code{compute_proportional_mahal_distances_cpp()}, using the sample covariance of
-#' all prior subjects' covariates, ridge-regularized by \code{.Machine$double.eps}) to
-#' every subject currently in the reservoir is computed, and the closest one is a
-#' candidate match. The match is \strong{accepted} only if that squared distance falls
+#' vector \eqn{x_t}, the Hotelling statistic
+#' \eqn{T^2 = \frac{1}{2}(x_t - x_j)^\top S^{-1}(x_t - x_j)} (half the squared
+#' Mahalanobis distance, since the difference of two exchangeable subjects has
+#' covariance \eqn{2\Sigma}; \eqn{S} is the sample covariance of all prior subjects'
+#' covariates, lightly ridge-regularized) is computed between the new subject and
+#' every subject \eqn{j} currently in the reservoir, and the closest one is a
+#' candidate match. The match is
+#' \strong{accepted} only if that \eqn{T^2} falls
 #' below a threshold \eqn{T^2_{\mathrm{cutoff}}} derived from an F critical value,
 #' \deqn{T^2_{\mathrm{cutoff}} = \frac{p(n-1)}{n-p} \, F_{p,\, t-p}(\lambda),}
 #' where \eqn{p} is the rank of the covariate matrix so far, \eqn{n} is the design's
@@ -52,8 +55,16 @@
 #'   T-squared distribution} for the matching-test statistic, and
 #'   \href{https://en.wikipedia.org/wiki/Mahalanobis_distance}{Mahalanobis distance}.
 #' @examples
-#' seq_des = DesignSeqOneByOneKK14$new(n = 6, response_type = 'continuous')
-#' seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
+#' set.seed(1)
+#' seq_des = DesignSeqOneByOneKK14$new(n = 20, response_type = 'continuous')
+#' for (i in 1:20) {
+#'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
+#' }
+#' # treatment assignments; matching begins after the burn-in, and a subject
+#' # matched to an earlier reservoir subject gets the opposite treatment
+#' seq_des$get_w()
+#' # matched pairs share a cluster id; reservoir subjects are singletons
+#' seq_des$get_matching_cluster_ids()
 #' @export
 DesignSeqOneByOneKK14 = define_design_class(
 	classname = "DesignSeqOneByOneKK14",
@@ -73,12 +84,11 @@ DesignSeqOneByOneKK14 = define_design_class(
 		is_a_kk_matching_capable = function() TRUE,
 		#' @description Initialize a KK14 sequential matching-on-the-fly experimental
 		#'   design (see class documentation for the burn-in and matching-test rules).
+		#'   There is no \code{prob_T} argument: allocation is always 1:1
+		#'   (\code{prob_T = 0.5}) because each matched pair adds one treated and one control subject.
 		#'
 		#' @param response_type   "continuous", "incidence", "proportion", "count", "survival", or
 		#'   "ordinal".
-		#' @param  prob_T  Probability of treatment assignment used for burn-in/
-		#'   unmatched (reservoir) subjects; matched subjects instead always receive
-		#'   the opposite assignment of their match (see class documentation).
 		#' @param include_is_missing_as_a_new_feature     Flag for missingness indicators.
 		#' @param  n  		The sample size.
 		#' @param verbose A flag for verbosity.
@@ -87,6 +97,8 @@ DesignSeqOneByOneKK14 = define_design_class(
 		#'   closer matches). See class documentation for the exact threshold formula.
 		#' @param t_0_pct The fraction of \code{n} subjects to randomize into the
 		#'   reservoir before matching begins (default 0.35).
+		#'  With \code{n = NULL} there is no planned sample size, so \code{t_0_pct} is not used: matching begins once the
+		#'   covariate model matrix exists (more than p + 2 subjects have arrived).
 		#' @param morrison Currently unused by this class's matching/assignment logic;
 		#'   reserved for future use.
 		#' @param p Currently unused by this class's matching/assignment logic;
@@ -98,7 +110,6 @@ DesignSeqOneByOneKK14 = define_design_class(
 		#' @return  A new `DesignSeqOneByOneKK14` object
 		initialize = function(
 						response_type,
-						prob_T = 0.5,
 						include_is_missing_as_a_new_feature = TRUE,
 						n = NULL,
 
@@ -111,12 +122,31 @@ DesignSeqOneByOneKK14 = define_design_class(
 						design_formula = ~ .,
 						seed = NULL
 					) {
-			super$initialize(response_type, prob_T, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)
+			super$initialize(response_type, 0.5, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)
 			private$blocking_capable = TRUE
 			private$matching_capable = TRUE
 			private$uses_covariates = TRUE
+			# v1.0.6-TODO-290: out-of-range values used to construct and then fail mid-trial (qf() NaNs
+			# in KK14, "'probs' outside [0,1]" in KK21) or never match (t_0_pct > 1).
+			if (!is.null(lambda) && (!is.numeric(lambda) || length(lambda) != 1L || is.na(lambda) ||
+					!(lambda >= 0 && lambda <= 1))) {
+				# 0 (never match) and 1 (match whenever the reservoir is non-empty) both run.
+				stop("lambda must be a single number with 0 <= lambda <= 1.", call. = FALSE)
+			}
+			if (!is.null(t_0_pct) && (!is.numeric(t_0_pct) || length(t_0_pct) != 1L || is.na(t_0_pct) ||
+					!(t_0_pct >= 0 && t_0_pct <= 1))) {
+				stop("t_0_pct must be a single number with 0 <= t_0_pct <= 1.", call. = FALSE)
+			}
 			private$lambda = if (is.null(lambda)) 0.1 else lambda
 			private$t_0_pct = if (is.null(t_0_pct)) 0.35 else t_0_pct
+			# v1.0.6-TODO-46: morrison = TRUE was documented (on KK21/KK21stepwise) as switching to
+			# Morrison's (2025) threshold calibration, but no code path reads it. Say so instead of
+			# silently running the standard schedule.
+			if (isTRUE(morrison)) {
+				warning("morrison = TRUE is not implemented yet; the standard KK14 lambda / t_0_pct ",
+					"matching schedule is used. The argument is reserved for Morrison's (2025) calibration.",
+					call. = FALSE)
+			}
 			private$morrison = morrison
 			private$p = p
 		},
@@ -134,6 +164,13 @@ DesignSeqOneByOneKK14 = define_design_class(
 						private$assign_wt_Bernoulli()
 					} else {
 						all_subject_data = private$compute_all_subject_data()
+						# v1.0.6-TODO-107: no covariate varies among the earlier subjects yet (e.g. the
+						# only formula covariate first varies at this subject), so there is nothing to
+						# match on and solve() would get a 0 x 0 matrix: randomize into the reservoir.
+						if (all_subject_data$rank_prev == 0L || NCOL(all_subject_data$X_prev) == 0L){
+							private$m[private$t] = 0
+							return(private$assign_wt_Bernoulli())
+						}
 						#compute inverse sample covariance of all past subjects (with eps regularization,
 						#scaled to the matrix's own magnitude -- a fixed .Machine$double.eps is negligible
 						#relative to real covariate scales (e.g. diag ~ 1e6), leaving near/exactly-singular
@@ -147,19 +184,24 @@ DesignSeqOneByOneKK14 = define_design_class(
 							private$m[private$t] = 0
 							return(private$assign_wt_Bernoulli())
 						}
-						sqd_distances_times_two = compute_proportional_mahal_distances_cpp(
+						# The kernel returns d' S^-1 d for each reservoir subject, d = x_t - x_j. Under
+						# exchangeability d has covariance 2 Sigma, so the Hotelling statistic is half
+						# of that (Kapelner and Krieger 2014; SeqExpMatch 0.1.0 used 1/2 * d' S^-1 d).
+						# v1.0.6-TODO-45: the halving was lost in the port to C++, which made the
+						# test twice as strict as published and formed fewer matches.
+						T_sq = compute_proportional_mahal_distances_cpp(
 							all_subject_data$xt_prev,
 							all_subject_data$X_prev,
 							as.integer(reservoir_indices),
 							S_xs_inv
-						)
+						) / 2
 						#compute F-test threshold
 						F_crit = qf(private$compute_lambda(), all_subject_data$rank_prev, private$t - all_subject_data$rank_prev)
 						n = self$get_n()
 						T_cutoff_sq = all_subject_data$rank_prev * (n - 1) / (n - all_subject_data$rank_prev) * F_crit
-						min_sqd_dist_index = which(sqd_distances_times_two == min(sqd_distances_times_two))
+						min_sqd_dist_index = which(T_sq == min(T_sq))
 						if (length(min_sqd_dist_index) > 1) min_sqd_dist_index = min_sqd_dist_index[1]
-						if (sqd_distances_times_two[min_sqd_dist_index] < T_cutoff_sq){
+						if (T_sq[min_sqd_dist_index] < T_cutoff_sq){
 							#we matched!
 							match_num = max(private$m) + 1
 							#update previous subject's match number
@@ -198,9 +240,25 @@ DesignSeqOneByOneKK14 = define_design_class(
 			private$lambda
 		},
 		too_early_to_match = function(){
-			private$t <= private$t_0_pct * private$n ||
+			# The t_0_pct burn-in is a fraction of the planned n. With n = NULL there is no
+			# planned n (private$n is NULL, and the comparison was logical(0), which crashed
+			# ||; v1.0.6-TODO-76), so the burn-in lasts only until the covariate model matrix
+			# exists (t > p + 2 subjects, see DesignSeqOneByOne$add_one_subject()).
+			(isTRUE(private$fixed_sample) && private$t <= private$t_0_pct * private$n) ||
 				is.null(private$X) ||
 				ncol(as.matrix(private$X)) == 0L
 		}
 	)
 )
+
+#' @R6method DesignSeqOneByOneKK14$get_matching_cluster_ids
+#' @description Cluster ids implied by the matching: the two members of matched
+#'   pair \code{k} share id \code{k}, and every unmatched (reservoir) subject gets
+#'   its own singleton id, numbered after the largest pair id. Use these ids
+#'   wherever pair membership is needed, for example to cluster standard errors
+#'   or to cross-check a matched-pairs analysis outside EDI.
+#' @param m_vec Optional integer match vector, one entry per subject: the pair id,
+#'   or \code{0} / \code{NA} for an unmatched subject. Defaults to this design's
+#'   own match vector.
+#' @return An integer vector of length \code{n}.
+NULL

@@ -6,7 +6,7 @@
 #' covariate-weighted matching). The point estimate and its variance are the
 #' closed-form Bai-adjusted-t combination of the matched-pairs mean
 #' difference and the unmatched-reservoir mean difference,
-#' inverse-variance-weighted when both are usable; see
+#' inverse-variance-weighted when both are usable and \code{convex_flag = TRUE}; see
 #' \code{\link[EDI:InferenceBaiAdjustedTKK14]{InferenceBaiAdjustedTKK14}} for
 #' the full formula, the pair-distance definition, and the
 #' confidence-interval/p-value construction shared with this class.
@@ -21,9 +21,14 @@
 #'
 #' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 #'
+#' \strong{No Bayesian bootstrap.} Its weights come from the Bai et al. pair-of-pairs variance, which has no weighted analogue, so this class does not
+#' offer the Bayesian bootstrap (\code{supports_bayesian_bootstrap()} is \code{FALSE}).
+#' Its other resampling methods are unaffected.
+#'
 #' @examples
+#' if (requireNamespace("nbpMatching", quietly = TRUE)) {
 #' \donttest{
-#' seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'continuous')
+#' seq_des = DesignSeqOneByOneKK21$new(n = 10, response_type = 'continuous')
 #' for (i in 1:10) {
 #'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1), x2 = rnorm(1)))
 #' }
@@ -31,6 +36,8 @@
 #' inf = InferenceBaiAdjustedTKK21$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' }
+#' @eval rd_small_sample_section("InferenceBaiAdjustedTKK21")
 #' @export
 # Migrated 2026-08-18: same shape as InferenceBaiAdjustedTKK14 (see that
 # file); the covariate-weighted `distance` private is this leaf's only own
@@ -38,13 +45,25 @@
 InferenceBaiAdjustedTKK21 = define_inference_class(
 	classname = "InferenceBaiAdjustedTKK21",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "BaiAdjustedT"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"BaiAdjustedT"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other KK migration this stretch.
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),
 	private = list(
+		# v1.0.6-TODO-217: no Bayesian bootstrap. Without a weighted refit of this
+		# estimator the replicate fell through to the KK compound's generic
+		# mean-difference fallback, a different estimator from compute_estimate();
+		# the Bai et al. pair-of-pairs variance that sets its weights has no weighted analogue.
+		supports_bayesian_bootstrap = function() FALSE,
 		distance = function(avg1, avg2){
 			sum(private$des_obj_priv_int$covariate_weights * (avg1 - avg2)^2)
 		}
@@ -61,6 +80,7 @@ InferenceBaiAdjustedTKK21 = define_inference_class(
 			"compute_estimate_with_bootstrap_weights"
 		),
 		private = c(
+			"supports_bayesian_bootstrap",
 			"resolve_jackknife_unit",
 			"jackknife_block_size_gt_one_unsupported",
 			"mark_jackknife_nonestimable_if_block_unsupported",

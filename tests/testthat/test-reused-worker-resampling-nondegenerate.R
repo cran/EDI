@@ -34,7 +34,7 @@ library(EDI)
 # produces a varying distribution on the standard duplicate-per-iteration path,
 # which builds a fresh object per draw and so cannot carry a stale cache.
 #
-# Kept cheap enough for .githooks/pre-push (see scripts/run_structural_checks.R):
+# Kept cheap enough for scripts/pre-push (see scripts/run_structural_checks.R):
 # serial, r = 15 draws, small fixtures, and the (slower) reference path only
 # runs for the handful of classes whose fast check came back degenerate.
 #
@@ -48,6 +48,10 @@ RESAMPLING_NONDEGENERATE_N_BERNOULLI = 20L
 RESAMPLING_NONDEGENERATE_N_STRUCTURED = 40L
 RESAMPLING_NONDEGENERATE_R = 15L
 RESAMPLING_NONDEGENERATE_SEED = 20260922L
+# Count fixtures carry structural zeros: since 2026-11-04 the zero-inflated
+# count classes refuse zero-free responses (the zero-inflation submodel is not
+# identified), and strict roster enumeration would otherwise stop on them.
+RESAMPLING_NONDEGENERATE_STRUCTURAL_ZERO_PROB = 0.25
 RESAMPLING_NONDEGENERATE_RESPONSE_TYPES = c(
 	"continuous", "incidence", "count", "proportion", "ordinal", "survival"
 )
@@ -81,26 +85,36 @@ RESAMPLING_NONDEGENERATE_KNOWN_BROKEN = character(0)
 # mirrored rather than reused because the KK and blocked designs need a
 # different subject-entry flow (one-by-one with on-the-fly matching, and
 # add-all-then-assign, respectively) than that helper's Bernoulli flow.
+# Like the helper, the continuous, proportion and survival responses carry a
+# small seeded rnorm() term (drawn after the assignment, inside the caller's
+# seed scope); without it they were exact linear functions of w, x and z and
+# the v1.0.6-TODO-158 perfect-predictor check dropped x and z (v1.0.6-TODO-204).
 resampling_nondegenerate_responses = function(response_type, w01, x){
 	n = length(w01)
 	linpred = -0.2 + 0.55 * w01 + 0.25 * x$x - 0.15 * x$z
 	if (identical(response_type, "continuous")) {
-		return(list(y = 0.4 + 0.8 * w01 + 0.35 * x$x - 0.2 * x$z + seq(-0.3, 0.3, length.out = n), dead = NULL))
+		return(list(y = 0.4 + 0.8 * w01 + 0.35 * x$x - 0.2 * x$z + seq(-0.3, 0.3, length.out = n) +
+			stats::rnorm(n, sd = 0.1), dead = NULL))
 	}
 	if (identical(response_type, "incidence")) {
 		return(list(y = as.integer(stats::plogis(linpred) > stats::quantile(stats::plogis(linpred), 0.45)), dead = NULL))
 	}
 	if (identical(response_type, "count")) {
-		return(list(y = as.integer(pmax(0L, round(exp(0.6 + 0.35 * w01 + 0.2 * x$x)))), dead = NULL))
+		y = as.integer(pmax(0L, round(exp(0.6 + 0.35 * w01 + 0.2 * x$x))))
+		# Structural zeros (every fourth subject, no RNG draw) so the
+		# zero-inflated count classes, which reject zero-free data, stay in the
+		# roster; the Bernoulli arm gets the same share via structural_zero_prob.
+		y[seq(3L, n, by = 4L)] = 0L
+		return(list(y = y, dead = NULL))
 	}
 	if (identical(response_type, "proportion")) {
-		return(list(y = pmin(0.95, pmax(0.05, stats::plogis(linpred))), dead = NULL))
+		return(list(y = pmin(0.95, pmax(0.05, stats::plogis(linpred + stats::rnorm(n, sd = 0.2)))), dead = NULL))
 	}
 	if (identical(response_type, "ordinal")) {
 		score = linpred + seq(-0.4, 0.4, length.out = n)
 		return(list(y = as.integer(cut(score, breaks = c(-Inf, -0.15, 0.25, 0.65, Inf), labels = FALSE)), dead = NULL))
 	}
-	y_latent = exp(1.2 - 0.25 * w01 + 0.1 * x$x)
+	y_latent = exp(1.2 - 0.25 * w01 + 0.1 * x$x + stats::rnorm(n, sd = 0.1))
 	censoring = exp(1.35 + 0.05 * x$z)
 	list(y = pmin(y_latent, censoring), dead = as.integer(y_latent <= censoring))
 }
@@ -118,7 +132,8 @@ resampling_nondegenerate_bernoulli_design = function(response_type){
 	EDI:::inference_migration_complete_design(
 		response_type,
 		n = RESAMPLING_NONDEGENERATE_N_BERNOULLI,
-		seed = RESAMPLING_NONDEGENERATE_SEED
+		seed = RESAMPLING_NONDEGENERATE_SEED,
+		structural_zero_prob = RESAMPLING_NONDEGENERATE_STRUCTURAL_ZERO_PROB
 	)
 }
 
@@ -235,29 +250,51 @@ resampling_nondegenerate_distinct_values = function(generator, classname, des_ob
 # constructs on the fixture and (b) actually uses a reusable randomization
 # worker. Returns an empty list when the arm has no classes for this response
 # type, so the caller can skip building a fixture it would not use.
-resampling_nondegenerate_cases = function(arm, response_type, des_obj){
-	ns = asNamespace("EDI")
-	registry = EDI:::inference_class_registry_as_list()
+resampling_nondegenerate_cases = function(arm, response_type, des_obj,
+									 registry = EDI:::inference_class_registry_as_list(),
+								 ns = asNamespace("EDI"), strict = FALSE){
 	cases = list()
 	for (classname in names(registry)) {
 		entry = registry[[classname]]
 		if (isTRUE(entry$abstract)) next
 		if (!isTRUE(response_type %in% entry$response_types)) next
 		if (!isTRUE(arm$selects(entry))) next
-		if (!exists(classname, envir = ns, inherits = FALSE)) next
+		if (!exists(classname, envir = ns, inherits = FALSE)) {
+			if (isTRUE(strict)) stop("missing registered sweep class: ", classname, call. = FALSE)
+			next
+		}
 		generator = get(classname, envir = ns)
-		if (!R6::is.R6Class(generator)) next
+		if (!R6::is.R6Class(generator)) {
+			if (isTRUE(strict)) stop("registered sweep class is not an R6 generator: ", classname, call. = FALSE)
+			next
+		}
 		if (is.null(des_obj)) {
 			# Caller is only asking whether this arm has any candidate at all.
 			cases[[length(cases) + 1L]] = list(classname = classname, generator = generator)
 			next
 		}
-		probe = tryCatch(generator$new(des_obj, verbose = FALSE), error = function(e) NULL)
+		# A class whose own design-structure predicate rejects this fixture (e.g.
+		# InferenceIncidExactFisher on a Bernoulli design) is not a candidate --
+		# the same exclusion InferenceSuite discovery applies -- so strict mode
+		# fails only on constructor errors the class did not declare.
+		reason = tryCatch(EDI:::inference_class_design_compatibility_reason(classname, des_obj),
+		                  error = function(e) NA_character_)
+		if (!is.na(reason)) next
+		probe = tryCatch(generator$new(des_obj, verbose = FALSE), error = function(e) {
+			if (isTRUE(strict)) stop("sweep class constructor failed for ", classname, ": ", conditionMessage(e), call. = FALSE)
+			NULL
+		})
 		if (is.null(probe)) next
 		probe_private = probe$.__enclos_env__$private
-		uses_worker = isTRUE(tryCatch(probe_private$use_reusable_bootstrap_worker(), error = function(e) FALSE))
+		uses_worker = tryCatch(probe_private$use_reusable_bootstrap_worker(), error = function(e) {
+			if (isTRUE(strict)) stop("sweep worker-capability check failed for ", classname, ": ", conditionMessage(e), call. = FALSE)
+			FALSE
+		})
 		if (!uses_worker) next
-		if (!is.function(probe$approximate_randomization_distribution_beta_hat_T)) next
+		if (!is.function(probe$approximate_randomization_distribution_beta_hat_T)) {
+			if (isTRUE(strict)) stop("sweep class lacks randomization distribution method: ", classname, call. = FALSE)
+			next
+		}
 		cases[[length(cases) + 1L]] = list(classname = classname, generator = generator)
 	}
 	cases

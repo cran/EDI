@@ -1,24 +1,32 @@
 #' KK Newcombe Risk-Difference IVWC Inference for Binary Responses
 #'
-#' Implements a compound Newcombe risk-difference estimator for KK designs.
-#' This class pools information from matched pairs (using the Paired Newcombe
-#' method) and the reservoir (using the Independent Newcombe method) via
-#' inverse-variance weighted combination (IVWC).
+#' Implements a compound risk-difference estimator for KK designs. It pools a
+#' matched-pair estimate and a reservoir estimate by inverse-variance weighted
+#' combination (IVWC). Despite the class name, the components use Wald
+#' (large-sample) variances, not Newcombe's Wilson-score intervals.
 #'
 #' @details
-#' The matched-pair component applies the paired Newcombe (Method-10-style
-#' Wilson-score) interval to the discordant pairs to estimate the treatment
-#' effect and its variance (Newcombe 1998). The reservoir component applies the
-#' independent-samples Newcombe interval, treating unmatched subjects as two
-#' independent binomial samples. The two component estimates
-#' \eqn{\hat\theta_1, \hat\theta_2} are combined by inverse-variance weighting,
-#' \eqn{\hat\theta = w_1 \hat\theta_1 + w_2 \hat\theta_2}, \eqn{w_j =
-#' (1/\hat V_j) / \sum_k (1/\hat V_k)}, the standard IVWC framework used
-#' throughout the package's KK inference classes. \code{likelihood_tier =
-#' "none"}: this is a closed-form Wilson-score-type estimator, not a fitted
+#' The matched-pair component is the paired risk difference
+#' \eqn{\hat\theta_1 = \hat p_{10} - \hat p_{01}} over the \eqn{m} matched pairs,
+#' where \eqn{\hat p_{10}} and \eqn{\hat p_{01}} are the proportions of discordant
+#' pairs of each kind, with the Wald variance
+#' \eqn{\hat V_1 = \{\hat p_{10} + \hat p_{01} - (\hat p_{10} - \hat p_{01})^2\} / m}.
+#' The reservoir component treats the unmatched subjects as two independent
+#' binomial samples: \eqn{\hat\theta_2 = \hat p_T - \hat p_C} with
+#' \eqn{\hat V_2 = \hat p_T(1 - \hat p_T)/n_T + \hat p_C(1 - \hat p_C)/n_C}. These
+#' are the simple asymptotic variances of Newcombe (1998), not his Wilson-score
+#' (Method 10) intervals; whether to implement the real Newcombe/Wilson
+#' intervals for the components is open (see v1.0.6-TODO-228). The two estimates are combined by inverse-variance
+#' weighting, \eqn{\hat\theta = w_1 \hat\theta_1 + w_2 \hat\theta_2}, \eqn{w_j =
+#' (1/\hat V_j) / \sum_k (1/\hat V_k)}, with variance
+#' \eqn{\hat V_1 \hat V_2 / (\hat V_1 + \hat V_2)}, the IVWC framework used
+#' throughout the package's KK inference classes; the asymptotic confidence
+#' interval and p-value are Wald z procedures from that combined variance.
+#' \code{likelihood_tier = "none"}: this is a closed-form estimator, not a fitted
 #' likelihood model, so no likelihood-ratio or parametric-bootstrap methods are
-#' exposed. If a design has no matched pairs or no reservoir subjects, the
-#' single available component is used directly rather than combined.
+#' exposed. If a design has no matched pairs or no reservoir subjects, or one
+#' component has a zero or non-finite variance, the single usable component is
+#' used directly rather than combined.
 #'
 #' @references Newcombe, R. G. (1998). Interval Estimation for the Difference
 #'   Between Independent Proportions: Comparison of Eleven Methods.
@@ -38,7 +46,7 @@
 #' @name InferenceIncidKKNewcombeRiskDiff
 KKNewcombeRiskDiffIVWCSource = list(
 	public = list(
-		#' @description Initialize KK Newcombe risk-difference IVWC inference and
+		#' @description Initialize KK risk-difference IVWC inference and
 		#'   prepare matched/reservoir paired-binomial components used by
 		#'   \code{\link[EDI:InferenceIncidKKNewcombeRiskDiff]{InferenceIncidKKNewcombeRiskDiff}}.
 		#' @param des_obj A completed KK \code{DesignSeqOneByOne} object.
@@ -67,11 +75,11 @@ KKNewcombeRiskDiffIVWCSource = list(
 				assertNoCensoring(private$any_censoring)
 			}
 		},
-		#' @description Computes the compound Newcombe risk-difference point estimate
+		#' @description Computes the compound risk-difference point estimate
 		#'   \eqn{\hat\theta = w_1 \hat\theta_1 + w_2 \hat\theta_2} on the risk-difference
-		#'   (probability) scale, where \eqn{\hat\theta_1} is the paired-Newcombe
-		#'   discordant-pair estimate from matched pairs and \eqn{\hat\theta_2} is the
-		#'   independent-Newcombe estimate from reservoir subjects, combined by
+		#'   (probability) scale, where \eqn{\hat\theta_1} is the paired discordant-pair
+		#'   estimate from matched pairs and \eqn{\hat\theta_2} is the two-sample
+		#'   estimate from reservoir subjects (each with its Wald variance), combined by
 		#'   inverse-variance weighting \eqn{w_j \propto 1/\widehat{\mathrm{Var}}(\hat\theta_j)}
 		#'   (falls back to the single available component when one has zero subjects).
 		#'   Caches intermediate match/reservoir statistics for reuse by
@@ -120,6 +128,44 @@ KKNewcombeRiskDiffIVWCSource = list(
 			if (!is.finite(p_t) || !is.finite(p_c)) return(NA_real_)
 			p_t - p_c
 		},
+		# v1.0.6-TODO-217: the Bayesian-bootstrap replicate, formerly the KK compound's
+		# generic fallback (pair differences and reservoir means pooled with the
+		# observed data's w_star, read from a KKstats field this class does not
+		# set). Same estimator as shared_combined(): the weighted matched-pair risk
+		# difference p10 - p01 and the weighted reservoir risk difference, each with
+		# its Wald variance at the weighted proportions, pooled by inverse variance.
+		compute_weighted_estimate_ivwc = function(w_info, estimate_only = FALSE){
+			row_weights = kk_ivwc_row_weights(w_info, private$n)
+			if (weights_are_effectively_constant(row_weights)) {
+				return(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L])
+			}
+			if (is.null(private$cached_values$KKstats)) private$compute_basic_match_data()
+			KKstats = private$cached_values$KKstats
+			if (is.null(KKstats)) return(NA_real_)
+			m = KKstats$m; nRT = KKstats$nRT; nRC = KKstats$nRC
+			est_m = NA_real_; var_m = NA_real_
+			if (m > 0 && length(w_info$pair_weights) == m) {
+				# KKstats rows are the pairs in increasing pair id, as w_info$pair_ids.
+				pw = w_info$pair_weights / sum(w_info$pair_weights)
+				yT = KKstats$yTs_matched; yC = KKstats$yCs_matched
+				p10 = sum(pw[yT == 1 & yC == 0])
+				p01 = sum(pw[yT == 0 & yC == 1])
+				est_m = p10 - p01
+				var_m = (p10 + p01 - (p10 - p01)^2) / m
+			}
+			est_r = NA_real_; var_r = NA_real_
+			if (nRT > 0 && nRC > 0) {
+				y_r = KKstats$y_reservoir; w_r = KKstats$w_reservoir; wt_r = w_info$reservoir_weights
+				pRT = stats::weighted.mean(y_r[w_r == 1], wt_r[w_r == 1])
+				pRC = stats::weighted.mean(y_r[w_r == 0], wt_r[w_r == 0])
+				est_r = pRT - pRC
+				var_r = pRT * (1 - pRT) / nRT + pRC * (1 - pRC) / nRC
+			}
+			res = private$pool_estimates_ivwc(est_m, var_m, est_r, var_r)
+			private$cached_values$beta_hat_T = res$estimate
+			private$cached_values$s_beta_hat_T = if (estimate_only) NA_real_ else sqrt(res$variance)
+			res$estimate
+		},
 		shared_combined = function(){
 			if (!isTRUE(private$has_match_structure)) {
 				private$cache_nonestimable_estimate("kk_design_required")
@@ -167,11 +213,19 @@ KKNewcombeRiskDiffIVWCSource = list(
 	)
 )
 
+#' @eval rd_small_sample_section("InferenceIncidKKNewcombeRiskDiff")
 #' @export
 InferenceIncidKKNewcombeRiskDiff = define_inference_class(
 	classname = "InferenceIncidKKNewcombeRiskDiff",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "KKNewcombeRiskDiffIVWC"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"KKNewcombeRiskDiffIVWC"
+	),
 	public = list(
 		# Pinned from InferenceRandCI (NOT InferenceRand, breaking with the
 		# continuous InferenceAllKKMeanDiffIVWC template): for incidence

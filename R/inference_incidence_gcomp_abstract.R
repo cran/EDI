@@ -38,6 +38,7 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 				assertResponseType(des_obj$get_response_type(), "incidence")
 				assertFormula(model_formula, null.ok = TRUE)
 				assertNumber(prob_clip_eps, lower = 0, upper = 0.5)
+				if (prob_clip_eps >= 0.5) stop("prob_clip_eps must be in [0, 0.5): at 0.5 every fitted probability is clipped to 0.5.", call. = FALSE)
 			}
 			super$initialize(des_obj, verbose = verbose, model_formula = model_formula, smart_cold_start_default = smart_cold_start_default)
 			if (should_run_asserts()) {
@@ -88,13 +89,30 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 				inference_ready = FALSE
 			)
 			private$cached_values$beta_hat_T = if (identical(private$get_estimand_type(), "RD")) effects$rd else effects$rr
+			# v1.0.6-TODO-134: the Bayesian-bootstrap studentized path reads this draw's
+			# SE (last_weighted_refit$s_beta_hat_T), which was never set. Delta-method SE
+			# through the weighted HC0 sandwich; at unit weights it equals the unweighted SE.
+			private$cached_values$s_beta_hat_T = NA_real_
+			if (!isTRUE(estimate_only) && !is.null(effects$fit)) {
+				fit_w = effects$fit
+				fit_w$vcov = gcomp_weighted_logistic_sandwich_vcov(fit_w$X, private$y, fit_w$coefficients, row_weights,
+					clip_eps = private$prob_clip_eps)
+				if (!is.null(fit_w$vcov)) {
+					fit_w$estimate_only = FALSE
+					eff_w = tryCatch(private$compute_standardized_effects_r(fit_w), error = function(e) NULL)
+					se_w = if (is.null(eff_w)) NA_real_ else if (identical(private$get_estimand_type(), "RD")) eff_w$se_rd else effects$rr * eff_w$se_log_rr
+					se_w = suppressWarnings(as.numeric(se_w)[1L])
+					if (length(se_w) == 1L && is.finite(se_w) && se_w > 0) private$cached_values$s_beta_hat_T = se_w
+				}
+			}
 			private$cached_values$beta_hat_T
 		},
 		#' @description Computes a 1 - \code{alpha} confidence interval.
 		#' @param alpha The confidence level in the computed confidence interval is 1 - \code{alpha}.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared(estimate_only = FALSE)
 			private$compute_effect_confidence_interval(alpha)
@@ -103,12 +121,14 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
 		#' @param delta The null treatment effect. Defaults to 0 for RD and 1 for RR.
 		compute_asymp_two_sided_pval = function(delta = NULL){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			private$shared(estimate_only = FALSE)
 			private$compute_effect_pvalue(delta)
 		},
 		#' @description Computes a Wald two-sided p-value for the treatment effect.
 		#' @param delta The null treatment effect. Defaults to 0 for RD and 1 for RR.
 		compute_wald_two_sided_pval = function(delta = NULL){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			private$shared(estimate_only = FALSE)
 			private$compute_effect_pvalue(delta)
 		},
@@ -116,8 +136,9 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
 		#' @param alpha The confidence level in the computed confidence interval is 1 - \code{alpha}.
 		compute_wald_confidence_interval = function(alpha = 0.05){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared(estimate_only = FALSE)
 			private$compute_effect_confidence_interval(alpha)
@@ -139,28 +160,38 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 		#' @param delta The null treatment effect. Defaults to 0 for RD and 1 for RR.
 		#' @param B Number of bootstrap samples.
 		#' @param type Bootstrap p-value type. See \code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.
-		#' @param na.rm Whether to remove non-finite bootstrap replicates.
+		#' @param na.rm Whether to remove non-finite bootstrap replicates. Default
+		#'   \code{FALSE}: any non-finite replicate makes the p-value \code{NA}, with a
+		#'   once-per-object warning of class \code{edi_bootstrap_nonfinite_na_warning}.
 		#' @param min_number_usable_samples Minimum number of finite bootstrap samples required.
-		compute_bootstrap_two_sided_pval = function(delta = NULL, B = 501, type = "symmetric", na.rm = FALSE, show_progress = TRUE, min_number_usable_samples = 5L){
+		#' @param min_fraction_usable_samples Minimum fraction of the \code{B} replicates that must be
+		#'   finite when \code{na.rm = TRUE}. Default 0.95. See
+		#'   \code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.
+		compute_bootstrap_two_sided_pval = function(delta = NULL, B = 501, type = "symmetric", na.rm = FALSE, show_progress = TRUE, min_number_usable_samples = 5L, min_fraction_usable_samples = 0.95){
 			if (is.null(delta)){
 				delta = private$default_null_value()
 			}
-			super$compute_bootstrap_two_sided_pval(delta = delta, B = B, type = type, na.rm = na.rm, show_progress = show_progress, min_number_usable_samples = min_number_usable_samples)
+			super$compute_bootstrap_two_sided_pval(delta = delta, B = B, type = type, na.rm = na.rm, show_progress = show_progress, min_number_usable_samples = min_number_usable_samples, min_fraction_usable_samples = min_fraction_usable_samples)
 		},
 		#' @description Computes a Bayesian-bootstrap two-sided p-value for the treatment effect.
 		#' @param delta The null treatment effect. Defaults to 0 for RD and 1 for RR.
 		#' @param B Number of Bayesian-bootstrap samples.
 		#' @param type Bayesian-bootstrap p-value type. See \code{InferenceBayesianBootstrap$compute_bayesian_bootstrap_two_sided_pval}.
-		#' @param na.rm Whether to remove non-finite bootstrap replicates.
+		#' @param na.rm Whether to remove non-finite bootstrap replicates. Default
+		#'   \code{FALSE}: any non-finite replicate makes the p-value \code{NA}, with a
+		#'   once-per-object warning of class \code{edi_bootstrap_nonfinite_na_warning}.
 		#' @param show_progress Whether to show a progress bar.
 		#' @param min_number_usable_samples Minimum number of finite bootstrap samples required.
 		#' @param weighting_unit_type Optional Bayesian-bootstrap weighting-unit scheme. See
 		#'   \code{InferenceBayesianBootstrap$approximate_bayesian_bootstrap_distribution_beta_hat_T}.
-		compute_bayesian_bootstrap_two_sided_pval = function(delta = NULL, B = 501, type = NULL, na.rm = FALSE, show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL){
+		#' @param min_fraction_usable_samples Minimum fraction of the \code{B} replicates that must be
+		#'   finite when \code{na.rm = TRUE}. Default 0.95. See
+		#'   \code{InferenceBayesianBootstrap$compute_bayesian_bootstrap_two_sided_pval}.
+		compute_bayesian_bootstrap_two_sided_pval = function(delta = NULL, B = 501, type = NULL, na.rm = FALSE, show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL, min_fraction_usable_samples = 0.95){
 			if (is.null(delta)){
 				delta = private$default_null_value()
 			}
-			super$compute_bayesian_bootstrap_two_sided_pval(delta = delta, B = B, type = type, na.rm = na.rm, show_progress = show_progress, min_number_usable_samples = min_number_usable_samples, weighting_unit_type = weighting_unit_type)
+			super$compute_bayesian_bootstrap_two_sided_pval(delta = delta, B = B, type = type, na.rm = na.rm, show_progress = show_progress, min_number_usable_samples = min_number_usable_samples, weighting_unit_type = weighting_unit_type, min_fraction_usable_samples = min_fraction_usable_samples)
 		},
 		#' @description Computes a Bayesian-bootstrap confidence interval for the treatment effect.
 		#' @param alpha Significance level. Default 0.05.
@@ -173,6 +204,10 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 		#'   \code{InferenceBayesianBootstrap$approximate_bayesian_bootstrap_distribution_beta_hat_T}.
 		compute_bayesian_bootstrap_confidence_interval = function(alpha = 0.05, B = 501, type = NULL, na.rm = TRUE, show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL){
 			type_resolved = tolower(type %||% "percentile")
+			# v1.0.6-TODO-168 (a): symmetric studentized interval on log(RR) (RR classes only).
+			if (identical(private$get_estimand_type(), "RR") && identical(type_resolved, "symmetric-percentile-t")) {
+				return(edi_rr_bayesian_bootstrap_symmetric_studentized_ci(self, private, alpha = alpha, B = B, na.rm = na.rm, show_progress = show_progress, min_number_usable_samples = min_number_usable_samples, weighting_unit_type = weighting_unit_type))
+			}
 			if (identical(private$get_estimand_type(), "RR") && type_resolved %in% c("basic", "wald")) {
 				return(private$compute_rr_bayesian_bootstrap_log_confidence_interval(alpha = alpha, B = B, type = type_resolved, na.rm = na.rm, show_progress = show_progress, min_number_usable_samples = min_number_usable_samples, weighting_unit_type = weighting_unit_type))
 			}
@@ -200,7 +235,9 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 			super$compute_jackknife_wald_confidence_interval(alpha = alpha, unit = unit)
 		}
 	),
-	private = list(
+	# default_null_value() and the compute_rr_*() risk-ratio methods: gcomp_incid_rr_private_methods
+	# (helper_gcomp.R), shared by the KK and non-KK classes (v1.0.6-TODO-193).
+	private = c(gcomp_incid_rr_private_methods, list(
 		is_a_incid_gcomp = function() TRUE,
 		best_X_colnames = NULL,
 		gcomp_boot_beta = NULL,
@@ -261,7 +298,7 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 		prob_clip_eps = .Machine$double.eps,
 		max_abs_reasonable_coef = 25,
 		build_design_matrix = function(){
-			X_cov = private$X
+			X_cov = private$get_X()
 			if (is.null(X_cov) || ncol(X_cov) == 0) {
 				X = cbind(`(Intercept)` = 1, treatment = private$w)
 			} else {
@@ -278,215 +315,6 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 				x_names = paste0("x", seq_len(p))
 			}
 			x_names
-		},
-		default_null_value = function(){
-			if (identical(private$get_estimand_type(), "RR")) 1 else 0
-		},
-		compute_rr_bootstrap_basic_confidence_interval = function(alpha = 0.05, B = 501, na.rm = TRUE, show_progress = TRUE, min_number_usable_samples = 5L){
-			ci = c(NA_real_, NA_real_)
-			names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
-			est = as.numeric(self$compute_estimate(estimate_only = FALSE))[1L]
-			if (!is.finite(est) || est <= 0) {
-				return(private$missing_bootstrap_ci(alpha, "bootstrap_original_estimate_unavailable", stage = "estimate"))
-			}
-			boot_distr = as.numeric(self$approximate_bootstrap_distribution_beta_hat_T(B = B, show_progress = show_progress))
-			if (isTRUE(na.rm)) {
-				boot_distr = boot_distr[is.finite(boot_distr) & boot_distr > 0]
-			} else if (any(!is.finite(boot_distr) | boot_distr <= 0)) {
-				return(ci)
-			}
-			if (length(boot_distr) < as.integer(min_number_usable_samples)) {
-				return(private$missing_bootstrap_ci(alpha, "bootstrap_too_few_finite_estimates", stage = "estimate"))
-			}
-			q = stats::quantile(log(boot_distr), probs = c(1 - alpha / 2, alpha / 2), names = FALSE, type = 8)
-			ci[] = exp(2 * log(est) - q)
-			ci
-		},
-		compute_rr_bayesian_bootstrap_log_confidence_interval = function(alpha = 0.05, B = 501, type = "basic", na.rm = TRUE, show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL){
-			ci = c(NA_real_, NA_real_)
-			names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
-			est = as.numeric(self$compute_estimate(estimate_only = FALSE))[1L]
-			if (!is.finite(est) || est <= 0) {
-				return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_original_estimate_unavailable", stage = "estimate"))
-			}
-			boot_distr = as.numeric(self$approximate_bayesian_bootstrap_distribution_beta_hat_T(B = B, show_progress = show_progress, weighting_unit_type = weighting_unit_type))
-			if (isTRUE(na.rm)) {
-				boot_distr = boot_distr[is.finite(boot_distr) & boot_distr > 0]
-			} else if (any(!is.finite(boot_distr) | boot_distr <= 0)) {
-				return(ci)
-			}
-			if (length(boot_distr) < as.integer(min_number_usable_samples)) {
-				return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_too_few_finite_estimates", stage = "estimate"))
-			}
-			log_boot = log(boot_distr)
-			if (identical(type, "wald")) {
-				se_log = stats::sd(log_boot)
-				if (!is.finite(se_log) || se_log <= 0) return(ci)
-				z = stats::qnorm(1 - alpha / 2)
-				ci[] = exp(log(est) + c(-1, 1) * z * se_log)
-			} else {
-				q = stats::quantile(log_boot, probs = c(1 - alpha / 2, alpha / 2), names = FALSE, type = 8)
-				ci[] = exp(2 * log(est) - q)
-			}
-			ci
-		},
-		compute_rr_jackknife_log_se = function(unit = "auto"){
-			unit = private$normalize_jackknife_unit(unit)
-			if (private$mark_jackknife_nonestimable_if_block_unsupported(unit = unit)) return(NA_real_)
-			private$assert_jackknife_supported(unit = unit)
-			jack = as.numeric(private$approximate_jackknife_distribution_beta_hat_T_private(unit = unit))
-			jack = jack[is.finite(jack) & jack > 0]
-			n_units = length(jack)
-			if (n_units <= 1L) {
-				private$cache_nonestimable_se("jackknife_too_few_positive_risk_ratio_estimates")
-				return(NA_real_)
-			}
-			log_jack = log(jack)
-			var_j = ((n_units - 1) / n_units) * sum((log_jack - mean(log_jack))^2)
-			if (!is.finite(var_j) || var_j <= 0) {
-				private$cache_nonestimable_se("jackknife_log_risk_ratio_standard_error_unavailable")
-				return(NA_real_)
-			}
-			sqrt(var_j)
-		},
-		compute_rr_jackknife_wald_two_sided_pval = function(delta = 1, unit = "auto"){
-			if (!is.finite(delta) || delta <= 0) {
-				private$cache_nonestimable_se("jackknife_log_risk_ratio_null_unavailable")
-				return(NA_real_)
-			}
-			est = as.numeric(self$compute_estimate(estimate_only = TRUE))[1L]
-			if (!is.finite(est) || est <= 0) {
-				private$cache_nonestimable_estimate("jackknife_original_risk_ratio_unavailable")
-				return(NA_real_)
-			}
-			se_log = private$compute_rr_jackknife_log_se(unit = unit)
-			if (!is.finite(se_log) || se_log <= 0) return(NA_real_)
-			2 * stats::pnorm(-abs((log(est) - log(delta)) / se_log))
-		},
-		compute_rr_jackknife_wald_confidence_interval = function(alpha = 0.05, unit = "auto"){
-			ci = c(NA_real_, NA_real_)
-			names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
-			est = as.numeric(self$compute_estimate(estimate_only = TRUE))[1L]
-			if (!is.finite(est) || est <= 0) {
-				private$cache_nonestimable_estimate("jackknife_original_risk_ratio_unavailable")
-				return(ci)
-			}
-			se_log = private$compute_rr_jackknife_log_se(unit = unit)
-			if (!is.finite(se_log) || se_log <= 0) return(ci)
-			z = stats::qnorm(1 - alpha / 2)
-			ci[] = exp(log(est) + c(-1, 1) * z * se_log)
-			ci
-		},
-		# Log-scale PRW subsampling/m-out-of-n pivot for the risk-ratio estimand,
-		# mirroring compute_rr_bootstrap_basic_confidence_interval()'s log-scale
-		# convention above. The generic centered-pivot machinery in
-		# inference_ext_exchangeable_resampling_units.R/inference_ext_prw_
-		# subsampling.R/inference_ext_m_out_of_n_bootstrap.R centers and scales
-		# on the RAW estimate scale (appropriate for an additive estimand like
-		# risk difference, whose null is 0), which is not the right pivot for a
-		# ratio estimand whose null is 1: a raw risk ratio is right-skewed in
-		# finite samples, and that skew is severe at the reduced effective
-		# sample sizes (b/m ~ n^0.7) subsampling and m-out-of-n draw at --
-		# confirmed empirically via near-total null rejection specific to
-		# InferenceIncidGCompRiskRatio's subsampling/m-out-of-n paths while the
-		# identical generic code stays well-calibrated for the additive
-		# InferenceIncidGCompRiskDiff sibling. Recentering on log(estimate) with
-		# a log(delta) null, as already done for the bootstrap/BBT CIs and the
-		# jackknife-Wald methods above, fixes this the same way.
-		compute_rr_resampling_pivot = function(distribution_fn, size_arg_name, size, B, resampling_type, show_progress){
-			est = tryCatch(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L], error = function(e) NA_real_)
-			if (!is.finite(est) || est <= 0) {
-				return(list(ok = FALSE, reason = "resampling_original_estimate_unavailable"))
-			}
-			unit_info = private$get_exchangeable_units(unit = "auto", resampling_type = resampling_type)
-			size = private$resolve_resampling_size(size, unit_info$n_units, size_arg_name)
-			draw_args = list(B = B, show_progress = show_progress)
-			draw_args[[size_arg_name]] = size
-			draw_args[[if (identical(size_arg_name, "b")) "subsampling_type" else "bootstrap_type"]] = resampling_type
-			draws = as.numeric(do.call(distribution_fn, draw_args))
-			finite = draws[is.finite(draws) & draws > 0]
-			if (!length(finite)) {
-				return(list(ok = FALSE, reason = "resampling_too_few_finite_estimates"))
-			}
-			list(
-				ok = TRUE,
-				reason = NA_character_,
-				est = est,
-				log_est = log(est),
-				finite = finite,
-				centered_scaled = private$resampling_scaling_factor(size, "sqrt_n") * (log(finite) - log(est)),
-				n_units = unit_info$n_units
-			)
-		},
-		compute_rr_subsampling_two_sided_pval = function(delta = 1, B = 501, b = NULL, show_progress = TRUE, min_number_usable_samples = 5L, subsampling_type = NULL){
-			if (!is.finite(delta) || delta <= 0) {
-				private$cache_nonestimable_estimate("subsampling_log_risk_ratio_null_unavailable")
-				return(NA_real_)
-			}
-			pivot = private$compute_rr_resampling_pivot(self$approximate_subsampling_distribution_beta_hat_T, "b", b, B, subsampling_type, show_progress)
-			if (!isTRUE(pivot$ok)) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate(pivot$reason)
-				return(NA_real_)
-			}
-			if (length(pivot$finite) < as.integer(min_number_usable_samples)) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate("subsampling_too_few_finite_estimates")
-				return(NA_real_)
-			}
-			private$resampling_centered_pval(pivot$centered_scaled, est = pivot$log_est, delta = log(delta), n_units = pivot$n_units, scaling = "sqrt_n")
-		},
-		compute_rr_subsampling_confidence_interval = function(alpha = 0.05, B = 501, b = NULL, show_progress = TRUE, min_number_usable_samples = 5L, subsampling_type = NULL){
-			ci = c(NA_real_, NA_real_)
-			names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
-			pivot = private$compute_rr_resampling_pivot(self$approximate_subsampling_distribution_beta_hat_T, "b", b, B, subsampling_type, show_progress)
-			if (!isTRUE(pivot$ok)) {
-				if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, pivot$reason, stage = "estimate"))
-				return(ci)
-			}
-			if (length(pivot$finite) < as.integer(min_number_usable_samples)) {
-				if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, "subsampling_too_few_finite_estimates", stage = "estimate"))
-				return(ci)
-			}
-			log_ci = private$resampling_ci_from_centered_distribution(pivot$centered_scaled, alpha = alpha, est = pivot$log_est, n_units = pivot$n_units, scaling = "sqrt_n")
-			ci[] = exp(log_ci)
-			if (!all(is.finite(ci)) || private$bootstrap_confidence_interval_extreme(ci, est = pivot$est)) {
-				if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, "subsampling_extreme_confidence_interval", stage = "estimate"))
-			}
-			ci
-		},
-		compute_rr_m_out_of_n_bootstrap_two_sided_pval = function(delta = 1, B = 501, m = NULL, show_progress = TRUE, min_number_usable_samples = 5L, bootstrap_type = NULL){
-			if (!is.finite(delta) || delta <= 0) {
-				private$cache_nonestimable_estimate("m_out_of_n_log_risk_ratio_null_unavailable")
-				return(NA_real_)
-			}
-			pivot = private$compute_rr_resampling_pivot(self$approximate_m_out_of_n_bootstrap_distribution_beta_hat_T, "m", m, B, bootstrap_type, show_progress)
-			if (!isTRUE(pivot$ok)) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate(pivot$reason)
-				return(NA_real_)
-			}
-			if (length(pivot$finite) < as.integer(min_number_usable_samples)) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate("m_out_of_n_too_few_finite_estimates")
-				return(NA_real_)
-			}
-			private$resampling_centered_pval(pivot$centered_scaled, est = pivot$log_est, delta = log(delta), n_units = pivot$n_units, scaling = "sqrt_n")
-		},
-		compute_rr_m_out_of_n_bootstrap_confidence_interval = function(alpha = 0.05, B = 501, m = NULL, show_progress = TRUE, min_number_usable_samples = 5L, bootstrap_type = NULL){
-			ci = c(NA_real_, NA_real_)
-			names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
-			pivot = private$compute_rr_resampling_pivot(self$approximate_m_out_of_n_bootstrap_distribution_beta_hat_T, "m", m, B, bootstrap_type, show_progress)
-			if (!isTRUE(pivot$ok)) {
-				if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, pivot$reason, stage = "estimate"))
-				return(ci)
-			}
-			if (length(pivot$finite) < as.integer(min_number_usable_samples)) {
-				if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, "m_out_of_n_too_few_finite_estimates", stage = "estimate"))
-				return(ci)
-			}
-			log_ci = private$resampling_ci_from_centered_distribution(pivot$centered_scaled, alpha = alpha, est = pivot$log_est, n_units = pivot$n_units, scaling = "sqrt_n")
-			ci[] = exp(log_ci)
-			if (!all(is.finite(ci)) || private$bootstrap_confidence_interval_extreme(ci, est = pivot$est)) {
-				if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, "m_out_of_n_extreme_confidence_interval", stage = "estimate"))
-			}
-			ci
 		},
 		set_failed_fit_cache = function(inference_ready = TRUE){
 			private$cached_values = gcomp_cache_failed_standardized_effects(
@@ -526,31 +354,17 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 				# optimization independent of the arbitrary overall weight scale.
 				fit_weights = as.numeric(row_weights[ok])
 				fit_weights = fit_weights / max(fit_weights)
-				p_fit = ncol(X_fit)
-				boot_ws = if (!is.null(private$gcomp_boot_beta) && length(private$gcomp_boot_beta) == p_fit) {
-					private$gcomp_boot_beta
-				} else {
-					private$get_fit_warm_start_for_length("beta", p_fit)
-				}
-				mod = tryCatch(
-					fast_logistic_regression_weighted_cpp(
-						X = X_fit[ok, , drop = FALSE],
-						y = as.numeric(private$y[ok]),
-						weights = fit_weights,
-						warm_start_beta = boot_ws,
-						warm_start_fisher_info = private$get_fit_warm_start_fisher(p_fit)
-					),
-					error = function(e) {
-						if (is_edi_control_condition(e)) stop(e)
-						NULL
-					}
-				)
+				# v1.0.6-TODO-192: a non-converged or unusable fit is retried from the
+				# full-data warm start and then cold before the covariate-drop rule runs.
+				attempt = gcomp_weighted_logistic_fit_with_retries(private, X_fit[ok, , drop = FALSE],
+					as.numeric(private$y[ok]), fit_weights, chain_beta = private$gcomp_boot_beta)
+				mod = attempt$fit %||% attempt$last
 				if (is.null(mod)) {
 					private$gcomp_boot_beta = NULL
 					return(NULL)
 				}
 				coef_hat = as.numeric(mod$b)
-				if (private$coefficients_are_usable(coef_hat)) {
+				if (!is.null(attempt$fit)) {
 					# Only cache this fit as the next replicate's warm start when it
 					# used the FULL (undropped) design -- a column-dropped fit's
 					# shorter coefficient vector is a legitimate answer for THIS
@@ -592,6 +406,7 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 			if (is.null(fit)) return(NULL)
 			effects = private$compute_standardized_effects_r(fit)
 			if (!private$effects_are_usable(effects, estimate_only = TRUE)) return(NULL)
+			effects$fit = fit
 			effects
 		},
 		coefficients_are_usable = function(coef_hat){
@@ -599,93 +414,19 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 				all(is.finite(coef_hat)) &&
 				max(abs(coef_hat), na.rm = TRUE) <= private$max_abs_reasonable_coef
 		},
+		# One body with the KK class (v1.0.6-TODO-193, code-duplication audit decision
+		# code-duplication-da35f9c8f): this class clamps at prob_clip_eps and uses the HC0 sandwich.
 		fit_logistic_with_sandwich = function(X_full, estimate_only = FALSE){
-			X_curr = X_full
-			repeat {
-				reduced = private$reduce_design_matrix_preserving_treatment(X_curr)
-				X_fit = reduced$X
-				j_treat = reduced$j_treat
-				if (is.null(X_fit) || !is.finite(j_treat) || nrow(X_fit) <= ncol(X_fit)){
-					return(NULL)
-				}
-				mod = tryCatch(
-					fast_logistic_regression_cpp(
-						X = X_fit, 
+			gcomp_fit_logistic_with_sandwich(private, X_full, estimate_only, clip_eps = private$prob_clip_eps,
+				post_fit = function(X_fit, coef_hat, mu_hat, j_treat){
+					gcomp_logistic_post_fit_cpp(
+						X_fit = X_fit,
 						y = as.numeric(private$y),
-						warm_start_beta = private$get_fit_warm_start_for_length("beta", ncol(X_fit)),
-						warm_start_fisher_info = private$get_fit_warm_start_fisher(ncol(X_fit))
-					),
-					error = function(e) {
-						if (is_edi_control_condition(e)) stop(e)
-						NULL
-					}
-				)
-				if (is.null(mod)){
-					return(NULL)
-				}
-				coef_hat = as.numeric(mod$b)
-				converged = private$coefficients_are_usable(coef_hat)
-				if (!converged){
-					if (ncol(X_curr) <= 2L) return(NULL)
-					drop_col = gcomp_select_covariate_to_drop(X_curr, coef_hat)
-					if (!is.finite(drop_col)) return(NULL)
-					X_curr = X_curr[, -drop_col, drop = FALSE]
-					next
-				}
-				private$set_fit_warm_start(coef_hat, "beta", fisher = mod$fisher_information)
-				
-				if (estimate_only){
-					return(list(
-						X = X_fit,
-						j_treat = j_treat,
-						coefficients = coef_hat,
-						estimate_only = TRUE
-					))
-				}
-				mu_hat = inv_logit(X_fit %*% coef_hat)
-				mu_hat = pmin(pmax(as.numeric(mu_hat), private$prob_clip_eps), 1 - private$prob_clip_eps)
-				W = mu_hat * (1 - mu_hat)
-				if (any(!is.finite(W)) || any(W <= 0)){
-					if (ncol(X_curr) <= 2L) return(NULL)
-					drop_col = gcomp_select_covariate_to_drop(X_curr, coef_hat)
-					if (!is.finite(drop_col)) return(NULL)
-					X_curr = X_curr[, -drop_col, drop = FALSE]
-					next
-				}
-					post_fit = tryCatch(
-						gcomp_logistic_post_fit_cpp(
-							X_fit = X_fit,
-							y = as.numeric(private$y),
-							coef_hat = coef_hat,
-							mu_hat = mu_hat,
-							j_treat = j_treat
-						),
-						error = function(e) {
-							if (is_edi_control_condition(e)) stop(e)
-							NULL
-						}
+						coef_hat = coef_hat,
+						mu_hat = mu_hat,
+						j_treat = j_treat
 					)
-				if (is.null(post_fit)){
-					if (ncol(X_curr) <= 2L) return(NULL)
-					drop_col = gcomp_select_covariate_to_drop(X_curr, coef_hat)
-					if (!is.finite(drop_col)) return(NULL)
-					X_curr = X_curr[, -drop_col, drop = FALSE]
-					next
-				}
-				coef_names = colnames(X_fit)
-				names(coef_hat) = coef_names
-				vcov_robust = post_fit$vcov
-				colnames(vcov_robust) = rownames(vcov_robust) = coef_names
-				return(list(
-					X = X_fit,
-					j_treat = j_treat,
-					coefficients = coef_hat,
-					vcov = vcov_robust,
-					mu_hat = mu_hat,
-					post_fit = post_fit,
-					estimate_only = FALSE
-				))
-			}
+				})
 		},
 		compute_standardized_effects_r = function(fit){
 			X_fit = fit$X
@@ -816,7 +557,7 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 				delta = private$default_null_value()
 			}
 			if (should_run_asserts()) {
-				assertNumeric(delta, len = 1)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			if (identical(estimand, "RD")){
 				est = private$cached_values$rd
@@ -847,8 +588,10 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 				if (!is.null(dim(X)) && is.null(colnames(X))) {
 					colnames(X) = c("(Intercept)", "treatment", if (ncol(X) > 2L) private$get_covariate_names() else NULL)
 				}
-				b = glm.fit(x = X, y = as.numeric(private$y), family = binomial())$coefficients
+				glm_fit = glm.fit(x = X, y = as.numeric(private$y), family = binomial())
+				b = glm_fit$coefficients
 				if (length(b) >= 2L && all(is.finite(b))) {
+					gcomp_record_fit_diagnostics(private, X, b, converged = glm_fit$converged)
 					eta_base = drop(X %*% b) - X[, 2L] * b[2L]
 					risk1 = mean(plogis(eta_base + b[2L]))
 					risk0 = mean(plogis(eta_base))
@@ -872,14 +615,22 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 				private$best_X_colnames = setdiff(colnames(fit$X), c("(Intercept)", "treatment"))
 			}
 			effects = if (!is.null(fit)) private$compute_standardized_effects(fit) else NULL
+			treatment_only_fallback = FALSE
 			if (private$harden && (is.null(fit) || is.null(effects) || !private$effects_are_usable(effects, estimate_only)) && ncol(X_full) > 2L){
 				fit = private$fit_logistic_with_sandwich(X_full[, 1:2, drop = FALSE], estimate_only = estimate_only)
+				treatment_only_fallback = TRUE
 				effects = if (!is.null(fit)) private$compute_standardized_effects(fit) else NULL
 			}
 			if (is.null(fit) || is.null(effects) || !private$effects_are_usable(effects, estimate_only)){
 				private$set_failed_fit_cache(inference_ready = !estimate_only)
 				return(invisible(NULL))
 			}
+			# v1.0.6-TODO-109: separation warning (once per object, silent in resampling; no numeric change).
+			edi_warn_logistic_separation_once(self, private, fit$X, fit$coefficients)
+			# v1.0.6-TODO-191: convergence / separation flags for the risk-ratio subsampling filter.
+			gcomp_record_fit_diagnostics(private, fit$X, fit$coefficients, converged = fit$converged)
+			# v1.0.6-TODO-138: name covariates dropped beyond collinearity (same rules).
+			edi_warn_gcomp_covariate_drop(self, private, X_full, fit, treatment_only_fallback)
 			private$cached_values = gcomp_cache_standardized_effects(
 				private$cached_values,
 				effects,
@@ -887,8 +638,78 @@ InferenceIncidGCompAbstract = R6::R6Class("InferenceIncidGCompAbstract",
 			)
 			# Populate beta_hat_T for the base class methods
 			private$cached_values$beta_hat_T = if (identical(private$get_estimand_type(), "RD")) effects$rd else effects$rr
+			# v1.0.6-TODO-134: the generic studentized bootstrap reads s_beta_hat_T (replicate
+			# and original SEs); mirror get_standard_error()'s value. Full fits only.
+			if (!estimate_only) {
+				private$cached_values$s_beta_hat_T = if (identical(private$get_estimand_type(), "RD")) effects$se_rd else effects$rr * effects$se_log_rr
+			}
 		}
-	)
+	))
 )
 
 IncidenceGComputationSource = inference_component_source_parts(InferenceIncidGCompAbstract)
+
+# v1.0.6-TODO-168 (a): symmetric studentized (percentile-t) Bayesian-bootstrap interval for the
+# g-computation risk ratio, type = "symmetric-percentile-t" of
+# compute_bayesian_bootstrap_confidence_interval() on InferenceIncidGCompRiskRatio and
+# InferenceIncidKKGCompRiskRatio (the same type name and pivot as the nonparametric and
+# randomization bootstrap). The pivot is built on log(RR): t_b = |log RR_b - log RR| / se_log_b with
+# se_log_b = se_b / RR_b (exact, since each replicate's SE is RR_b * se_log_b from the weighted
+# sandwich), and the interval is exp(log RR +/- q_{1 - alpha} * se / RR). The raw-scale "studentized"
+# type undercovers at small n (0.89 at n = 60 in the TODO-168 study) because large replicate estimates
+# come with large replicate SEs, compressing the pivot's upper tail; the symmetric log-scale pivot
+# covered 0.93. Shared by the KK and non-KK RR helpers; runs the same replicate guard
+# (bootstrap_ci_estimates_extreme) and interval check (bootstrap_confidence_interval_extreme, which
+# judges a risk ratio on log(RR)) as the other Bayesian-bootstrap types.
+edi_rr_bayesian_bootstrap_symmetric_studentized_ci = function(self, private, alpha = 0.05, B = 501, na.rm = TRUE,
+		show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL){
+	if (should_run_asserts()) {
+		assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
+		assertCount(B, positive = TRUE)
+		assertFlag(na.rm)
+		assertFlag(show_progress)
+		assertCount(min_number_usable_samples, positive = TRUE)
+	}
+	est = as.numeric(self$compute_estimate())[1L]
+	edi_clear_procedure_failure(private, "bayesian_bootstrap")
+	private$cached_values$ci_call_failure_reason = NA_character_
+	on.exit({private$cached_values$ci_call_failure_reason <- NULL; private$cached_values$ci_call_ctx <- NULL}, add = TRUE)
+	ci = c(NA_real_, NA_real_)
+	names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
+	if (!is.finite(est) || est <= 0) {
+		return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_original_estimate_unavailable", stage = "estimate"))
+	}
+	se_hat = suppressWarnings(as.numeric(private$infer_original_se())[1L])
+	if (length(se_hat) != 1L || !is.finite(se_hat) || se_hat <= 0) {
+		return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_standard_error_ci_unavailable", stage = "se"))
+	}
+	boot_stats = private$approximate_bayesian_bootstrap_statistics_beta_hat_T(
+		B = B, show_progress = show_progress, na.rm = isTRUE(na.rm),
+		require_se = TRUE, weighting_unit_type = weighting_unit_type
+	)
+	ok = is.finite(boot_stats$theta) & boot_stats$theta > 0 & is.finite(boot_stats$se) & boot_stats$se > 0
+	if (sum(ok) < as.integer(min_number_usable_samples)) {
+		return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_too_few_finite_standard_errors", stage = "se"))
+	}
+	theta = boot_stats$theta[ok]
+	if (private$bootstrap_ci_estimates_extreme(theta, est = est)) {
+		return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_extreme_finite_estimates", stage = "estimate"))
+	}
+	log_theta = log(theta)
+	ci_log = tryCatch(
+		bootstrap_ci_symmetric_studentized(list(theta = log_theta, se = boot_stats$se[ok] / theta), alpha, log(est),
+			se_hat / est, min_number_usable_samples = min_number_usable_samples),
+		error = function(e) c(NA_real_, NA_real_)
+	)
+	if (length(ci_log) < 2L || !all(is.finite(ci_log[1:2]))) {
+		return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_standard_error_ci_unavailable", stage = "se"))
+	}
+	if (bootstrap_studentized_interval_scale_unstable(theta = log_theta, ci = ci_log, est = log(est), alpha = alpha)) {
+		return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_unstable_studentized_interval", stage = "se"))
+	}
+	ci[] = exp(ci_log[1:2])
+	if (private$bootstrap_confidence_interval_extreme(ci, est = est, theta = theta)) {
+		return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_extreme_confidence_interval", stage = "se"))
+	}
+	ci
+}

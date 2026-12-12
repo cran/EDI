@@ -48,7 +48,12 @@ ObservationalDesign = define_design_class(
 		#' @param response_type   "continuous", "incidence", "proportion", "count", "survival", or
 		#'   "ordinal".
 		#' @param include_is_missing_as_a_new_feature     Flag for missingness indicators.
-		#' @param  n  		The sample size.
+		#' @param n The sample size. If \code{NULL} (default), \code{n} is set to
+		#'   \code{nrow(X_all)} when the subjects are added with
+		#'   \code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+		#'   \code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+		#'   (a covariate-free design such as iBCRD or Bernoulli can then assign without
+		#'   \code{X}).
 		#' @param verbose A flag for verbosity.
 		#' @param missingness_method How to handle missing values in covariates.
 		#' @param design_formula A formula object.
@@ -73,8 +78,10 @@ ObservationalDesign = define_design_class(
 		#'   check balance against, so this is a no-op rather than an error (contrast
 		#'   with the inherited \code{Design$assert_even_allocation()}, which errors if
 		#'   the realized allocation deviates from \code{prob_T = 0.5}).
+		#' @param always Ignored; accepted for signature compatibility with
+		#'   \code{Design$assert_even_allocation()}.
 		#' @return \code{invisible(NULL)}, always; never errors.
-		assert_even_allocation = function(){
+		assert_even_allocation = function(always = FALSE){
 			invisible(NULL)
 		},
 		#' @description Characterization: \code{FALSE} -- this design has no

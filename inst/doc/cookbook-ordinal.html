@@ -341,6 +341,9 @@ code > span.er { color: #a61717; background-color: #e3d2d2; }
 
 
 
+<p>This cookbook is part of EDI (Experimental Design and Inference), an
+R package for randomized experimental designs with inference matched to
+the design and response type.</p>
 <p>One complete, runnable script for an <strong>ordinal</strong> outcome
 — ordered categories such as a 4-point severity scale or a Likert
 response. Same four steps as every cookbook (see
@@ -352,11 +355,11 @@ category, continuation-ratio, probit, cauchit and cloglog links plus
 matched-design (KK) variants.</p>
 <div id="setup" class="section level2">
 <h2>Setup</h2>
-<p>EDI is not on CRAN yet, so <code>install.packages(&quot;EDI&quot;)</code> fails
-— install from R-universe (fallback: GitHub,
-<code>subdir = &quot;R/EDI&quot;</code>). Not evaluated here.</p>
-<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">install.packages</span>(<span class="st">&quot;EDI&quot;</span>, <span class="at">repos =</span> <span class="fu">c</span>(<span class="st">&quot;https://kapelner.r-universe.dev&quot;</span>, <span class="st">&quot;https://cloud.r-project.org&quot;</span>))</span>
-<span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="co"># or: remotes::install_github(&quot;kapelner/EDI&quot;, subdir = &quot;R/EDI&quot;)</span></span></code></pre></div>
+<p>EDI is on <a href="https://CRAN.R-project.org/package=EDI">CRAN</a>.
+Not evaluated here: the vignette builds inside an already-installed
+package.</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">install.packages</span>(<span class="st">&quot;EDI&quot;</span>)</span>
+<span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="co"># or the development version: remotes::install_github(&quot;kapelner/EDI&quot;, subdir = &quot;R/EDI&quot;)</span></span></code></pre></div>
 <div class="sourceCode" id="cb2"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" tabindex="-1"></a><span class="fu">library</span>(EDI)</span>
 <span id="cb2-2"><a href="#cb2-2" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">20260916</span>)</span>
 <span id="cb2-3"><a href="#cb2-3" tabindex="-1"></a></span>
@@ -394,19 +397,21 @@ levels.</p>
 <span id="cb3-20"><a href="#cb3-20" tabindex="-1"></a>inf <span class="ot">=</span> InferenceOrdinalPropOddsRegr<span class="sc">$</span><span class="fu">new</span>(des, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
 <span id="cb3-21"><a href="#cb3-21" tabindex="-1"></a>inf<span class="sc">$</span>num_cores <span class="ot">=</span> <span class="dv">1</span><span class="dt">L</span></span>
 <span id="cb3-22"><a href="#cb3-22" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_estimate</span>()                         <span class="co"># treatment log-odds shift</span></span>
-<span id="cb3-23"><a href="#cb3-23" tabindex="-1"></a><span class="co">#&gt; [1] 1.812752</span></span>
+<span id="cb3-23"><a href="#cb3-23" tabindex="-1"></a><span class="co">#&gt; [1] 1.813034</span></span>
 <span id="cb3-24"><a href="#cb3-24" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_asymp_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>)</span>
 <span id="cb3-25"><a href="#cb3-25" tabindex="-1"></a><span class="co">#&gt;     2.5%    97.5% </span></span>
-<span id="cb3-26"><a href="#cb3-26" tabindex="-1"></a><span class="co">#&gt; 1.009556 2.615949</span></span>
+<span id="cb3-26"><a href="#cb3-26" tabindex="-1"></a><span class="co">#&gt; 1.009731 2.616337</span></span>
 <span id="cb3-27"><a href="#cb3-27" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_asymp_two_sided_pval</span>()</span>
-<span id="cb3-28"><a href="#cb3-28" tabindex="-1"></a><span class="co">#&gt; [1] 9.711939e-06</span></span></code></pre></div>
+<span id="cb3-28"><a href="#cb3-28" tabindex="-1"></a><span class="co">#&gt; [1] 9.707527e-06</span></span></code></pre></div>
+<p>Randomization test and bootstrap, as in the continuous cookbook (B =
+501 because the default BCa interval needs about that many draws):</p>
 <div class="sourceCode" id="cb4"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">set_seed</span>(<span class="dv">1</span>)</span>
 <span id="cb4-2"><a href="#cb4-2" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_rand_two_sided_pval</span>(<span class="at">r =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb4-3"><a href="#cb4-3" tabindex="-1"></a><span class="co">#&gt; [1] 0.01</span></span>
+<span id="cb4-3"><a href="#cb4-3" tabindex="-1"></a><span class="co">#&gt; [1] 0.009950249</span></span>
 <span id="cb4-4"><a href="#cb4-4" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">set_seed</span>(<span class="dv">1</span>)</span>
-<span id="cb4-5"><a href="#cb4-5" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_bootstrap_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>, <span class="at">B =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb4-6"><a href="#cb4-6" tabindex="-1"></a><span class="co">#&gt;  2.5% 97.5% </span></span>
-<span id="cb4-7"><a href="#cb4-7" tabindex="-1"></a><span class="co">#&gt;    NA    NA</span></span></code></pre></div>
+<span id="cb4-5"><a href="#cb4-5" tabindex="-1"></a>inf<span class="sc">$</span><span class="fu">compute_bootstrap_confidence_interval</span>(<span class="at">alpha =</span> <span class="fl">0.05</span>, <span class="at">B =</span> <span class="dv">501</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb4-6"><a href="#cb4-6" tabindex="-1"></a><span class="co">#&gt;      2.5%     97.5% </span></span>
+<span id="cb4-7"><a href="#cb4-7" tabindex="-1"></a><span class="co">#&gt; 0.9742252 2.5632861</span></span></code></pre></div>
 </div>
 <div id="everything-at-once" class="section level2">
 <h2>Everything at once</h2>
@@ -421,44 +426,44 @@ levels.</p>
 <span id="cb5-9"><a href="#cb5-9" tabindex="-1"></a><span class="co">#&gt; Classes 2/28  [==             7%                ] Estimated Time Left: 0s[KWilcox                   HL shift    1.00      0.255     1.16e-05   wald            ok     </span></span>
 <span id="cb5-10"><a href="#cb5-10" tabindex="-1"></a><span class="co">#&gt; Classes 3/28  [===            10%               ] Estimated Time Left: 0s[KAdj Cat Logit…  ~.       logodds a…  0.913     0.216     2.38e-05   wald            ok     </span></span>
 <span id="cb5-11"><a href="#cb5-11" tabindex="-1"></a><span class="co">#&gt; Classes 4/28  [====           14%               ] Estimated Time Left: 0s[KAdj Cat Logit…  ~.       logodds a…  0.913     0.216     5.63e-06   score           ok     </span></span>
-<span id="cb5-12"><a href="#cb5-12" tabindex="-1"></a><span class="co">#&gt; Classes 5/28  [=====          17%               ] Estimated Time Left: 0s[KAdj Cat Logit…  ~.       logodds a…  0.913     0.216     2.83e-06   lik_ratio       ok     </span></span>
-<span id="cb5-13"><a href="#cb5-13" tabindex="-1"></a><span class="co">#&gt; Classes 6/28  [=======        21%               ] Estimated Time Left: 0s[KCauchit Regr    ~.       cauchit l…  1.60      0.465     5.74e-04   wald            ok     </span></span>
-<span id="cb5-14"><a href="#cb5-14" tabindex="-1"></a><span class="co">#&gt; Classes 7/28  [========       25%               ] Estimated Time Left: 0s[KCauchit Regr    ~.       cauchit l…  1.60      0.465     1.52e-05   score           ok     </span></span>
-<span id="cb5-15"><a href="#cb5-15" tabindex="-1"></a><span class="co">#&gt; Classes 8/28  [=========      28%               ] Estimated Time Left: 0s[KCauchit Regr    ~.       cauchit l…  1.60      0.465     1.81e-05   lik_ratio       ok     </span></span>
-<span id="cb5-16"><a href="#cb5-16" tabindex="-1"></a><span class="co">#&gt; Classes 9/28  [==========     32%               ] Estimated Time Left: 0s[KCloglog Regr    ~.       cloglog l…  1.22      0.280     1.27e-05   wald            ok     </span></span>
-<span id="cb5-17"><a href="#cb5-17" tabindex="-1"></a><span class="co">#&gt; Classes 10/28 [===========    35%               ] Estimated Time Left: 0s[KCloglog Regr    ~.       cloglog l…  1.22      0.280     4.31e-06   score           ok     </span></span>
-<span id="cb5-18"><a href="#cb5-18" tabindex="-1"></a><span class="co">#&gt; Classes 11/28 [============   39%               ] Estimated Time Left: 0s[KCloglog Regr    ~.       cloglog l…  1.22      0.280     3.16e-06   lik_ratio       ok     </span></span>
-<span id="cb5-19"><a href="#cb5-19" tabindex="-1"></a><span class="co">#&gt; Classes 12/28 [============== 42%               ] Estimated Time Left: 0s[KCont Ratio Re…  ~.       logodds c…  1.49      0.337     9.54e-06   wald            ok     </span></span>
-<span id="cb5-20"><a href="#cb5-20" tabindex="-1"></a><span class="co">#&gt; Classes 13/28 [============== 46%               ] Estimated Time Left: 0s[KCont Ratio Re…  ~.       logodds c…  1.49      0.337     4.48e-06   score           ok     </span></span>
+<span id="cb5-12"><a href="#cb5-12" tabindex="-1"></a><span class="co">#&gt; Classes 5/28  [=====          17%               ] Estimated Time Left: 1s[KAdj Cat Logit…  ~.       logodds a…  0.913     0.216     2.83e-06   lik_ratio       ok     </span></span>
+<span id="cb5-13"><a href="#cb5-13" tabindex="-1"></a><span class="co">#&gt; Classes 6/28  [=======        21%               ] Estimated Time Left: 1s[KCauchit Regr    ~.       cauchit l…  1.61      0.466     5.71e-04   wald            ok     </span></span>
+<span id="cb5-14"><a href="#cb5-14" tabindex="-1"></a><span class="co">#&gt; Classes 7/28  [========       25%               ] Estimated Time Left: 1s[KCauchit Regr    ~.       cauchit l…  1.61      0.466     3.10e-05   score           ok     </span></span>
+<span id="cb5-15"><a href="#cb5-15" tabindex="-1"></a><span class="co">#&gt; Classes 8/28  [=========      28%               ] Estimated Time Left: 1s[KCauchit Regr    ~.       cauchit l…  1.61      0.466     1.81e-05   lik_ratio       ok     </span></span>
+<span id="cb5-16"><a href="#cb5-16" tabindex="-1"></a><span class="co">#&gt; Classes 9/28  [==========     32%               ] Estimated Time Left: 0s[KCloglog Regr    ~.       cloglog l…  1.23      0.280     1.20e-05   wald            ok     </span></span>
+<span id="cb5-17"><a href="#cb5-17" tabindex="-1"></a><span class="co">#&gt; Classes 10/28 [===========    35%               ] Estimated Time Left: 0s[KCloglog Regr    ~.       cloglog l…  1.23      0.280     4.86e-06   score           ok     </span></span>
+<span id="cb5-18"><a href="#cb5-18" tabindex="-1"></a><span class="co">#&gt; Classes 11/28 [============   39%               ] Estimated Time Left: 0s[KCloglog Regr    ~.       cloglog l…  1.23      0.280     3.16e-06   lik_ratio       ok     </span></span>
+<span id="cb5-19"><a href="#cb5-19" tabindex="-1"></a><span class="co">#&gt; Classes 12/28 [============== 42%               ] Estimated Time Left: 0s[KCont Ratio Re…  ~.       logodds c…  1.49      0.337     9.52e-06   wald            ok     </span></span>
+<span id="cb5-20"><a href="#cb5-20" tabindex="-1"></a><span class="co">#&gt; Classes 13/28 [============== 46%               ] Estimated Time Left: 0s[KCont Ratio Re…  ~.       logodds c…  1.49      0.337     4.51e-06   score           ok     </span></span>
 <span id="cb5-21"><a href="#cb5-21" tabindex="-1"></a><span class="co">#&gt; Classes 14/28 [============== 50%               ] Estimated Time Left: 0s[KCont Ratio Re…  ~.       logodds c…  1.49      0.337     2.89e-06   lik_ratio       ok     </span></span>
 <span id="cb5-22"><a href="#cb5-22" tabindex="-1"></a><span class="co">#&gt; Classes 15/28 [============== 53%               ] Estimated Time Left: 0s[KG Comp Avg Δ    ~.       mean Δ      1.07      0.213     4.90e-07   wald            ok     </span></span>
 <span id="cb5-23"><a href="#cb5-23" tabindex="-1"></a><span class="co">#&gt; Classes 16/28 [============== 57%               ] Estimated Time Left: 0s[KJonckheere Te…           stoch ord…  0.250     0.0590    2.31e-05   wald            ok     </span></span>
-<span id="cb5-24"><a href="#cb5-24" tabindex="-1"></a><span class="co">#&gt; Classes 17/28 [============== 60% =             ] Estimated Time Left: 0s[KOrdered Probi…  ~.       probit or…  1.10      0.238     3.66e-06   wald            ok     </span></span>
-<span id="cb5-25"><a href="#cb5-25" tabindex="-1"></a><span class="co">#&gt; Classes 18/28 [============== 64% ==            ] Estimated Time Left: 0s[KOrdered Probi…  ~.       probit or…  1.10      0.238     3.65e-06   score           ok     </span></span>
-<span id="cb5-26"><a href="#cb5-26" tabindex="-1"></a><span class="co">#&gt; Classes 19/28 [============== 67% ===           ] Estimated Time Left: 0s[KOrdered Probi…  ~.       probit or…  1.10      0.238     3.05e-06   lik_ratio       ok     </span></span>
+<span id="cb5-24"><a href="#cb5-24" tabindex="-1"></a><span class="co">#&gt; Classes 17/28 [============== 60% =             ] Estimated Time Left: 0s[KOrdered Probi…  ~.       probit or…  1.10      0.238     3.81e-06   wald            ok     </span></span>
+<span id="cb5-25"><a href="#cb5-25" tabindex="-1"></a><span class="co">#&gt; Classes 18/28 [============== 64% ==            ] Estimated Time Left: 0s[KOrdered Probi…  ~.       probit or…  1.10      0.238     6.37e-06   score           ok     </span></span>
+<span id="cb5-26"><a href="#cb5-26" tabindex="-1"></a><span class="co">#&gt; Classes 19/28 [============== 67% ===           ] Estimated Time Left: 0s[KOrdered Probi…  ~.       probit or…  1.10      0.238     3.04e-06   lik_ratio       ok     </span></span>
 <span id="cb5-27"><a href="#cb5-27" tabindex="-1"></a><span class="co">#&gt; Classes 20/28 [============== 71% ====          ] Estimated Time Left: 0s[KPartial Propo…  ~.       logodds p…  1.81      0.410     2.50e-05   wald            ok     </span></span>
 <span id="cb5-28"><a href="#cb5-28" tabindex="-1"></a><span class="co">#&gt; Classes 21/28 [============== 75% =====         ] Estimated Time Left: 0s[KProp Odds Regr  ~.       logodds p…  1.81      0.410     9.71e-06   wald            ok     </span></span>
-<span id="cb5-29"><a href="#cb5-29" tabindex="-1"></a><span class="co">#&gt; Classes 22/28 [============== 78% ======        ] Estimated Time Left: 0s[KProp Odds Regr  ~.       logodds p…  1.81      0.410     4.87e-06   score           ok     </span></span>
+<span id="cb5-29"><a href="#cb5-29" tabindex="-1"></a><span class="co">#&gt; Classes 22/28 [============== 78% ======        ] Estimated Time Left: 0s[KProp Odds Regr  ~.       logodds p…  1.81      0.410     7.00e-06   score           ok     </span></span>
 <span id="cb5-30"><a href="#cb5-30" tabindex="-1"></a><span class="co">#&gt; Classes 23/28 [============== 82% ========      ] Estimated Time Left: 0s[KProp Odds Regr  ~.       logodds p…  1.81      0.410     3.83e-06   lik_ratio       ok     </span></span>
-<span id="cb5-31"><a href="#cb5-31" tabindex="-1"></a><span class="co">#&gt; Classes 24/28 [============== 85% =========     ] Estimated Time Left: 0s[KRidit                    mann whit…  0.250     0.0397    3.04e-10   wald            ok     </span></span>
-<span id="cb5-32"><a href="#cb5-32" tabindex="-1"></a><span class="co">#&gt; Classes 25/28 [============== 89% ==========    ] Estimated Time Left: 0s[KStereotype Lo…  ~.       stereotyp…  2.54      0.643     8.00e-05   wald            ok     </span></span>
-<span id="cb5-33"><a href="#cb5-33" tabindex="-1"></a><span class="co">#&gt; Classes 26/28 [============== 92% ===========   ] Estimated Time Left: 0s[KStereotype Lo…  ~.       stereotyp…  2.54      0.643     4.95e-06   score           ok     </span></span>
-<span id="cb5-34"><a href="#cb5-34" tabindex="-1"></a><span class="co">#&gt; Classes 27/28 [============== 96% ============  ] Estimated Time Left: 0s[KStereotype Lo…  ~.       stereotyp…  2.54      0.643     3.33e-06   lik_ratio       ok     </span></span>
+<span id="cb5-31"><a href="#cb5-31" tabindex="-1"></a><span class="co">#&gt; Classes 24/28 [============== 85% =========     ] Estimated Time Left: 0s[KRidit                    mann whit…  0.250     0.0491    3.71e-07   wald            ok     </span></span>
+<span id="cb5-32"><a href="#cb5-32" tabindex="-1"></a><span class="co">#&gt; Classes 25/28 [============== 89% ==========    ] Estimated Time Left: 0s[KStereotype Lo…  ~.       stereotyp…  2.89      0.697     3.45e-05   wald            ok     </span></span>
+<span id="cb5-33"><a href="#cb5-33" tabindex="-1"></a><span class="co">#&gt; Classes 26/28 [============== 92% ===========   ] Estimated Time Left: 0s[KStereotype Lo…  ~.       stereotyp…  2.89      0.697     9.05e-07   score           ok     </span></span>
+<span id="cb5-34"><a href="#cb5-34" tabindex="-1"></a><span class="co">#&gt; Classes 27/28 [============== 96% ============  ] Estimated Time Left: 0s[KStereotype Lo…  ~.       stereotyp…  2.89      0.697     3.77e-06   lik_ratio       ok     </span></span>
 <span id="cb5-35"><a href="#cb5-35" tabindex="-1"></a><span class="co">#&gt; Classes 28/28 [============= 100% ==============] Estimated Time Left: 0s[K-------------------------------------------------------------------------------------------</span></span>
 <span id="cb5-36"><a href="#cb5-36" tabindex="-1"></a><span class="co">#&gt; Status: Completed in 1s.</span></span>
 <span id="cb5-37"><a href="#cb5-37" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb5-38"><a href="#cb5-38" tabindex="-1"></a><span class="co">#&gt;   Estimand: cauchit link effect (3 inferences)   : p = 0.000138</span></span>
-<span id="cb5-39"><a href="#cb5-39" tabindex="-1"></a><span class="co">#&gt;   Estimand: cloglog link effect (3 inferences)   : p = 0.000100</span></span>
-<span id="cb5-40"><a href="#cb5-40" tabindex="-1"></a><span class="co">#&gt;   Estimand: HL shift (1 inferences)              : p =       NA</span></span>
-<span id="cb5-41"><a href="#cb5-41" tabindex="-1"></a><span class="co">#&gt;   Estimand: logodds adj cat (3 inferences)       : p = 0.000100</span></span>
-<span id="cb5-42"><a href="#cb5-42" tabindex="-1"></a><span class="co">#&gt;   Estimand: logodds cont ratio (3 inferences)    : p = 0.000100</span></span>
-<span id="cb5-43"><a href="#cb5-43" tabindex="-1"></a><span class="co">#&gt;   Estimand: logodds partial prop (1 inferences)  : p =       NA</span></span>
-<span id="cb5-44"><a href="#cb5-44" tabindex="-1"></a><span class="co">#&gt;   Estimand: logodds prop (3 inferences)          : p = 0.000100</span></span>
-<span id="cb5-45"><a href="#cb5-45" tabindex="-1"></a><span class="co">#&gt;   Estimand: mann whitney effect (1 inferences)   : p =       NA</span></span>
-<span id="cb5-46"><a href="#cb5-46" tabindex="-1"></a><span class="co">#&gt;   Estimand: mean Δ (3 inferences)                : p = 0.000100</span></span>
-<span id="cb5-47"><a href="#cb5-47" tabindex="-1"></a><span class="co">#&gt;   Estimand: probit ordinal (3 inferences)        : p = 0.000100</span></span>
-<span id="cb5-48"><a href="#cb5-48" tabindex="-1"></a><span class="co">#&gt;   Estimand: stereotype link effect (3 inferences): p = 0.000100</span></span>
-<span id="cb5-49"><a href="#cb5-49" tabindex="-1"></a><span class="co">#&gt;   Estimand: stoch ordering trend (1 inferences)  : p =       NA</span></span>
+<span id="cb5-38"><a href="#cb5-38" tabindex="-1"></a><span class="co">#&gt;   Estimand: cauchit link effect (3 inferences)   : p = 0.000137932</span></span>
+<span id="cb5-39"><a href="#cb5-39" tabindex="-1"></a><span class="co">#&gt;   Estimand: cloglog link effect (3 inferences)   : p = 0.000100000</span></span>
+<span id="cb5-40"><a href="#cb5-40" tabindex="-1"></a><span class="co">#&gt;   Estimand: HL shift (1 inferences)              : p = 0.000011632</span></span>
+<span id="cb5-41"><a href="#cb5-41" tabindex="-1"></a><span class="co">#&gt;   Estimand: logodds adj cat (3 inferences)       : p = 0.000100000</span></span>
+<span id="cb5-42"><a href="#cb5-42" tabindex="-1"></a><span class="co">#&gt;   Estimand: logodds cont ratio (3 inferences)    : p = 0.000100000</span></span>
+<span id="cb5-43"><a href="#cb5-43" tabindex="-1"></a><span class="co">#&gt;   Estimand: logodds partial prop (1 inferences)  : p = 0.000024957</span></span>
+<span id="cb5-44"><a href="#cb5-44" tabindex="-1"></a><span class="co">#&gt;   Estimand: logodds prop (3 inferences)          : p = 0.000100000</span></span>
+<span id="cb5-45"><a href="#cb5-45" tabindex="-1"></a><span class="co">#&gt;   Estimand: mann whitney effect (1 inferences)   : p = 0.000000371</span></span>
+<span id="cb5-46"><a href="#cb5-46" tabindex="-1"></a><span class="co">#&gt;   Estimand: mean Δ (3 inferences)                : p = 0.000100000</span></span>
+<span id="cb5-47"><a href="#cb5-47" tabindex="-1"></a><span class="co">#&gt;   Estimand: probit ordinal (3 inferences)        : p = 0.000100000</span></span>
+<span id="cb5-48"><a href="#cb5-48" tabindex="-1"></a><span class="co">#&gt;   Estimand: stereotype link effect (3 inferences): p = 0.000100000</span></span>
+<span id="cb5-49"><a href="#cb5-49" tabindex="-1"></a><span class="co">#&gt;   Estimand: stoch ordering trend (1 inferences)  : p = 0.000023059</span></span>
 <span id="cb5-50"><a href="#cb5-50" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb5-51"><a href="#cb5-51" tabindex="-1"></a><span class="co">#&gt; Combined evidence against the sharp null across 12 estimands</span></span>
 <span id="cb5-52"><a href="#cb5-52" tabindex="-1"></a><span class="co">#&gt; (28 inferences, weighting = uniform within estimand):</span></span>
@@ -479,10 +484,10 @@ levels.</p>
 <span id="cb6-11"><a href="#cb6-11" tabindex="-1"></a>inf_seq <span class="ot">=</span> InferenceOrdinalPropOddsRegr<span class="sc">$</span><span class="fu">new</span>(des_seq, <span class="at">verbose =</span> <span class="cn">FALSE</span>)</span>
 <span id="cb6-12"><a href="#cb6-12" tabindex="-1"></a>inf_seq<span class="sc">$</span>num_cores <span class="ot">=</span> <span class="dv">1</span><span class="dt">L</span></span>
 <span id="cb6-13"><a href="#cb6-13" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">compute_estimate</span>()</span>
-<span id="cb6-14"><a href="#cb6-14" tabindex="-1"></a><span class="co">#&gt; [1] 0.4983639</span></span>
+<span id="cb6-14"><a href="#cb6-14" tabindex="-1"></a><span class="co">#&gt; [1] 0.7709906</span></span>
 <span id="cb6-15"><a href="#cb6-15" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">set_seed</span>(<span class="dv">1</span>)</span>
 <span id="cb6-16"><a href="#cb6-16" tabindex="-1"></a>inf_seq<span class="sc">$</span><span class="fu">compute_rand_two_sided_pval</span>(<span class="at">r =</span> <span class="dv">200</span>, <span class="at">show_progress =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb6-17"><a href="#cb6-17" tabindex="-1"></a><span class="co">#&gt; [1] 0.2</span></span></code></pre></div>
+<span id="cb6-17"><a href="#cb6-17" tabindex="-1"></a><span class="co">#&gt; [1] 0.119403</span></span></code></pre></div>
 </div>
 <div id="where-to-go-next" class="section level2">
 <h2>Where to go next</h2>

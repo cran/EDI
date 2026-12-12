@@ -11,7 +11,7 @@ Poisson count submodel \eqn{\log E[Y_i \mid \text{not structural zero},
 w_i, x_i] = \beta_0 + \beta_T w_i + x_i^\top \gamma}. Unlike a hurdle
 model, zero counts can arise from either the structural-zero mechanism or
 from an ordinary Poisson draw of \eqn{0}, so the two mixture components are
-not identified by disjoint support. The hurdle and count submodels may use
+not identified by disjoint support. The zero-inflation and count submodels may use
 different covariate formulas (\code{model_formula}/\code{model_formula_zero}).
 The reported treatment effect is the coefficient from the conditional count
 component, on the log-rate scale, \strong{conditional on the response
@@ -19,13 +19,29 @@ coming from the count process, not the excess-zero-inflation mechanism}:
 it is not the effect on the unconditional mean \eqn{E[Y]}, which also
 depends on how treatment shifts the excess-zero probability, under the
 default \code{estimand = "conditional"}. \code{likelihood_tier = "full"}:
-Wald, gradient, and (bootstrap-calibrated) likelihood-ratio tests are
-available for the count submodel's treatment coefficient under that
-estimand; a plain score test is not exposed. \strong{Jackknife inference
+Wald, score, gradient, and (bootstrap-calibrated) likelihood-ratio tests
+are available for the count submodel's treatment coefficient under that
+estimand. \strong{Jackknife inference
 is not supported}: delete-one refits of this two-part mixture model are
 numerically unstable, so \code{compute_jackknife_estimate()} and related
 methods report explicit non-estimability rather than attempting
 delete-one refits.
+
+\strong{Data with no zeros.} A zero-inflated mixture needs zero counts:
+with none, the maximum-likelihood structural-zero probability is 0 (its
+logits diverge to \eqn{-\infty}) and the zero-inflation submodel is not
+identified. The constructor therefore stops with an error when the
+response has no zeros (as \code{pscl::zeroinfl()} does); use
+\code{\link[EDI:InferenceCountPoisson]{InferenceCountPoisson}} instead. \strong{Inside
+resampling} -- a nonparametric- or Bayesian-bootstrap replicate, or a
+parametric-bootstrap simulation, that happens to contain no zeros (common
+when the data have few) -- the replicate is \strong{not} dropped and does
+not error: it falls back to the non-inflated Poisson fit of the count
+part (the zero-inflation coefficients are fixed so that the structural-zero
+probability is effectively 0). That is the boundary value of the
+zero-inflated MLE, so the treatment coefficient is the Poisson
+regression's; dropping such replicates would bias the resampling
+distribution toward replicates that happen to contain zeros.
 
 \strong{Marginal (unconditional-mean) estimand.} Via
 \code{\link[EDI:InferenceMarginalEstimand]{set_estimand()}}, this class
@@ -42,23 +58,182 @@ class's conditional Wald inference. Only \code{"wald"}-type inference is
 available under a marginal estimand (no likelihood-ratio/score/gradient
 test, since the marginal quantity is a functional of the fitted
 parameters, not itself a likelihood).
+
+\strong{Omitted covariates.} When covariates that drive the outcome are
+left out of the formula (for example \code{~ 1}), the Poisson count part is
+overdispersed (in the calibration study's design, variance about twice the
+mean), so the model-based standard error is too small. The score, gradient
+and likelihood-ratio tests then reject a true null about 16-17\% of the time
+at a nominal 5\% level, at n = 50, 200 and 1000 alike. This is model
+misspecification, so it does not go away with more data. The Wald test,
+which uses a sandwich covariance, stays calibrated in this setting: prefer
+it, adjust for the prognostic covariates, or use
+\code{\link[EDI:InferenceCountZeroInflatedNegBin]{InferenceCountZeroInflatedNegBin}},
+which models the overdispersion.
+
+\strong{Aliased count-part covariates.} The count-part coefficients are
+learned from the subjects with a positive count: the zero counts inform them
+only through the mixture with the excess-zero part, which leaves a direction
+those subjects do not identify essentially flat (the fit used to wander along
+it, with no usable standard error). A count-part covariate can be aliased on
+those subjects (constant among them, or a linear combination of the intercept,
+the treatment and the covariates before it) even when it varies over the whole
+sample.
+Such a covariate has no identified count-part coefficient, so it is dropped
+from the count part before fitting, with one warning of class
+\code{edi_covariate_dropped_warning} naming it (silent inside resampling;
+every randomization, bootstrap and Bayesian-bootstrap refit applies the same
+rule to its own data). This is the same as what \code{\link[stats]{glm}} does:
+with its default \code{singular.ok = TRUE}, \code{glm} fits a singular design
+by leaving the aliased columns out of its pivoted QR decomposition and reports
+their coefficients as \code{NA} (with \code{singular.ok = FALSE} a singular fit
+is an error); the dropped count-part coefficients are likewise \code{NA} in
+this class's coefficient vector. As in \code{glm}, columns are checked in
+design order (intercept, treatment, then the covariates), and a column is
+dropped when it adds nothing given the columns kept before it. The treatment
+is never dropped: when it is itself aliased on those subjects (for example,
+all of them are in one arm), its count-part coefficient is not identified and
+the estimate is \code{NA}.
+
+\strong{Separated zero-inflation part.} The zero-inflation logit often has no
+finite maximum: some fitted zero-inflation probabilities run off to 0 or 1
+(for example no excess zeros in one arm), and the likelihood keeps rising
+along a flat ridge. The class then (i) also fits from
+\code{pscl::zeroinfl()}'s default start (a Poisson GLM for the count part, a
+logistic GLM of \eqn{1(y = 0)} for the zero part) with L-BFGS, and again
+from that start with its zero part multiplied by 10, and keeps the fit with
+the lowest negative log-likelihood, which also escapes an interior local
+maximum of the default start (see "Small samples" below for the limit of
+this); (ii) reports the zero-inflation coefficients as \code{NA} when a
+fitted zero-inflation probability is numerically 0 or 1, or the fit stopped on such a ridge, and says why once per
+object: when the ridge points only toward no inflation (every subject it
+drives to the boundary goes to probability 0, and no fitted zero-inflation
+probability exceeds 5\%; typical of data without excess zeros), with a
+message of class \code{edi_no_zero_inflation_message} ("no evidence of zero
+inflation"); otherwise (some subject pushed to a structural zero, or sizeable
+inflation next to subjects pushed to 0) with a warning of class
+\code{edi_zero_part_separation_warning} (a subclass of
+\code{edi_logistic_separation_warning}); in both cases the count-part
+treatment estimate is kept, since the count part is identified in the ridge
+limit; and (iii) never warm-starts a randomization, bootstrap or
+parametric-bootstrap refit from a full-data fit whose zero part is on the
+ridge (a fitted zero-inflation logit of 10 or more in absolute value): such a
+refit could not move its zero part and stopped below the maximum, so it is
+cold-started like a fresh fit (v1.0.6-TODO-30, v1.0.6-TODO-152).
+
+\strong{Small samples with covariates in the zero-inflation formula.} At
+small \eqn{n} with continuous covariates in \code{model_formula_zero} (the
+default, which copies \code{model_formula}), the ZIP maximum-likelihood
+estimate often does not exist: the likelihood is highest on a separated
+zero-part ridge, where the zero-inflation part sorts some zeros away from
+every positive count, and it can also have several interior local maxima.
+EDI tries several starts and warns
+(\code{edi_zero_part_separation_warning}) when the fit reaches the ridge, but
+some fits can still stop at a lower interior local maximum without any
+warning: about 41 of 602 unflagged fits in a 1,197-dataset simulation sweep
+(\eqn{n} = 24 to 400). \code{pscl::zeroinfl()} stops at the same kind of
+point, so agreement with pscl does not rule this out. On a ridge the
+count-part treatment estimate is only weakly defined: different ridges give
+different limits. In this setting use a treatment-only zero-inflation
+formula, \code{model_formula_zero = ~ 1} (the zero part always includes the
+treatment, so this fits an intercept and the treatment), and keep the
+covariates in the count part (v1.0.6-TODO-232).
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab subjects \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{jackknife} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{score} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{lik_ratio} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{gradient} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{lik_ratio_bartlett_approx} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{lik_ratio_bartlett_exact} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{param_boot} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{param_boot_direct} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{bootstrap} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{bayes_boot} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab unknown \tab subjects \tab mixture \tab unknown \tab [SelfLiang1987]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with order \emph{unknown}: no rate is known for this class and procedure, so none is
+claimed; the cited works describe the non-standard limit, not a rate. Expect a small-sample
+excess of unquantified size.
+
+Regularity \emph{mixture}: the mixing probability can sit on the boundary and the information can be singular.
+
+The procedure list is by declared capability; an object can still report a procedure
+(for example a Bartlett correction) as unavailable through \code{get_supported_testing_types()}.
+
+Design-specific differences from the table:
+\itemize{
+\item On any design with unequal allocation (\code{prob_T} not 0.5), for \code{wald}, \code{jackknife}, \code{score}, \code{lik_ratio}, \code{gradient}, \code{lik_ratio_bartlett_approx}, \code{lik_ratio_bartlett_exact}, \code{param_boot}, \code{param_boot_direct}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the size of the smaller arm.
+\item On \code{DesignFixedBlockedCluster}, \code{DesignFixedCluster}, for \code{wald}, \code{jackknife}, \code{score}, \code{lik_ratio}, \code{gradient}, \code{lik_ratio_bartlett_approx}, \code{lik_ratio_bartlett_exact}, \code{param_boot}, \code{param_boot_direct}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the number of clusters.
+}
+}
+
+\section{Blocking designs}{
+
+On a blocking design
+(\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} and relatives)
+the regression-type inference classes do \emph{not} add block fixed effects
+(or block-by-treatment interactions) automatically: the model uses only the
+covariate matrix. Whether the blocks enter the regression therefore depends
+on how they were supplied: not at all with \code{m=}; as dummies when the
+blocking column is a factor/character (or few-level integer) covariate; as a
+single linear term when it is numeric. Randomization, bootstrap and
+jackknife inference are block-aware regardless; only the model-based
+(asymptotic, likelihood) path ignores the blocks.
+
+When the proportion treated is the same in every block, the pooled
+treatment estimate of a linear model is unbiased and its model-based SE is
+conservative (it is inflated by the block variation it fails to remove), at a
+cost in power. If the proportion treated differs across blocks (for example
+\code{equal_block_sizes = FALSE} with very small blocks and an extreme
+\code{prob_T}, where per-block rounding changes the allocation, or a
+user-supplied \code{m}), the pooled treated-vs-control comparison is
+confounded by block (Simpson's paradox) and can be biased; then include the
+blocking covariate(s) explicitly as factor covariates. For non-linear models
+(GLM, ordinal, survival) omitting blocks changes the estimand to a
+block-marginal effect. See \code{DesignFixedBlocking}.
+}
+
 \examples{
-\donttest{
-seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'count')
-for (i in 1:10) {
+seq_des = DesignSeqOneByOneBernoulli$new(n = 30, response_type = 'count')
+for (i in 1:30) {
   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
 }
-seq_des$add_all_subject_responses(rpois(10, 2))
-inf = InferenceCountZeroInflatedPoisson$new(seq_des)
+# about 30\% structural zeros in both arms, so the zero part is identified
+y = rpois(30, 3)
+y[rbinom(30, 1, 0.3) == 1] = 0L
+y[1:2] = 0L # a zero-inflated model needs zero counts
+seq_des$add_all_subject_responses(y)
+inf = InferenceCountZeroInflatedPoisson$new(seq_des, model_formula_zero = ~ 1)
 inf$compute_estimate()
-}
 }
 \references{
 Lambert, D. (1992). "Zero-Inflated Poisson Regression, with an
   Application to Defects in Manufacturing." \emph{Technometrics}, 34(1),
   1-14, \doi{10.2307/1269547}, for the zero-inflated count-model
   framework.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[SelfLiang1987] Self, S. G., and Liang, K.-Y. (1987). "Asymptotic Properties of Maximum Likelihood Estimators and Likelihood Ratio Tests under Nonstandard Conditions." \emph{Journal of the American Statistical Association}, 82(398), 605-610.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 \code{\link[EDI:InferenceCountPoisson]{InferenceCountPoisson}} for
@@ -135,7 +310,6 @@ Lambert, D. (1992). "Zero-Inflated Poisson Regression, with an
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_last_param_bootstrap_diagnostics()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_last_param_bootstrap_estimate_diagnostics()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_mod()</code></li>
-  <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_summary()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_supported_bayesian_bootstrap_ci_types()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_supported_bayesian_bootstrap_pval_types()</code></li>
   <li><code>InferenceCountZeroAugmentedPoissonAbstract$get_supported_bootstrap_ci_types()</code></li>
@@ -155,20 +329,26 @@ Lambert, D. (1992). "Zero-Inflated Poisson Regression, with an
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -191,6 +371,7 @@ Lambert, D. (1992). "Zero-Inflated Poisson Regression, with an
   model_formula_zero = NULL,
   use_rcpp = TRUE,
   verbose = FALSE,
+  smart_cold_start_default = NULL,
   optimization_alg = NULL
 )}
     \if{html}{\out{</div>}}
@@ -201,10 +382,16 @@ Lambert, D. (1992). "Zero-Inflated Poisson Regression, with an
       \item{\code{des_obj}}{A completed \code{Design} object with a count response.}
       \item{\code{model_formula}}{Optional formula for the count submodel.}
       \item{\code{model_formula_zero}}{Formula for the zero-inflation submodel. If
-\code{NULL} (default), it uses the same formula as \code{model_formula}.}
+\code{NULL} (default), it uses the same formula as \code{model_formula}.
+The treatment is always included. At small \eqn{n} with continuous
+covariates here the maximum-likelihood estimate often does not exist,
+and a fit can stop at an interior local maximum without a warning;
+prefer \code{~ 1} (treatment only) there (see "Small samples with
+covariates in the zero-inflation formula" in the class Details).}
       \item{\code{use_rcpp}}{Logical. If \code{TRUE} (default), use our internal Rcpp
 implementation. If \code{FALSE}, use \pkg{glmmTMB}.}
       \item{\code{verbose}}{Whether to print progress messages.}
+      \item{\code{smart_cold_start_default}}{Whether to use smart cold start values.}
       \item{\code{optimization_alg}}{Optimization algorithm. Default is dispatched via policy.}
     }
     \if{html}{\out{</div>}}
@@ -246,8 +433,14 @@ resampling paths.}
 \if{latex}{\out{\hypertarget{method-InferenceCountZeroInflatedPoisson-compute_asymp_confidence_interval}{}}}
 \subsection{\code{InferenceCountZeroInflatedPoisson$compute_asymp_confidence_interval()}}{
   Asymptotic confidence interval. Under the conditional
-  estimand, delegates to the shared zero-augmented count-model Wald/
-  bootstrap-fallback contract; under a marginal estimand, the
+  estimand, the interval of the test chosen with \code{set_testing_type()}:
+  score, gradient, likelihood-ratio and Bartlett-corrected
+  likelihood-ratio give the same interval as the matching
+  \code{compute_<type>_confidence_interval()} (before 1.0.6 every type
+  returned Wald, v1.0.6-TODO-413); the default Wald interval is \code{NA},
+  with the reason recorded and an \code{edi_wald_unavailable_warning}, when
+  the model standard error is unavailable (no bootstrap is substituted,
+  v1.0.6-TODO-380). Under a marginal estimand (Wald only), the
   delta-method interval computed by \code{compute_estimate()}. Calls
   \code{self$compute_estimate()} first (not \code{private$shared()}
   directly) so the estimand-aware cache is always current regardless

@@ -14,12 +14,12 @@ InferenceAsymp = R6::R6Class("InferenceAsymp",
 		#'   the estimate. Likelihood-backed subclasses may override the dispatch; see
 		#'   \code{\link[EDI:InferenceAsympLik]{InferenceAsympLik}}.
 		#'
-		#' @param alpha  				Significance level 1 - \code{alpha}. Default 0.05.
+		#' @param alpha  				Significance level; the interval has confidence level 1 - \code{alpha}. Default 0.05.
 		#'
 		#' @return 	A confidence interval.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$compute_wald_confidence_interval_impl(alpha)
 		},
@@ -35,7 +35,7 @@ InferenceAsymp = R6::R6Class("InferenceAsymp",
 		#' @return 	The asymptotic p-value.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$compute_wald_two_sided_pval_impl(delta)
 		},
@@ -85,7 +85,7 @@ InferenceAsymp = R6::R6Class("InferenceAsymp",
 		#' @param alpha Significance level. Default 0.05.
 		compute_wald_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$compute_wald_confidence_interval_impl(alpha)
 		},
@@ -106,48 +106,6 @@ InferenceAsymp = R6::R6Class("InferenceAsymp",
 		get_mod = function(){
 			if (is.null(private$cached_mod)) self$compute_estimate()
 			private$cached_mod
-		},
-			#' @description Prints a summary of the model from the last call that produced the
-			#' treatment estimate and SE.
-			get_summary = function(){
-				if (is.null(private$cached_mod) || is.null(private$cached_values$summary_table)) {
-					tryCatch(
-						self$compute_estimate(estimate_only = FALSE),
-						error = function(e) tryCatch(self$compute_estimate(), error = function(e2) NULL)
-					)
-				}
-				mod = self$get_mod()
-				if (is.null(mod)) {
-					cat("No model available (call compute_estimate() first).\n")
-					return(invisible(NULL))
-				}
-				fallback = private$cached_values$model_fit_fallback
-				if (is.list(fallback) && isTRUE(fallback$used)) {
-					cat("Model fit fallback: ", fallback$fitted_model, "\n", sep = "")
-					if (!is.null(fallback$requested_model)) {
-						cat("Requested model: ", fallback$requested_model, "\n", sep = "")
-					}
-					if (!is.null(fallback$reason)) {
-						cat("Fallback reason: ", fallback$reason, "\n", sep = "")
-					}
-					if (length(fallback$omitted_conditional %||% character(0))) {
-						cat("Omitted conditional covariates: ", paste(fallback$omitted_conditional, collapse = ", "), "\n", sep = "")
-					}
-					if (length(fallback$omitted_auxiliary %||% character(0))) {
-						cat("Omitted auxiliary covariates: ", paste(fallback$omitted_auxiliary, collapse = ", "), "\n", sep = "")
-					}
-					cat("Omitted coefficient rows are shown as NA because those terms were not included in the fallback fit.\n")
-				}
-				if (identical(class(mod), "list")) {
-					if (!is.null(private$cached_values$summary_table)) {
-						print(private$cached_values$summary_table)
-				} else {
-					print(mod)
-				}
-			} else {
-				print(summary(mod))
-			}
-			invisible(NULL)
 		}
 	),
 	private = list(
@@ -169,6 +127,7 @@ InferenceAsymp = R6::R6Class("InferenceAsymp",
 		compute_wald_confidence_interval_impl = function(alpha){
 			est = self$compute_estimate()
 			se = private$get_standard_error()
+			edi_warn_cluster_independence_once(self, private, "wald")
 			df = private$get_degrees_of_freedom()
 			
 			if (length(est) != 1L || length(se) != 1L) return(c(NA_real_, NA_real_))
@@ -183,6 +142,7 @@ InferenceAsymp = R6::R6Class("InferenceAsymp",
 		compute_wald_two_sided_pval_impl = function(delta){
 			est = self$compute_estimate()
 			se = private$get_standard_error()
+			edi_warn_cluster_independence_once(self, private, "wald")
 			df = private$get_degrees_of_freedom()
 			
 			if (length(est) != 1L || length(se) != 1L) return(NA_real_)
@@ -205,12 +165,16 @@ InferenceAsymp = R6::R6Class("InferenceAsymp",
 		load_bootstrap_sample_into_worker = function(worker_state, indices){
 			private$load_bootstrap_sample_into_design_backed_worker(worker_state, indices)
 		},
+		# v1.0.6-TODO-230: a ratio estimand's degenerate subsampling / m-out-of-n draw is NaN
+		# (unusable); a no-op for every other class and operation.
 		compute_bootstrap_worker_estimate = function(worker_state){
-			private$compute_bootstrap_worker_estimate_via_compute_treatment_estimate(worker_state)
+			edi_mark_degenerate_resampling_worker_draw(self, private,
+				private$compute_bootstrap_worker_estimate_via_compute_treatment_estimate(worker_state), worker_state)
 		},
 		
 		# Shared helpers for normal/t tests
 		compute_z_or_t_ci_from_s_and_df = function(alpha){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			beta_hat_T = private$cached_values$beta_hat_T
 			s_beta_hat_T = private$cached_values$s_beta_hat_T
 			df = private$cached_values$df
@@ -225,6 +189,7 @@ InferenceAsymp = R6::R6Class("InferenceAsymp",
 			ci
 		},
 		compute_z_or_t_two_sided_pval_from_s_and_df = function(delta){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			beta_hat_T = private$cached_values$beta_hat_T
 			s_beta_hat_T = private$cached_values$s_beta_hat_T
 			df = private$cached_values$df

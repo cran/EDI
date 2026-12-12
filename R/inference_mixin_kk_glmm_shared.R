@@ -73,7 +73,7 @@ InferenceMixinKKGLMMShared = list(
 		},
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			if (!identical(self$get_testing_type(), "wald")) {
 				return(super$compute_asymp_confidence_interval(alpha = alpha))
@@ -83,7 +83,7 @@ InferenceMixinKKGLMMShared = list(
 		},
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			if (!identical(self$get_testing_type(), "wald")) {
 				return(super$compute_asymp_two_sided_pval(delta = delta))
@@ -166,10 +166,15 @@ InferenceMixinKKGLMMShared = list(
 			}
 			candidates
 		},
+		# v1.0.6-TODO-220 (2): the SE of the Wald CI / p-value of compute_asymp_*()
+		# (one source of truth). It used to come from the likelihood-test spec's
+		# information, which is not the Wald SE: InferenceContinKKGLMM's spec
+		# zeroes the beta x variance-parameter blocks for the score test
+		# (v1.0.5 TODO-167) while the Wald SE inverts the full observed Hessian
+		# (4.5% apart near sigma_b = 0), and InferenceCountKKGLMM's Wald SE is
+		# raised to the jackknife SE when that is larger (up to 26% apart).
 		get_standard_error = function(){
 			private$shared(estimate_only = FALSE)
-			se = private$compute_standard_error_from_information_matrix()
-			if (is.finite(se)) return(se)
 			private$cached_values$s_beta_hat_T
 		},
 		get_degrees_of_freedom = function(){
@@ -215,7 +220,7 @@ InferenceMixinKKGLMMShared = list(
 			if (!check_package_installed("glmmTMB")){
 				return(NULL)
 			}
-			glmm_control = glmmTMB::glmmTMBControl(parallel = self$num_cores)
+			glmm_control = glmmTMB::glmmTMBControl(parallel = 1L) # one TMB thread: core-count invariance (v1.0.6-TODO-62)
 			y_dat = private$y
 			if (identical(private$glmm_response_type(), "ordinal")) {
 				y_dat = ordered(y_dat, levels = sort(unique(y_dat)))
@@ -270,7 +275,7 @@ InferenceMixinKKGLMMShared = list(
 			)
 			fixed_terms = setdiff(colnames(dat), c("y", "group_id", ".bootstrap_weight__"))
 			glmm_formula = stats::as.formula(paste("y ~", paste(c(fixed_terms, "(1 | group_id)"), collapse = " + ")))
-			glmm_control = glmmTMB::glmmTMBControl(parallel = self$num_cores)
+			glmm_control = glmmTMB::glmmTMBControl(parallel = 1L) # one TMB thread: core-count invariance (v1.0.6-TODO-62)
 			tryCatch({
 				utils::capture.output(mod <- suppressMessages(suppressWarnings(
 					glmmTMB::glmmTMB(

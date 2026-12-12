@@ -10,8 +10,8 @@
 #' special case of blocking with block size 2), which guarantees exact covariate balance
 #' within every pair (up to the matching algorithm's distance metric) while preserving
 #' randomization-based inference validity, in contrast to
-#' \code{\link[EDI:DesignFixedGreedyDOptimal]{DesignFixedGreedyDOptimal}}, which balance the
-#' covariates in aggregate via an optimality criterion but do not guarantee pairwise
+#' \code{\link[EDI:DesignFixedGreedyDOptimal]{DesignFixedGreedyDOptimal}}, which balances the
+#' covariates in aggregate via an optimality criterion but does not guarantee pairwise
 #' closeness of any two subjects.
 #'
 #' @details
@@ -19,9 +19,9 @@
 #' \code{draw_ws_raw()}/\code{assign_w_to_all_subjects()}, via
 #' \code{private$ensure_matching_structure_computed()}) by
 #' \code{compute_binary_match_structure()}, which forms an \eqn{n \times n} pairwise
-#' distance matrix — squared Mahalanobis distance if \code{mahal_match = TRUE} (the
+#' distance matrix — Mahalanobis distance if \code{mahal_match = TRUE} (the
 #' default; using the sample covariance of the covariates, ridge-regularized if singular),
-#' or squared Euclidean distance otherwise — and solves the minimum-weight non-bipartite
+#' or Euclidean distance otherwise — and solves the minimum-weight non-bipartite
 #' perfect matching on that distance matrix via \code{\link[nbpMatching]{nonbimatch}}
 #' (\pkg{nbpMatching}, a Suggests-only dependency; loading is deferred until matching is
 #' actually needed, so pre-computed \code{w} vectors injected via \code{m} never require
@@ -36,16 +36,17 @@
 #' which of its two members is treated (an independent fair coin flip per pair per
 #' replicate, using a splitmix64-seeded Mersenne Twister per replicate column for
 #' reproducible parallel draws); this guarantees exactly \eqn{n/2} treated subjects
-#' overall (only \code{prob_T = 0.5} is supported; the constructor errors otherwise).
+#' overall (allocation is always 1:1; there is no \code{prob_T} argument).
 #' Passing a pre-computed \code{m} to the constructor supplies the matched-pair structure
 #' directly (each pair ID occurring in exactly 2 rows), bypassing the matching
 #' computation entirely while keeping the same within-pair randomization.
 #'
-#' \strong{No-covariate fallback.} If no covariates are available at draw time
-#' (\code{private$m} is \code{NULL}, e.g. matching hasn't run and no explicit \code{m} was
-#' supplied), \code{draw_ws_raw()} falls back to an unmatched balanced complete
-#' randomization (a uniformly random permutation of \eqn{n/2} ones and \eqn{n/2} zeros),
-#' since there is no covariate information to match on.
+#' \strong{No covariates.} Matching needs covariates or an explicit pairing. If the
+#' covariate matrix has no columns and no \code{m} was supplied, the first
+#' \code{assign_w_to_all_subjects()} or \code{draw_ws_according_to_design()} call errors
+#' with "no covariates provided to run the binary matching algorithm"; the design does
+#' not fall back to unmatched complete randomization. With an explicit \code{m}, no
+#' covariates are needed.
 #'
 #' \strong{Batch pregeneration.} \code{draw_binary_match_assignments_cpp()}'s output is
 #' trusted unvalidated -- it guarantees exactly \code{n x r} valid \eqn{\{0,1\}} columns
@@ -63,9 +64,11 @@
 #'   \href{https://en.wikipedia.org/wiki/Mahalanobis_distance}{Mahalanobis distance} for
 #'   orientation.
 #' @examples
+#' if (requireNamespace("nbpMatching", quietly = TRUE)) {
 #' des = DesignFixedBinaryMatch$new(n = 10, response_type = 'continuous')
 #' des$add_all_subjects_to_experiment(data.frame(x1 = rnorm(10)))
 #' des$assign_w_to_all_subjects()
+#' }
 #' @export
 DesignFixedBinaryMatch = define_design_class(
 	classname = "DesignFixedBinaryMatch",
@@ -97,16 +100,26 @@ DesignFixedBinaryMatch = define_design_class(
 		#'   experimental design. Matching itself is deferred until the first draw (see
 		#'   class documentation); this constructor only records configuration and,
 		#'   if \code{m} is supplied, installs the explicit pairing immediately.
+		#'   There is no \code{prob_T} argument: allocation is always 1:1
+		#'   (\code{prob_T = 0.5}) because each matched pair gets one treated and one control subject.
 		#'
 		#' @param response_type 	The data type of response values.
-		#' @param prob_T  The probability of the treatment assignment. Must be 0.5,
-		#'   since within-pair randomization only supports an even 1-treated/1-control
-		#'   split per pair.
-		#' @param mahal_match 	Match using squared Mahalanobis distance (accounting for
-		#'   covariate correlation/scale) if \code{TRUE} (default), else squared
+		#' @param mahal_match 	Match using Mahalanobis distance (accounting for
+		#'   covariate correlation/scale) if \code{TRUE} (default), else
 		#'   Euclidean distance on the raw covariate matrix.
+		#' @param match_objective Matching objective. \code{"distance"} (default)
+		#'   minimizes the total unsquared distance, as \pkg{nbpMatching} does;
+		#'   \code{"squared_distance"} reproduces EDI through version 1.0.4. The
+		#'   default changed in 1.0.5 and alters about 22\% of matched pairs
+		#'   relative to 1.0.x (measured at n = 1000, p = 4), so seeded designs and
+		#'   their downstream results differ from earlier versions.
 		#' @param include_is_missing_as_a_new_feature  Flag for missingness indicators.
-		#' @param n  		The sample size.
+		#' @param n The sample size. If \code{NULL} (default), \code{n} is set to
+		#'   \code{nrow(X_all)} when the subjects are added with
+		#'   \code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+		#'   \code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+		#'   (a covariate-free design such as iBCRD or Bernoulli can then assign without
+		#'   \code{X}).
 		#' @param m Optional integer vector of explicit matched-pair identifiers, one per
 		#'   subject. If supplied, `n` must also be supplied, `length(m)` must equal `n`,
 		#'   all values must be positive, and each pair ID must occur exactly twice.
@@ -120,8 +133,8 @@ DesignFixedBinaryMatch = define_design_class(
 		#'
 		initialize = function(
 				response_type,
-				prob_T = 0.5,
 				mahal_match = TRUE,
+				match_objective = c("distance", "squared_distance"),
 				include_is_missing_as_a_new_feature = TRUE,
 				n = NULL,
 				m = NULL,
@@ -130,10 +143,8 @@ DesignFixedBinaryMatch = define_design_class(
 				design_formula = ~ .,
 				seed = NULL
 				) {
+				match_objective = match.arg(match_objective)
 				if (should_run_asserts()) {
-					if (prob_T != 0.5){
-						stop("Binary match designs only support even treatment allocation (prob_T = 0.5)")
-					}
 					if (!is.null(m)) {
 						if (is.null(n)) {
 							stop("When supplying m to DesignFixedBinaryMatch$new(), n must also be supplied.")
@@ -145,10 +156,11 @@ DesignFixedBinaryMatch = define_design_class(
 					# nbpMatching availability is checked lazily in ensure_matching_structure_computed
 					# so that workers using pre-computed w vectors never load it unnecessarily.
 				}
-				super$initialize(response_type, prob_T, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)
+				super$initialize(response_type, 0.5, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)
 				private$blocking_capable = TRUE
 				private$matching_capable = TRUE
 				private$mahal_match = mahal_match
+				private$match_objective = match_objective
 				private$uses_covariates = TRUE
 				if (!is.null(m)) {
 					self$set_m(m)
@@ -167,12 +179,14 @@ DesignFixedBinaryMatch = define_design_class(
 		#'   supplied, it is used directly as the treatment allocation instead of drawing
 		#'   a fresh within-pair-randomized allocation.
 		assign_w_to_all_subjects = function(w_precomputed = NULL){
+			private$assert_n_known_for_assignment() # v1.0.6-TODO-298
 			private$ensure_matching_structure_computed()
 			super$assign_w_to_all_subjects(w_precomputed)
 		}
 	),
 	private = list(
 		mahal_match = NULL,
+		match_objective = NULL,
 		bms = NULL,
 		draw_ws_raw = function(r = 100){
 			private$maybe_set_seed()
@@ -181,6 +195,7 @@ DesignFixedBinaryMatch = define_design_class(
 				self$assert_all_subjects_arrived()
 			}
 			private$ensure_matching_structure_computed()
+			private$sync_binary_match_structure_with_m()
 			n = self$get_n()
 			if (is.null(private$m)){
 				# No covariates: fall back to BCRD
@@ -204,12 +219,16 @@ DesignFixedBinaryMatch = define_design_class(
 		},
 			ensure_matching_structure_computed = function(){
 				n = self$get_n()
+				private$ensure_model_matrix_current()
 				if (is.null(private$bms)) {
 					if (is.null(private$X) || ncol(private$X) == 0) {
 						stop("no covariates provided to run the binary matching algorithm")
 					}
 					X = private$X[1:n, , drop = FALSE]
-					private$bms = compute_binary_match_structure(X, mahal_match = private$mahal_match)
+					private$bms = compute_binary_match_structure(
+						X, mahal_match = private$mahal_match,
+						match_objective = private$match_objective
+					)
 					# Build pair-ID vector m where m[i] = pair index for subject i
 					m_vec = integer(n)
 					pairs = private$bms$indicies_pairs
@@ -239,6 +258,44 @@ DesignFixedBinaryMatch = define_design_class(
 				private$bms = list(indicies_pairs = pairs)
 				private$reset_matching_caches()
 				invisible(NULL)
+			},
+			# Bootstrap-randomization replay (2026-10-23, TODO-18 C1 finding): the
+			# resampling machinery installs the resampled pair ids `m_vec_b` as
+			# private$m on a duplicated design, but the duplicated private$bms still
+			# holds the ORIGINAL sample's row pairs. Drawing from that stale bms
+			# randomized within pairs of the wrong rows, so a resampled pair could get
+			# 0 or 2 treated subjects (NA pair differences; KK robust regression then
+			# returned an identically 0 null distribution). Rebuild bms from private$m
+			# whenever bms is not a partition of 1..n into m-consistent pairs.
+			sync_binary_match_structure_with_m = function(){
+				m_vec = private$m
+				if (is.null(m_vec)) return(invisible(NULL))
+				m_vec = as.integer(m_vec)
+				n = length(m_vec)
+				pairs = private$bms$indicies_pairs
+				consistent = !is.null(pairs) && is.matrix(pairs) && ncol(pairs) == 2L &&
+					2L * nrow(pairs) == n && n > 0L &&
+					all(pairs >= 1L & pairs <= n) && !anyDuplicated(as.vector(pairs)) &&
+					all(m_vec[pairs[, 1L]] == m_vec[pairs[, 2L]])
+				if (isTRUE(consistent)) return(invisible(NULL))
+				if (anyNA(m_vec) || any(tabulate(match(m_vec, unique(m_vec))) != 2L)) {
+					stop("DesignFixedBinaryMatch: private$m does not define matched pairs (each id exactly twice); cannot draw within-pair assignments.")
+				}
+				pair_ids = sort(unique(m_vec))
+				private$bms = list(indicies_pairs = t(vapply(pair_ids, function(pid) which(m_vec == pid), integer(2L))))
+				invisible(NULL)
 			}
 		)
 	)
+
+#' @R6method DesignFixedBinaryMatch$get_matching_cluster_ids
+#' @description Cluster ids implied by the matching: the two members of matched
+#'   pair \code{k} share id \code{k}, and every unmatched (reservoir) subject gets
+#'   its own singleton id, numbered after the largest pair id. Use these ids
+#'   wherever pair membership is needed, for example to cluster standard errors
+#'   or to cross-check a matched-pairs analysis outside EDI.
+#' @param m_vec Optional integer match vector, one entry per subject: the pair id,
+#'   or \code{0} / \code{NA} for an unmatched subject. Defaults to this design's
+#'   own match vector.
+#' @return An integer vector of length \code{n}.
+NULL

@@ -15,17 +15,26 @@
 #' within-pair correlation induced by matching. \eqn{\beta_T} is a log-rate
 #' (log relative risk) treatment effect: \eqn{\exp(\hat\beta_T)} is the
 #' estimated rate ratio. The random effect is integrated out of the marginal
-#' likelihood by adaptive Gauss-Hermite quadrature rather than a Laplace
-#' approximation.
+#' likelihood by (non-adaptive) Gauss-Hermite quadrature with 60 fixed nodes
+#' rather than a Laplace approximation.
 #'
 #' \strong{Likelihood tier.} \code{likelihood_tier = "full"}: both Wald
-#' (model-based standard error) and likelihood-ratio testing types are
-#' available. Because the GLMM likelihood alone does not encode the KK design's
-#' matched-pair randomization structure, the likelihood-ratio CI/p-value are
-#' conservatively widened/calibrated against the design-aware Wald result (see
-#' \code{compute_lik_ratio_confidence_interval()}/
-#' \code{compute_lik_ratio_two_sided_pval()}) so the model-based test is never
-#' anti-conservative relative to the design.
+#' (see \strong{Wald standard error} below) and likelihood-ratio testing types are
+#' available. The likelihood-ratio, score and gradient CIs/p-values are the
+#' GLMM's own model-based tests, as in the other KK GLMM classes; they are not
+#' widened against the Wald result (before 1.0.5 each reported the larger
+#' p-value / wider interval of the model test and the Wald test).
+#'
+#' \strong{Wald standard error.} The model standard error is from the inverse
+#' of the observed information (the negative Hessian of the quadrature
+#' marginal log-likelihood in \eqn{(\beta, \log\sigma_b)} at the MLE; with
+#' \code{use_rcpp = FALSE}, \pkg{glmmTMB}'s). Outside resampling it is then
+#' replaced by the delete-one jackknife standard error (automatic unit) when
+#' that is larger, so the Wald standard error is the larger of the two (on
+#' three simulated n = 60 KK14 fits 9\% to 26\% above the model value). The same
+#' standard error is used by every Wald interval and p-value
+#' (\code{compute_asymp_*()} and \code{compute_wald_*()}) and by
+#' \code{InferenceSuite}'s \code{se} column.
 #'
 #' \strong{Assumptions.} Count response modeled as conditionally Poisson given
 #' the random intercept (equidispersion conditional on \eqn{b_i}); pair-level
@@ -51,17 +60,22 @@
 #' inf = InferenceCountKKGLMM$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceCountKKGLMM")
 #' @export
 InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 	inherit = Inference,
 	# 2026-08-19 (fix_inference_hierarchy.md "KK And IVWC Estimators", "Migrate
 	# KK GEE and GLMM classes"): flipped from the hybrid `inherit =
 	# InferenceParamBootstrap` state, same fix as InferenceContinKKGLMM above.
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "KKGLMM"),
-	# capabilities = "likelihood_ratio" is required explicitly -- same
-	# rationale as every class composing ParametricLikelihoodBootstrap
-	# directly (bypassing StandardModelCache) this stretch.
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"KKGLMM"
+	),
+	metadata = list(likelihood_tier = "full"),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as
 		# every other count KK migration this stretch.
@@ -145,7 +159,8 @@ InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 		},
 		#' @description Wald confidence interval for the treatment log-rate coefficient:
 		#'   \eqn{\hat\beta_T \pm t_{1-\alpha/2,\,df}\cdot \hat{se}(\hat\beta_T)}, using the
-		#'   model-based GLMM standard error. See
+		#'   Wald standard error described in the class details (the larger of the
+		#'   model-based and delete-one jackknife standard errors). See
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared contract.
 		#' @param alpha The confidence level in the computed confidence interval is 1 -
 		#'   \code{alpha}. The default is 0.05.
@@ -155,7 +170,9 @@ InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
 		},
 		#' @description Two-sided Wald p-value for \eqn{H_0: \beta_T = \code{delta}} vs.
-		#'   \eqn{H_1: \beta_T \neq \code{delta}}, using the model-based GLMM standard error.
+		#'   \eqn{H_1: \beta_T \neq \code{delta}}, using the Wald standard error described in
+		#'   the class details (the larger of the model-based and delete-one jackknife
+		#'   standard errors).
 		#' @param delta The null value of \eqn{\beta_T} to test against; 0 (the default) tests for
 		#'   any treatment effect at all.
 		#' @return Numeric scalar p-value in \eqn{[0, 1]}.
@@ -165,54 +182,48 @@ InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 		},
 		#' @description Likelihood-ratio confidence interval for the treatment log-rate
 		#'   coefficient, inverting the GLMM's profile likelihood-ratio test against
-		#'   \eqn{\chi^2_1}. Because the GLMM likelihood does not itself account for the KK
-		#'   matched-pair design's randomization structure, this interval is conservatively
-		#'   widened to be at least as wide as the design-aware Wald interval
-		#'   (\code{compute_wald_confidence_interval()}) via \code{.conservative_kk_onelik_ci()} --
-		#'   guarding against the model-based interval being anti-conservative relative to the
-		#'   design.
+		#'   \eqn{\chi^2_1}.
 		#' @param alpha The confidence level in the computed confidence interval is 1 -
 		#'   \code{alpha}. The default is 0.05.
 		#' @return A length-2 numeric vector \code{c(lower, upper)} on the log-rate scale.
 		compute_lik_ratio_confidence_interval = function(alpha = 0.05){
-			ci_model = self$compute_lik_ratio_confidence_interval_generic(alpha = alpha)
-			ci_design = self$compute_wald_confidence_interval(alpha = alpha)
-			.conservative_kk_onelik_ci(ci_model, ci_design, alpha = alpha)
+			self$compute_lik_ratio_confidence_interval_generic(alpha = alpha)
 		},
 		#' @description Two-sided likelihood-ratio p-value for \eqn{H_0: \beta_T = \code{delta}},
-		#'   from the GLMM's profile likelihood-ratio test referred to \eqn{\chi^2_1}. As with
-		#'   \code{compute_lik_ratio_confidence_interval()}, this is conservatively calibrated
-		#'   (via \code{.conservative_kk_onelik_pval()}) against the design-aware Wald p-value so
-		#'   the model-based test cannot be anti-conservative relative to the KK matched-pair
-		#'   design.
+		#'   from the GLMM's profile likelihood-ratio test referred to \eqn{\chi^2_1}.
 		#' @param delta The null value of \eqn{\beta_T} to test against; 0 (the default) tests for
 		#'   any treatment effect at all.
 		#' @return Numeric scalar p-value in \eqn{[0, 1]}.
 		compute_lik_ratio_two_sided_pval = function(delta = 0){
-			p_model = self$compute_lik_ratio_two_sided_pval_generic(delta = delta)
-			p_design = self$compute_wald_two_sided_pval(delta = delta)
-			.conservative_kk_onelik_pval(p_model, p_design)
+			self$compute_lik_ratio_two_sided_pval_generic(delta = delta)
 		},
-		#' @description Asymptotic confidence interval, dispatching to
-		#'   \code{compute_wald_confidence_interval()} or \code{compute_lik_ratio_confidence_interval()}
-		#'   depending on \code{self$get_testing_type()} (defaults to Wald if the testing type is
-		#'   neither). See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
+		#' @description Asymptotic confidence interval, dispatching on
+		#'   \code{self$get_testing_type()} to \code{compute_wald_confidence_interval()},
+		#'   \code{compute_lik_ratio_confidence_interval()}, or the score or gradient test
+		#'   inversion; any other testing type is an error. See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
 		#'   testing-type dispatch contract.
 		#' @param alpha The confidence level in the computed confidence interval is 1 -
 		#'   \code{alpha}. The default is 0.05.
 		#' @return A length-2 numeric vector \code{c(lower, upper)} on the log-rate scale.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
+			# TODO-121 / TODO-171: score, gradient and lik_ratio are the model's own
+			# tests, as in the sibling KK GLMM classes (no max with the Wald result).
 			switch(
 				self$get_testing_type(),
 				wald = self$compute_wald_confidence_interval(alpha = alpha),
 				lik_ratio = self$compute_lik_ratio_confidence_interval(alpha = alpha),
-				self$compute_wald_confidence_interval(alpha = alpha)
+				score = private$compute_score_confidence_interval_impl(alpha),
+				gradient = private$compute_gradient_confidence_interval_impl(alpha),
+				# v1.0.6-TODO-327: listed by get_supported_testing_types() but used to
+				# fall through to the stop() below.
+				lik_ratio_bartlett_approx = private$compute_lik_ratio_bartlett_approx_confidence_interval_impl(alpha),
+				stop("Unsupported testing_type for ", class(self)[1L], ": ", self$get_testing_type())
 			)
 		},
-		#' @description Asymptotic two-sided p-value, dispatching to
-		#'   \code{compute_wald_two_sided_pval()} or \code{compute_lik_ratio_two_sided_pval()}
-		#'   depending on \code{self$get_testing_type()} (defaults to Wald if the testing type is
-		#'   neither). See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
+		#' @description Asymptotic two-sided p-value, dispatching on
+		#'   \code{self$get_testing_type()} to \code{compute_wald_two_sided_pval()},
+		#'   \code{compute_lik_ratio_two_sided_pval()}, or the score or gradient test; any
+		#'   other testing type is an error. See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
 		#'   testing-type dispatch contract.
 		#' @param delta The null value of \eqn{\beta_T} to test against; 0 (the default) tests for
 		#'   any treatment effect at all.
@@ -222,7 +233,10 @@ InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 				self$get_testing_type(),
 				wald = self$compute_wald_two_sided_pval(delta = delta),
 				lik_ratio = self$compute_lik_ratio_two_sided_pval(delta = delta),
-				self$compute_wald_two_sided_pval(delta = delta)
+				score = private$compute_score_two_sided_pval_impl(delta),
+				gradient = private$compute_gradient_two_sided_pval_impl(delta),
+				lik_ratio_bartlett_approx = private$compute_lik_ratio_bartlett_approx_two_sided_pval_impl(delta),
+				stop("Unsupported testing_type for ", class(self)[1L], ": ", self$get_testing_type())
 			)
 		}
 	),
@@ -253,7 +267,7 @@ InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 			# drop rows with zero or non-finite weight
 			ok = is.finite(row_weights) & row_weights > 0 & is.finite(as.numeric(private$y))
 			if (!any(ok)) return(NA_real_)
-			if (ncol(as.matrix(private$X)) > 0) {
+			if (ncol(as.matrix(private$get_X())) > 0) {
 				X_fit = private$create_design_matrix()
 			} else {
 				X_fit = cbind(`(Intercept)` = 1, w = private$w)
@@ -321,7 +335,7 @@ InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 			reservoir_idx = which(group_id == 0L)
 			if (length(reservoir_idx) > 0L)
 				group_id[reservoir_idx] = max(group_id) + seq_along(reservoir_idx)
-			if (ncol(as.matrix(private$X)) > 0){
+			if (ncol(as.matrix(private$get_X())) > 0){
 				X_fit = private$create_design_matrix()
 			} else {
 				X_fit = cbind(`(Intercept)` = 1, w = private$w)
@@ -384,7 +398,7 @@ InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 			reservoir_idx = which(group_id == 0L)
 			if (length(reservoir_idx) > 0L)
 				group_id[reservoir_idx] = max(group_id) + seq_along(reservoir_idx)
-			if (ncol(as.matrix(private$X)) > 0) {
+			if (ncol(as.matrix(private$get_X())) > 0) {
 				X_fit = private$create_design_matrix()
 			} else {
 				X_fit = cbind(`(Intercept)` = 1, w = private$w)
@@ -443,7 +457,7 @@ InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 						smart_cold_start = private$smart_cold_start_default,
 						j_T = j_treat - 1L,
 						estimate_only = FALSE,
-						n_gh = 20L,
+						n_gh = 60L,
 						maxit = 300L,
 						eps_g = 1e-6,
 						fixed_idx = j_treat,
@@ -459,16 +473,19 @@ InferenceCountKKGLMM = define_inference_class("InferenceCountKKGLMM",
 					as.numeric(get_poisson_glmm_score_cpp(X_fit, y, group_id, params))
 				},
 				observed_information = function(fit){
+					# TODO-121: get_poisson_glmm_hessian_cpp() returns the Hessian of the
+					# LOG-likelihood (negative definite); information is its negation. The
+					# un-negated matrix made the score test garbage (p .246 vs LR .028).
 					params = as.numeric(c(fit$b, fit$log_sigma))
-					as.matrix(get_poisson_glmm_hessian_cpp(X_fit, y, group_id, params))
+					-as.matrix(get_poisson_glmm_hessian_cpp(X_fit, y, group_id, params))
 				},
 				fisher_information = function(fit){
 					params = as.numeric(c(fit$b, fit$log_sigma))
-					as.matrix(get_poisson_glmm_hessian_cpp(X_fit, y, group_id, params))
+					-as.matrix(get_poisson_glmm_hessian_cpp(X_fit, y, group_id, params))
 				},
 				information = function(fit){
 					params = as.numeric(c(fit$b, fit$log_sigma))
-					as.matrix(get_poisson_glmm_hessian_cpp(X_fit, y, group_id, params))
+					-as.matrix(get_poisson_glmm_hessian_cpp(X_fit, y, group_id, params))
 				},
 				neg_loglik = function(fit){
 					as.numeric(fit$neg_loglik %||% fit$neg_ll)

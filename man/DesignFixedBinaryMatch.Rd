@@ -14,8 +14,8 @@ independently across pairs. This is the classical matched-pair randomized design
 special case of blocking with block size 2), which guarantees exact covariate balance
 within every pair (up to the matching algorithm's distance metric) while preserving
 randomization-based inference validity, in contrast to
-\code{\link[EDI:DesignFixedGreedyDOptimal]{DesignFixedGreedyDOptimal}}, which balance the
-covariates in aggregate via an optimality criterion but do not guarantee pairwise
+\code{\link[EDI:DesignFixedGreedyDOptimal]{DesignFixedGreedyDOptimal}}, which balances the
+covariates in aggregate via an optimality criterion but does not guarantee pairwise
 closeness of any two subjects.
 
 
@@ -23,9 +23,9 @@ closeness of any two subjects.
 \code{draw_ws_raw()}/\code{assign_w_to_all_subjects()}, via
 \code{private$ensure_matching_structure_computed()}) by
 \code{compute_binary_match_structure()}, which forms an \eqn{n \times n} pairwise
-distance matrix — squared Mahalanobis distance if \code{mahal_match = TRUE} (the
+distance matrix — Mahalanobis distance if \code{mahal_match = TRUE} (the
 default; using the sample covariance of the covariates, ridge-regularized if singular),
-or squared Euclidean distance otherwise — and solves the minimum-weight non-bipartite
+or Euclidean distance otherwise — and solves the minimum-weight non-bipartite
 perfect matching on that distance matrix via \code{\link[nbpMatching]{nonbimatch}}
 (\pkg{nbpMatching}, a Suggests-only dependency; loading is deferred until matching is
 actually needed, so pre-computed \code{w} vectors injected via \code{m} never require
@@ -40,16 +40,17 @@ explicitly reset via \code{set_m()}) and is not recomputed per draw.
 which of its two members is treated (an independent fair coin flip per pair per
 replicate, using a splitmix64-seeded Mersenne Twister per replicate column for
 reproducible parallel draws); this guarantees exactly \eqn{n/2} treated subjects
-overall (only \code{prob_T = 0.5} is supported; the constructor errors otherwise).
+overall (allocation is always 1:1; there is no \code{prob_T} argument).
 Passing a pre-computed \code{m} to the constructor supplies the matched-pair structure
 directly (each pair ID occurring in exactly 2 rows), bypassing the matching
 computation entirely while keeping the same within-pair randomization.
 
-\strong{No-covariate fallback.} If no covariates are available at draw time
-(\code{private$m} is \code{NULL}, e.g. matching hasn't run and no explicit \code{m} was
-supplied), \code{draw_ws_raw()} falls back to an unmatched balanced complete
-randomization (a uniformly random permutation of \eqn{n/2} ones and \eqn{n/2} zeros),
-since there is no covariate information to match on.
+\strong{No covariates.} Matching needs covariates or an explicit pairing. If the
+covariate matrix has no columns and no \code{m} was supplied, the first
+\code{assign_w_to_all_subjects()} or \code{draw_ws_according_to_design()} call errors
+with "no covariates provided to run the binary matching algorithm"; the design does
+not fall back to unmatched complete randomization. With an explicit \code{m}, no
+covariates are needed.
 
 \strong{Batch pregeneration.} \code{draw_binary_match_assignments_cpp()}'s output is
 trusted unvalidated -- it guarantees exactly \code{n x r} valid \eqn{\{0,1\}} columns
@@ -60,9 +61,11 @@ batch (amortizing the one-time \pkg{nbpMatching} matching cost across all replic
 of that cell) rather than recomputing the matching structure per replicate.
 }
 \examples{
+if (requireNamespace("nbpMatching", quietly = TRUE)) {
 des = DesignFixedBinaryMatch$new(n = 10, response_type = 'continuous')
 des$add_all_subjects_to_experiment(data.frame(x1 = rnorm(10)))
 des$assign_w_to_all_subjects()
+}
 }
 \references{
 Greevy, R., Lu, B., Silber, J. H., and Rosenbaum, P. (2004). "Optimal
@@ -83,6 +86,7 @@ Greevy, R., Lu, B., Silber, J. H., and Rosenbaum, P. (2004). "Optimal
     \item \href{#method-DesignFixedBinaryMatch-supports_batch_w_pregeneration}{\code{DesignFixedBinaryMatch$supports_batch_w_pregeneration()}}
     \item \href{#method-DesignFixedBinaryMatch-initialize}{\code{DesignFixedBinaryMatch$new()}}
     \item \href{#method-DesignFixedBinaryMatch-assign_w_to_all_subjects}{\code{DesignFixedBinaryMatch$assign_w_to_all_subjects()}}
+    \item \href{#method-DesignFixedBinaryMatch-get_matching_cluster_ids}{\code{DesignFixedBinaryMatch$get_matching_cluster_ids()}}
     \item \href{#method-DesignFixedBinaryMatch-clone}{\code{DesignFixedBinaryMatch$clone()}}
   }
 }
@@ -90,7 +94,6 @@ Greevy, R., Lu, B., Silber, J. H., and Rosenbaum, P. (2004). "Optimal
 <ul>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subject_responses'><code>DesignFixed$add_all_subject_responses()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subjects_to_experiment'><code>DesignFixed$add_all_subjects_to_experiment()</code></a></li>
-  <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-overwrite_all_subject_assignments'><code>DesignFixed$overwrite_all_subject_assignments()</code></a></li>
 </ul>
 </details>
 <details><summary>+ inherited public methods from Design</summary>
@@ -133,6 +136,7 @@ Greevy, R., Lu, B., Silber, J. H., and Rosenbaum, P. (2004). "Optimal
   <li><a href='../../EDI/html/Design.html#method-Design-is_blocking_design'><code>Design$is_blocking_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_fixed_sample_size'><code>Design$is_fixed_sample_size()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_matching_design'><code>Design$is_matching_design()</code></a></li>
+  <li><a href='../../EDI/html/Design.html#method-Design-overwrite_all_subject_assignments'><code>Design$overwrite_all_subject_assignments()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-prepare_for_resampling_replay'><code>Design$prepare_for_resampling_replay()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-randomization_family'><code>Design$randomization_family()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-supports'><code>Design$supports()</code></a></li>
@@ -188,12 +192,14 @@ Greevy, R., Lu, B., Silber, J. H., and Rosenbaum, P. (2004). "Optimal
   experimental design. Matching itself is deferred until the first draw (see
   class documentation); this constructor only records configuration and,
   if \code{m} is supplied, installs the explicit pairing immediately.
+  There is no \code{prob_T} argument: allocation is always 1:1
+  (\code{prob_T = 0.5}) because each matched pair gets one treated and one control subject.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{DesignFixedBinaryMatch$new(
   response_type,
-  prob_T = 0.5,
   mahal_match = TRUE,
+  match_objective = c("distance", "squared_distance"),
   include_is_missing_as_a_new_feature = TRUE,
   n = NULL,
   m = NULL,
@@ -208,14 +214,22 @@ Greevy, R., Lu, B., Silber, J. H., and Rosenbaum, P. (2004). "Optimal
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{response_type}}{The data type of response values.}
-      \item{\code{prob_T}}{The probability of the treatment assignment. Must be 0.5,
-since within-pair randomization only supports an even 1-treated/1-control
-split per pair.}
-      \item{\code{mahal_match}}{Match using squared Mahalanobis distance (accounting for
-covariate correlation/scale) if \code{TRUE} (default), else squared
+      \item{\code{mahal_match}}{Match using Mahalanobis distance (accounting for
+covariate correlation/scale) if \code{TRUE} (default), else
 Euclidean distance on the raw covariate matrix.}
+      \item{\code{match_objective}}{Matching objective. \code{"distance"} (default)
+minimizes the total unsquared distance, as \pkg{nbpMatching} does;
+\code{"squared_distance"} reproduces EDI through version 1.0.4. The
+default changed in 1.0.5 and alters about 22\% of matched pairs
+relative to 1.0.x (measured at n = 1000, p = 4), so seeded designs and
+their downstream results differ from earlier versions.}
       \item{\code{include_is_missing_as_a_new_feature}}{Flag for missingness indicators.}
-      \item{\code{n}}{The sample size.}
+      \item{\code{n}}{The sample size. If \code{NULL} (default), \code{n} is set to
+\code{nrow(X_all)} when the subjects are added with
+\code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+\code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+(a covariate-free design such as iBCRD or Bernoulli can then assign without
+\code{X}).}
       \item{\code{m}}{Optional integer vector of explicit matched-pair identifiers, one per
 subject. If supplied, `n` must also be supplied, `length(m)` must equal `n`,
 all values must be positive, and each pair ID must occur exactly twice.
@@ -257,6 +271,34 @@ supplied, it is used directly as the treatment allocation instead of drawing
 a fresh within-pair-randomized allocation.}
     }
     \if{html}{\out{</div>}}
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-DesignFixedBinaryMatch-get_matching_cluster_ids"></a>}}
+\if{latex}{\out{\hypertarget{method-DesignFixedBinaryMatch-get_matching_cluster_ids}{}}}
+\subsection{\code{DesignFixedBinaryMatch$get_matching_cluster_ids()}}{
+  Cluster ids implied by the matching: the two members of matched
+  pair \code{k} share id \code{k}, and every unmatched (reservoir) subject gets
+  its own singleton id, numbered after the largest pair id. Use these ids
+  wherever pair membership is needed, for example to cluster standard errors
+  or to cross-check a matched-pairs analysis outside EDI.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{DesignFixedBinaryMatch$get_matching_cluster_ids(m_vec = private$m)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{m_vec}}{Optional integer match vector, one entry per subject: the pair id,
+or \code{0} / \code{NA} for an unmatched subject. Defaults to this design's
+own match vector.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    An integer vector of length \code{n}.
   }
 }
 

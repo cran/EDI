@@ -34,15 +34,64 @@ remaining not-yet-selected covariates' weights are left \code{NA} internally and
 replaced with 0 (excluding them from the weighted matching distance) rather than
 propagating the failure.
 
+\strong{Randomization draws.} Because the stepwise models include the treatment
+column \code{ws}, the covariate weights (and therefore which subjects end up paired)
+depend in principle on the realized assignment path, even under the sharp null where
+the responses are fixed. Re-randomization for randomization tests and confidence
+intervals is therefore controlled by \code{condition_on_ws_for_rand_tests}:
+\itemize{
+  \item \code{TRUE} (default): condition on the realized reservoir/pair structure
+    exactly as \code{\link[EDI:DesignSeqOneByOneKK14]{DesignSeqOneByOneKK14}} (and
+    \code{\link[EDI:DesignSeqOneByOneKK21]{DesignSeqOneByOneKK21}}) do: each matched
+    pair's assignments are flipped with probability 1/2 and reservoir subjects are
+    redrawn independently with probability \code{prob_T}. This is fast but
+    \strong{approximate}, not exact: since \code{w} is randomized it should be
+    (nearly) independent of the covariates, so partialling it out barely changes the
+    conditional association statistics and the pair structure is almost always the
+    same under a different assignment path. In a paired null simulation (incidence
+    response, \eqn{n = 148}, one covariate, \eqn{r = 151} draws, 200 experiments,
+    identical data, observed design and draw seed in both arms) the default and
+    the exact replay were practically indistinguishable: randomization p-values
+    rejected at the 0.05 level in 3.0\% of experiments under both settings (and at
+    the 0.10 level in 8.5\% vs 9.0\%), mean p-value 0.550 (default) vs 0.542
+    (exact), paired p-values correlated 0.986, and
+    the standard deviation of the randomization draws agreed to within 0.2\%
+    (0.0797 vs 0.0792). The remaining sub-nominal rejection rate is the
+    conservatism of inclusive exact tails on a discrete statistic, not a
+    consequence of the approximation. This is one configuration (one covariate,
+    a mean-difference statistic, incidence), so \code{FALSE} remains the safe
+    choice when exactness matters.
+  \item \code{FALSE}: exact. Every randomization draw replays the entire sequential
+    design from subject 1, refitting the stepwise weights at every step using only the
+    responses available at that point, so pairs may form differently in each draw.
+    This costs on the order of \eqn{r \times n} stepwise weight fits per set of
+    \eqn{r} draws and is dramatically slower.
+}
+
 \strong{Everything else is inherited from KK21.} Burn-in fallback to KK14, the
 bootstrapped acceptance-threshold test, matched-pair assignment, and the
-\code{morrison}/\code{lambda}/\code{t_0_pct} matching-schedule options are all
+\code{lambda}/\code{t_0_pct} matching-schedule options (and the not-yet-implemented
+\code{morrison} argument) are all
 unchanged from \code{\link[EDI:DesignSeqOneByOneKK21]{DesignSeqOneByOneKK21}}; only
 \emph{how} the covariate weight vector is computed differs.
 }
 \examples{
-seq_des = DesignSeqOneByOneKK21stepwise$new(n = 6, response_type = 'continuous')
-seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
+set.seed(1)
+n = 30
+# condition_on_ws_for_rand_tests = TRUE (the default) makes later randomization
+# draws reuse the realized pairs; FALSE replays the design exactly (much slower).
+seq_des = DesignSeqOneByOneKK21stepwise$new(n = n, response_type = 'continuous',
+  condition_on_ws_for_rand_tests = TRUE)
+# x2 is a near-copy of x1, so only one of them carries new information once the
+# other is selected; responses arrive as subjects enroll.
+for (t in 1 : n) {
+  x1 = rnorm(1)
+  x_t = data.frame(x1 = x1, x2 = x1 + rnorm(1, sd = 0.1), x3 = rnorm(1))
+  seq_des$add_one_subject_to_experiment_and_assign(x_t)
+  seq_des$add_one_subject_response(t, 2 * x1 + rnorm(1))
+}
+seq_des$get_covariate_weights()           # stepwise (conditional) weights
+length(seq_des$get_iteration_weights())   # one weight vector per weighted assignment
 
 ## ------------------------------------------------
 ## Method `DesignSeqOneByOneKK21stepwise$new()`
@@ -55,10 +104,17 @@ seq_des = DesignSeqOneByOneKK21stepwise$new(n = 6, response_type = "continuous")
 Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
   allocation with higher power and efficiency." \emph{Biometrics}, 70(2), 378-388,
   \doi{10.1111/biom.12148}, for the base matching-on-the-fly algorithm; the
-  outcome-weighted extension follows Kapelner and Krieger (2021), with this class
-  using a forward-stepwise (rather than marginal) weight-estimation scheme. See also
-  Morrison, T., and Owen, A. B. (2025) for the alternative \code{morrison = TRUE}
-  threshold calibration referenced by the \code{morrison} argument.
+  outcome-weighted extension is Kapelner, A., and Krieger, A. M. (2023). "A matching procedure for sequential
+  experiments that iteratively learns which covariates improve power."
+  \emph{Biometrics}, 79(1), 216-229 (published online 2021), \doi{10.1111/biom.13561}. This class
+  uses its forward-stepwise (rather than marginal) weight-estimation scheme. See also
+  Morrison, T. (2025), "Reservoir Designs for Online Paired Experiments",
+  arXiv:2505.17247, for the alternative threshold calibration the (not yet
+  implemented) \code{morrison} argument is reserved for. Smithson, M., and Verkuilen, J.
+  (2006). "A better lemon squeezer? Maximum-likelihood regression with beta-distributed
+  dependent variables." \emph{Psychological Methods}, 11(1), 54-71,
+  \doi{10.1037/1082-989X.11.1.54}, for the \eqn{(y(n - 1) + 0.5) / n} compression of 0/1
+  responses in the proportion speedup.
 }
 \section{Super classes}{
 \code{\link[EDI:Design]{Design}} -> \code{\link[EDI:DesignSeqOneByOne]{DesignSeqOneByOne}} -> \code{\link[EDI:DesignSeqOneByOneKK14]{DesignSeqOneByOneKK14}} -> \code{\link[EDI:DesignSeqOneByOneKK21]{DesignSeqOneByOneKK21}} -> \code{DesignSeqOneByOneKK21stepwise}
@@ -99,6 +155,7 @@ Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
 <ul>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject'><code>DesignSeqOneByOne$add_one_subject()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject_to_experiment_and_assign'><code>DesignSeqOneByOne$add_one_subject_to_experiment_and_assign()</code></a></li>
+  <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-draw_ws_according_to_design'><code>DesignSeqOneByOne$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-print_current_subject_assignment'><code>DesignSeqOneByOne$print_current_subject_assignment()</code></a></li>
 </ul>
 </details>
@@ -114,7 +171,6 @@ Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
   <li><a href='../../EDI/html/Design.html#method-Design-assert_fixed_sample'><code>Design$assert_fixed_sample()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-capabilities'><code>Design$capabilities()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-check_experiment_completed'><code>Design$check_experiment_completed()</code></a></li>
-  <li><a href='../../EDI/html/Design.html#method-Design-draw_ws_according_to_design'><code>Design$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-duplicate'><code>Design$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X'><code>Design$get_X()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X_imp'><code>Design$get_X_imp()</code></a></li>
@@ -160,13 +216,13 @@ Kapelner, A., and Krieger, A. M. (2014). "Matching on-the-fly: Sequential
   Initialize a matching-on-the-fly sequential experimental design
 whose covariate matching weights are computed via forward stepwise
 selection (see class documentation), based on the stepwise version of
-Kapelner and Krieger (2021) with option to use matching parameters of Morrison and Owen
-(2025)
+Kapelner and Krieger (2021).
+  There is no \code{prob_T} argument: allocation is always 1:1
+  (\code{prob_T = 0.5}) because each matched pair adds one treated and one control subject.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{DesignSeqOneByOneKK21stepwise$new(
   response_type,
-  prob_T = 0.5,
   include_is_missing_as_a_new_feature = TRUE,
   n = NULL,
   verbose = FALSE,
@@ -181,6 +237,7 @@ Kapelner and Krieger (2021) with option to use matching parameters of Morrison a
   ordinal_use_speedup = TRUE,
   missingness_method = "impute",
   design_formula = ~.,
+  condition_on_ws_for_rand_tests = TRUE,
   ...
 )}
     \if{html}{\out{</div>}}
@@ -193,11 +250,11 @@ Kapelner and Krieger (2021) with option to use matching parameters of Morrison a
                                 "incidence",
                                 "proportion",
                                 "count",
-                                "survival".
+                                "survival",
+                                "ordinal".
                                                                 This package will enforce
 that all added responses via the \code{add_one_subject_response} method will be
                                 of the appropriate type.}
-      \item{\code{prob_T}}{The probability of the treatment assignment. This defaults to \code{0.5}.}
       \item{\code{include_is_missing_as_a_new_feature}}{If missing data is present in a variable,
   should we include another dummy variable for its
                                                                 missingness in addition to
@@ -207,28 +264,31 @@ imputing its value? If the feature is type factor, instead of creating
       \item{\code{verbose}}{A flag indicating whether messages should be
 displayed to the user. Default is \code{FALSE}.}
       \item{\code{lambda}}{The quantile cutoff of the subject distance distribution for determining
-matches. If unspecified and \code{morrison = FALSE}, default is 10\%.}
-      \item{\code{t_0_pct}}{The percentage of total sample size n where matching begins. If unspecified
-and \code{morrison = FALSE}, default is 35\%.}
-      \item{\code{morrison}}{Default is \code{FALSE} which implies matching via the KK14
-  algorithm using \code{lambda} and \code{t_0_pct} matching.
-                                                If \code{TRUE}, we use Morrison and Owen
-(2025)'s formula for \code{lambda} which differs in the fixed n versus variable n
-                                                settings and matching begins immediately
-with no wait for a certain reservoir size like in KK14.}
-      \item{\code{p}}{The number of covariate features. Must be specified when
-\code{morrison = TRUE} otherwise do not specify this argument.}
+matches. If unspecified, default is 10\%.}
+      \item{\code{t_0_pct}}{The percentage of total sample size n where matching begins. If unspecified,
+ default is 35\%.
+With \code{n = NULL} there is no planned sample size, so \code{t_0_pct} is not used: matching begins once the
+ covariate model matrix exists (more than p + 2 subjects have arrived).}
+      \item{\code{morrison}}{Reserved for Morrison's (2025) alternative matching-threshold
+calibration, which is not implemented yet: the value is recorded but no code path
+reads it, and \code{morrison = TRUE} gives a warning and runs the standard
+\code{lambda} / \code{t_0_pct} schedule. Default is \code{FALSE}.}
+      \item{\code{p}}{Reserved for the Morrison calibration (the number of
+covariate features); recorded but not used.}
       \item{\code{num_boot}}{the number of bootstrap samples taken to approximate the subject-distance
 distribution. Default is 500.}
       \item{\code{count_use_speedup}}{Should we speed up the estimation of the weights in
-  the response = count case via a continuous regression on log(y + 1).
+  the response = count case via a continuous regression on log(y + 1)
                                                         instead of a negative binomial
 regression each time? This is at the expense of the weights being less accurate. Default is
 \code{TRUE}.}
       \item{\code{proportion_use_speedup}}{Should we speed up the estimation of the weights in the
   response = proportion case via a continuous regression on log(y / (1 - y))
                                                         instead of a beta regression each
-time? This is at the expense of the weights being less accurate. Default is \code{TRUE}.}
+time? This is at the expense of the weights being less accurate. Default is \code{TRUE}.
+  If any response so far is exactly 0 or 1, all responses are first compressed to
+  \eqn{(y(n - 1) + 0.5) / n} (Smithson and Verkuilen 2006), as in
+  \code{\link[EDI:DesignSeqOneByOneKK21]{DesignSeqOneByOneKK21}}; see its Details.}
       \item{\code{survival_use_speedup_for_no_censoring}}{Should we speed up the estimation of the
   weights in the response = survival case via a continuous regression on log(y)
                                                         instead of a Weibull AFT regression
@@ -237,12 +297,22 @@ each time, but only when there is no censoring in the data collected so far?
 weights being less accurate when censoring is present. Default is \code{TRUE}.}
       \item{\code{ordinal_use_speedup}}{Should we speed up the estimation of the weights in the
   response = ordinal case via a continuous regression on the ordinal levels coerced to
-  numeric.
+  numeric
                                                         instead of a proportional odds
 model each time? This is at the expense of the weights being less accurate. Default is
 \code{TRUE}.}
       \item{\code{missingness_method}}{How to handle missing values in covariates.}
       \item{\code{design_formula}}{A formula object.}
+      \item{\code{condition_on_ws_for_rand_tests}}{Should randomization draws (used by
+randomization tests and randomization confidence intervals) condition on the
+realized reservoir/matched-pair structure, as in KK14? If \code{TRUE} (default),
+each draw flips each matched pair and redraws the reservoir; this is fast but
+approximate, because the stepwise weights condition on the treatment column so
+the pairs could in principle differ under another assignment path (since
+\code{w} is randomized it should be independent of the covariates, and in
+simulation the approximation is very close). If \code{FALSE}, each draw replays
+the entire sequential design, refitting the stepwise weights at every step;
+this is exact but much slower. See the class documentation for details.}
       \item{\code{...}}{Extra arguments passed to the \code{DesignSeqOneByOneKK21} superclass.}
     }
     \if{html}{\out{</div>}}

@@ -23,11 +23,18 @@ allocations is equally likely.
 \strong{Draw mechanism.} \code{draw_ws_raw(r)} delegates to
 \code{generate_permutations_ibcrd_cpp()}, which builds one base allocation vector
 (\eqn{n_T} ones followed by \eqn{n - n_T} zeros) and independently
-shuffles (Fisher-Yates via \code{std::shuffle}) a fresh copy of it
-per replicate column, seeded from R's own RNG stream (so \code{seed} does govern
-reproducibility here, unlike the A-/D-optimal exchange searches).
+shuffles (portable Fisher-Yates) a fresh copy of it
+per replicate column, seeded from R's own RNG stream (so \code{seed} governs
+reproducibility here).
 \code{assign_w_to_all_subjects()} draws one such allocation (\code{r = 1}) and applies
 it to all subjects.
+
+\strong{Rounding of the treated count.} \eqn{n_T} is R's \code{round(n * prob_T)},
+which rounds a .5 tie to even (e.g. \code{n = 21}, \code{prob_T = 0.5} gives 10
+treated), the same count \code{\link[EDI:DesignSeqOneByOneiBCRD]{DesignSeqOneByOneiBCRD}}
+targets. The realized allocation and every randomization redraw come from the same
+kernel, so they always agree. (Before v1.0.6 a .5 tie was rounded up here, giving 11
+treated at \code{n = 21}.)
 
 \strong{Single implicit block.} The constructor sets \code{private$m} to a constant
 vector of 1s (a single block containing every subject) once \code{n} is known, so that
@@ -61,7 +68,6 @@ Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd,
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subject_responses'><code>DesignFixed$add_all_subject_responses()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subjects_to_experiment'><code>DesignFixed$add_all_subjects_to_experiment()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-assign_w_to_all_subjects'><code>DesignFixed$assign_w_to_all_subjects()</code></a></li>
-  <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-overwrite_all_subject_assignments'><code>DesignFixed$overwrite_all_subject_assignments()</code></a></li>
 </ul>
 </details>
 <details><summary>+ inherited public methods from Design</summary>
@@ -105,6 +111,7 @@ Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd,
   <li><a href='../../EDI/html/Design.html#method-Design-is_blocking_design'><code>Design$is_blocking_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_fixed_sample_size'><code>Design$is_fixed_sample_size()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_matching_design'><code>Design$is_matching_design()</code></a></li>
+  <li><a href='../../EDI/html/Design.html#method-Design-overwrite_all_subject_assignments'><code>Design$overwrite_all_subject_assignments()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-prepare_for_resampling_replay'><code>Design$prepare_for_resampling_replay()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-randomization_family'><code>Design$randomization_family()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-supports'><code>Design$supports()</code></a></li>
@@ -147,7 +154,12 @@ number of treated subjects is fixed at \code{round(n * prob_T)} for every
 draw (unlike \code{\link[EDI:DesignFixedBernoulli]{DesignFixedBernoulli}},
 where it is random).}
       \item{\code{include_is_missing_as_a_new_feature}}{Flag for missingness indicators.}
-      \item{\code{n}}{The sample size.}
+      \item{\code{n}}{The sample size. If \code{NULL} (default), \code{n} is set to
+\code{nrow(X_all)} when the subjects are added with
+\code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+\code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+(a covariate-free design such as iBCRD or Bernoulli can then assign without
+\code{X}).}
       \item{\code{verbose}}{A flag for verbosity.}
       \item{\code{missingness_method}}{How to handle missing values in covariates.}
       \item{\code{design_formula}}{A formula object.}

@@ -7,7 +7,7 @@
 #' pair as an independent cluster of correlated failure times), while reservoir
 #' subjects are analyzed with a standard (independent-subjects) Cox partial
 #' likelihood; the two log-hazard-ratio estimates are then combined by
-#' inverse-variance weighting. \code{likelihood_tier = "partial"} (Cox partial
+#' inverse-variance weighting. It has \code{likelihood_tier = "partial"} (Cox partial
 #' likelihood), but likelihood-ratio/score/gradient tests are not exposed on
 #' this IVWC compound (only on the
 #' \code{\link[EDI:InferenceSurvivalKKLWACoxPHOneLik]{OneLik}} sibling, which
@@ -16,7 +16,7 @@
 #'
 #' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 #'
-#' @references Lee, E. W., Wei, L. J., and Amato, D. A. (1992). "Cox-Type
+#' @references Lee, E. W., Wei, L. J., Amato, D. A., and Leurgans, S. (1992). "Cox-Type
 #'   Regression Analysis for Large Numbers of Small Groups of Correlated
 #'   Failure Time Observations." In \emph{Survival Analysis: State of the Art},
 #'   237-247. Springer. \doi{10.1007/978-94-015-7983-4_14}
@@ -41,7 +41,14 @@
 InferenceSurvivalKKLWACoxPHIVWC = define_inference_class(
 	classname = "InferenceSurvivalKKLWACoxPHIVWC",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "KKLWACoxIVWCPartialLikelihood"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"KKLWACoxIVWCPartialLikelihood"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other survival/count KK migration this stretch.
@@ -120,6 +127,7 @@ NULL
 #' inf = InferenceSurvivalKKLWACoxPHOneLik$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceSurvivalKKLWACoxPHOneLik")
 #' @export
 # Migrated 2026-08-18 (fix_inference_hierarchy.md "Partial-Likelihood
 # Estimators" / "KK And IVWC Estimators"): formerly a thin R6 leaf on the
@@ -132,20 +140,19 @@ NULL
 InferenceSurvivalKKLWACoxPHOneLik = define_inference_class(
 	classname = "InferenceSurvivalKKLWACoxPHOneLik",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "KKLWACoxOneLikPartialLikelihood"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"KKLWACoxOneLikPartialLikelihood"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other survival/count KK migration this stretch.
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),
-	# capabilities = "likelihood_ratio" is required explicitly: no component
-	# spec declares provides_capabilities = "likelihood_ratio" anywhere in
-	# this codebase (unlike "likelihood_tests"/"standard_model_cache"), so a
-	# class composing ParametricLikelihoodBootstrap directly (bypassing
-	# StandardModelCache, which this class does -- it never fits a summary-
-	# table model) must advertise it on the class itself, same as
-	# InferenceOrdinalCauchitRegr/InferenceOrdinalCloglogRegr.
-	metadata = list(likelihood_tier = "partial", capabilities = "likelihood_ratio"),
+	metadata = list(likelihood_tier = "partial"),
 	overrides = list(
 		public = c(
 			"compute_rand_two_sided_pval",

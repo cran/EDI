@@ -19,8 +19,6 @@ The estimator combines:
 using the same variance-weighted combination logic as the OLS compound estimator.
 
 The estimated treatment effect is a \strong{log-odds-ratio shift} at quantile \code{tau}.
-At \code{beta_T = 1} (one log-odds-ratio unit of treatment effect), the population
-treatment effect on the logit scale is exactly 1, so no \code{skip_ci} is needed.
 
 \strong{Default quantile: \code{tau = 0.5} (median regression).}
 To target a different quantile --- for example the 25th or 75th percentile --- pass
@@ -39,8 +37,20 @@ and is not installed automatically with \pkg{EDI}.
 Install \pkg{quantreg} before using this class.
 
 \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
+
+\strong{Bayesian bootstrap.} Each Bayesian-bootstrap replicate is a weighted refit of
+this estimator: under the draw's Dirichlet weights (a matched pair's weight is the mean
+of its two subjects' row weights) both halves are refit by weighted
+quantile regression (\code{quantreg::rq(weights = )}) (on the logit scale). Each half's standard error comes
+from its weighted fit (the \code{"nid"} sandwich, then \code{"iid"}, then a weighted-IQR
+fallback) and the two halves are pooled by inverse variance exactly as in
+\code{compute_estimate()}. Units with a zero weight, or one below \eqn{10^{-10}} times the
+mean weight, are dropped from the refit; the
+remaining weights are rescaled to mean 1 (the coefficients do not depend on the scale, and
+uniform weights then reproduce the unweighted fit and its standard errors).
 }
 \examples{
+if (requireNamespace("quantreg", quietly = TRUE)) {
 \donttest{
 seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'proportion')
 for (i in 1:10) {
@@ -49,6 +59,7 @@ for (i in 1:10) {
 seq_des$add_all_subject_responses(runif(10))
 inf = InferencePropKKQuantileRegrIVWC$new(seq_des)
 inf$compute_estimate()
+}
 }
 }
 \section{Super class}{
@@ -64,6 +75,7 @@ inf$compute_estimate()
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -73,14 +85,19 @@ inf$compute_estimate()
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>

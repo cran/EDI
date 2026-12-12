@@ -6,10 +6,122 @@
 \description{
 Abstract class for delete-1 jackknife estimate correction and jackknife-Wald
 inference layered on top of bootstrap-capable inference classes.
+
+
+\strong{Deletion units.} With \code{unit = "auto"} each replicate deletes one unit
+of the design's randomization structure:
+\itemize{
+  \item matching designs: one matched pair (\code{"pair"}), or for KK designs one
+    matched set or one reservoir subject (\code{"matched_set"});
+  \item cluster designs: one cluster (\code{"cluster"});
+  \item \code{\link[EDI:DesignSeqOneByOneSPBR]{DesignSeqOneByOneSPBR}}: one permuted
+    block (\code{"permuted_block"}), the \code{block_size} consecutive enrollees of
+    a stratum that the design randomized together; a trailing partial block of a
+    stratum is merged into that stratum's previous block;
+  \item \code{\link[EDI:DesignSeqOneByOneRandomBlockSize]{DesignSeqOneByOneRandomBlockSize}}:
+    one permuted block (\code{"permuted_block"}), as recorded when the design drew it
+    (block sizes are random), with the same rule for a stratum's trailing unfilled block;
+    a design object saved before EDI 1.0.6 has no such record and uses \code{"block"};
+  \item on both of these designs, when any stratum holds fewer than 10 permuted-block
+    units, one subject grouped by its stratum (\code{"observation_within_block"})
+    instead: with few blocks in a stratum the permuted-block jackknife-Wald test
+    rejected a true null too often (about 0.06 at a nominal 0.05 with 3-9 blocks in
+    the smallest stratum, against 0.05-0.055 deleting single subjects; v1.0.6-TODO-270);
+  \item \code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}}: one subject,
+    grouped by its stratum (\code{"observation_within_block"});
+  \item \code{\link[EDI:ObservationalDesignBlocks]{ObservationalDesignBlocks}}: one whole
+    block (\code{"block"}, right for matched sets and clusters) when there are at least
+    5 blocks; with fewer, one subject grouped by its block as a stratum
+    (\code{"observation_within_block"}), since leave-one-block-out would have too few
+    units (v1.0.6-TODO-231);
+  \item other blocking designs: one whole block (\code{"block"});
+  \item all other designs: one subject (\code{"observation"}).
+}
+Any of these can also be requested explicitly through \code{unit}
+(\code{"permuted_block"} only on SPBR and RandomBlockSize; \code{"block"} and
+\code{"observation_within_block"} on any blocking design).
+
+\strong{Formulas.} With \eqn{\hat\theta} the full-data estimate and
+\eqn{\hat\theta_{(i)}} the estimate with unit \eqn{i} deleted, an unstratified unit
+(\eqn{G} units, mean \eqn{\bar\theta}) gives bias
+\eqn{(G - 1)(\bar\theta - \hat\theta)} and variance
+\eqn{\frac{G - 1}{G} \sum_i (\hat\theta_{(i)} - \bar\theta)^2}. The two stratified
+units (\code{"permuted_block"}, \code{"observation_within_block"}) use the stratified
+delete-1 ("JKn") jackknife of Wolter (2007, Sec. 4.5). Wolter's replicate deletes unit
+\eqn{i} of stratum \eqn{h} and reweights that stratum's other \eqn{n_h - 1} units by
+\eqn{n_h/(n_h - 1)}; EDI's replicates are refits on the remaining rows without
+reweighting, so each replicate's departure from \eqn{\hat\theta} is first scaled by
+\eqn{r_h = n_h (N - 1) / \{N (n_h - 1)\}} (\eqn{N} units in all), its first-order
+reweighted equivalent: \eqn{\theta^*_{(h,i)} = \hat\theta + r_h (\hat\theta_{(h,i)} - \hat\theta)}.
+With \eqn{\bar\theta^*_h} the stratum mean of these, Wolter's formulas give bias
+\eqn{\sum_h (n_h - 1)(\bar\theta^*_h - \hat\theta)} and variance
+\eqn{\sum_h \frac{n_h - 1}{n_h} \sum_{i \in h} (\theta^*_{(h,i)} - \bar\theta^*_h)^2
+= (\frac{N - 1}{N})^2 \sum_h \frac{n_h}{n_h - 1} \sum_{i \in h} (\hat\theta_{(h,i)} - \bar\theta_h)^2};
+with no single-unit stratum the bias equals the ordinary \eqn{(N - 1)(\bar\theta - \hat\theta)},
+and with one stratum both reduce to the unstratified formulas.
+
+\emph{Why the replicates are rescaled, and what that does to the bias.} Deleting unit
+\eqn{(h, i)} and refitting on the other \eqn{N - 1} units moves the estimate by about
+\eqn{1/(N - 1)} of that unit's influence and also shifts every stratum's share of the
+data; Wolter's reweighted replicate keeps stratum \eqn{h}'s share and moves the estimate
+by \eqn{n_h / \{N (n_h - 1)\}} of the unit's influence measured from its stratum mean. To
+first order the two differ, within a stratum, by the factor \eqn{r_h} and a constant,
+and the constant cancels in the within-stratum variance; so the rescaled variance is
+Wolter's to first order, while Wolter's weight \eqn{(n_h - 1)/n_h} applied to the raw
+refits would understate it by about \eqn{((n_h - 1)/n_h)^2} per stratum. The bias form
+\eqn{\sum_h (n_h - 1)(\bar\theta^*_h - \hat\theta)} is the stratified jackknife bias
+of Jones (1974), as in Wolter (2007, Sec. 4.5): on genuinely reweighted replicates it
+estimates the bias of a smooth function of the stratum means from the within-stratum
+spread alone. The bias is a second-order quantity, though, and the first-order
+rescaling does not carry it over: on the rescaled refits the formula equals the
+ordinary unstratified bias \eqn{(N - 1)(\bar\theta - \hat\theta)}, which also counts the
+spread of the outcome between strata. For a linear estimator (a difference in means)
+both are 0; for a nonlinear one with strongly different strata the bias correction can
+be too large (v1.0.6-TODO-231). The jackknife-Wald test and interval are centred at the
+bias-corrected estimate.
+The strata are fixed by the design and treatment is randomized within them, so only
+the within-stratum spread of the replicates enters the variance. A stratum with a
+single unit contributes nothing to either sum. The bias-corrected jackknife estimate is
+\eqn{\hat\theta} minus the bias, and the jackknife-Wald test and interval use it with
+the jackknife standard error. The reference distribution is the normal for the
+unstratified units and, since EDI 1.0.6, the t distribution with
+\eqn{\sum_h (n_h - 1)} degrees of freedom (the degrees of freedom of the stratified
+variance) for the stratified units \code{"permuted_block"} and
+\code{"observation_within_block"} (v1.0.6-TODO-231: on SPBR with about 31 degrees of
+freedom the normal-reference 95\% interval covered 0.930 and the t interval 0.943).
+They are \code{NA} when the variance has fewer than 4 degrees of freedom
+(\eqn{G - 1}, or \eqn{\sum_h (n_h - 1)} for the stratified units).
+
+Before EDI 1.0.6 the automatic unit on SPBR and \code{DesignFixedBlocking} was the
+block, which on these designs is the stratum, so a replicate deleted a whole stratum
+and the jackknife had only 2-4 units (v1.0.6-TODO-4).
+
+\strong{BCa acceleration.} The BCa bootstrap interval and p-value of the nonparametric
+bootstrap take their acceleration from the same jackknife. On the stratified units it is
+the skewness of the empirical influence values centred within strata,
+\eqn{a = \sum_h c_h^3 \sum_i d_{hi}^3 / \{6 (\sum_h c_h^2 \sum_i d_{hi}^2)^{3/2}\}} with
+\eqn{d_{hi} = \bar\theta^*_h - \theta^*_{(h,i)}} and \eqn{c_h = (n_h - 1)/n_h} (the
+stratified form of the influence-function acceleration, Davison and Hinkley 1997); with
+one stratum this is Efron's formula, and other units keep it unchanged.
+}
+\references{
+Jones, H. L. (1974). Jackknife estimation of functions of stratum means.
+  \emph{Biometrika}, 61(2), 343-348, \doi{10.1093/biomet/61.2.343}.
+
+  Krewski, D. and Rao, J. N. K. (1981). Inference from stratified samples: properties of
+  the linearization, jackknife and balanced repeated replication methods. \emph{The
+  Annals of Statistics}, 9(5), 1010-1019, \doi{10.1214/aos/1176345580}.
+
+  Davison, A. C. and Hinkley, D. V. (1997). \emph{Bootstrap Methods and their
+  Application}. Cambridge University Press, \doi{10.1017/CBO9780511802843}.
+
+  Wolter, K. M. (2007). \emph{Introduction to Variance Estimation}, 2nd ed.
+  Springer, New York, ch. 4 "The Jackknife Method" (pp. 151-193), Sec. 4.5 (stratified
+  sampling), \doi{10.1007/978-0-387-35099-8}.
 }
 \keyword{internal}
 \section{Super classes}{
-\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}} -> \code{\link[EDI:InferenceRandBootstrap]{InferenceRandBootstrap}} -> \code{\link[EDI:InferenceRandBootstrapCI]{InferenceRandBootstrapCI}} -> \code{\link[EDI:InferenceBayesianBootstrap]{InferenceBayesianBootstrap}} -> \code{InferenceJackknife}
+\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceResamplingCore]{InferenceResamplingCore}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}} -> \code{\link[EDI:InferenceRandBootstrap]{InferenceRandBootstrap}} -> \code{\link[EDI:InferenceRandBootstrapCI]{InferenceRandBootstrapCI}} -> \code{\link[EDI:InferenceBayesianBootstrap]{InferenceBayesianBootstrap}} -> \code{InferenceJackknife}
 }
 \section{Methods}{
 \subsection{Public methods}{
@@ -79,6 +191,7 @@ inference layered on top of bootstrap-capable inference classes.
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -88,15 +201,20 @@ inference layered on top of bootstrap-capable inference classes.
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -115,8 +233,10 @@ inference layered on top of bootstrap-capable inference classes.
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{unit}}{Deletion unit. Default `\"auto\"`, which chooses a design-aware
-unit automatically.}
+      \item{\code{unit}}{Deletion unit: \code{"auto"} (default, design-aware), \code{"observation"},
+\code{"block"}, \code{"cluster"}, \code{"pair"}, \code{"matched_set"},
+\code{"permuted_block"} or \code{"observation_within_block"}; see
+\strong{Deletion units} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -131,10 +251,11 @@ unit automatically.}
 \subsection{\code{InferenceJackknife$compute_jackknife_estimate()}}{
   Computes the delete-1 jackknife bias-corrected treatment estimate.
 
-For blocking designs, this uses leave-one-block-out deletion units. For
-matching designs, it uses leave-match-out deletion units. For KK designs,
-it uses leave-match-out for matched pairs and leave-one-out for reservoir
-subjects.
+The automatic deletion unit (\code{unit = "auto"}) follows the design: see
+\strong{Deletion units} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.
+The estimate is the full-data estimate minus
+\code{$compute_jackknife_bias_estimate()}; see that method for a caveat on the
+stratified units (\code{"permuted_block"}, \code{"observation_within_block"}).
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceJackknife$compute_jackknife_estimate(unit = "auto")}
@@ -143,8 +264,10 @@ subjects.
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{unit}}{Deletion unit. Default `\"auto\"`, which chooses a design-aware
-unit automatically.}
+      \item{\code{unit}}{Deletion unit: \code{"auto"} (default, design-aware), \code{"observation"},
+\code{"block"}, \code{"cluster"}, \code{"pair"}, \code{"matched_set"},
+\code{"permuted_block"} or \code{"observation_within_block"}; see
+\strong{Deletion units} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -158,6 +281,19 @@ unit automatically.}
 \if{latex}{\out{\hypertarget{method-InferenceJackknife-compute_jackknife_bias_estimate}{}}}
 \subsection{\code{InferenceJackknife$compute_jackknife_bias_estimate()}}{
   Computes the jackknife bias estimate.
+
+Unstratified units: \eqn{(G - 1)(\bar\theta - \hat\theta)}. Stratified units
+(\code{"permuted_block"}, \code{"observation_within_block"}): the stratified
+jackknife bias \eqn{\sum_h (n_h - 1)(\bar\theta^*_h - \hat\theta)} (Jones 1974;
+Wolter 2007, Sec. 4.5) applied to EDI's leave-unit-out refits rescaled to their
+first-order reweighted equivalents. That rescaling is exact enough for the variance
+but not for this second-order quantity: the result equals the ordinary
+\eqn{(N - 1)(\bar\theta - \hat\theta)}, which also counts the spread of the outcome
+between strata. It is 0 for a difference in means; for a nonlinear estimator
+(log odds ratio, log hazard ratio, ...) with strongly different strata it can be
+too large (in simulations up to about 0.4 standard errors), and so can the shift of
+\code{$compute_jackknife_estimate()} and of the jackknife-Wald interval centre.
+See \strong{Formulas} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceJackknife$compute_jackknife_bias_estimate(unit = "auto")}
@@ -181,10 +317,8 @@ unit automatically.}
 \subsection{\code{InferenceJackknife$compute_jackknife_std_error()}}{
   Computes the delete-1 jackknife standard error.
 
-For blocking designs, this uses leave-one-block-out deletion units. For
-matching designs, it uses leave-match-out deletion units. For KK designs,
-it uses leave-match-out for matched pairs and leave-one-out for reservoir
-subjects.
+The automatic deletion unit (\code{unit = "auto"}) follows the design: see
+\strong{Deletion units} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceJackknife$compute_jackknife_std_error(unit = "auto")}
@@ -193,8 +327,10 @@ subjects.
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{unit}}{Deletion unit. Default `\"auto\"`, which chooses a design-aware
-unit automatically.}
+      \item{\code{unit}}{Deletion unit: \code{"auto"} (default, design-aware), \code{"observation"},
+\code{"block"}, \code{"cluster"}, \code{"pair"}, \code{"matched_set"},
+\code{"permuted_block"} or \code{"observation_within_block"}; see
+\strong{Deletion units} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -210,10 +346,12 @@ unit automatically.}
   Computes a two-sided Wald p-value using the jackknife estimate
   and jackknife standard error.
 
-For blocking designs, this uses leave-one-block-out deletion units. For
-matching designs, it uses leave-match-out deletion units. For KK designs,
-it uses leave-match-out for matched pairs and leave-one-out for reservoir
-subjects.
+The automatic deletion unit (\code{unit = "auto"}) follows the design: see
+\strong{Deletion units} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.
+The reference distribution is the normal, except for the stratified units
+(\code{"permuted_block"}, \code{"observation_within_block"}), which use t with
+\eqn{\sum_h (n_h - 1)} degrees of freedom (EDI 1.0.6). The statistic is centred at
+the bias-corrected estimate; see \code{$compute_jackknife_bias_estimate()}.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceJackknife$compute_jackknife_wald_two_sided_pval(
@@ -226,8 +364,10 @@ subjects.
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{delta}}{Null treatment-effect value. Default 0.}
-      \item{\code{unit}}{Deletion unit. Default `\"auto\"`, which chooses a design-aware
-unit automatically.}
+      \item{\code{unit}}{Deletion unit: \code{"auto"} (default, design-aware), \code{"observation"},
+\code{"block"}, \code{"cluster"}, \code{"pair"}, \code{"matched_set"},
+\code{"permuted_block"} or \code{"observation_within_block"}; see
+\strong{Deletion units} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -240,13 +380,16 @@ unit automatically.}
 \if{html}{\out{<a id="method-InferenceJackknife-compute_jackknife_wald_confidence_interval"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceJackknife-compute_jackknife_wald_confidence_interval}{}}}
 \subsection{\code{InferenceJackknife$compute_jackknife_wald_confidence_interval()}}{
-  Computes a normal-approximation confidence interval using the
-  jackknife estimate and jackknife standard error.
+  Computes a Wald confidence interval using the jackknife estimate
+  and jackknife standard error.
 
-For blocking designs, this uses leave-one-block-out deletion units. For
-matching designs, it uses leave-match-out deletion units. For KK designs,
-it uses leave-match-out for matched pairs and leave-one-out for reservoir
-subjects.
+The automatic deletion unit (\code{unit = "auto"}) follows the design: see
+\strong{Deletion units} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.
+The interval is estimate \eqn{\pm} quantile \eqn{\times} SE with the normal
+quantile, except for the stratified units (\code{"permuted_block"},
+\code{"observation_within_block"}), which use the t quantile with
+\eqn{\sum_h (n_h - 1)} degrees of freedom (EDI 1.0.6). It is centred at the
+bias-corrected estimate; see \code{$compute_jackknife_bias_estimate()}.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceJackknife$compute_jackknife_wald_confidence_interval(
@@ -259,8 +402,10 @@ subjects.
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{alpha}}{Significance level. Default 0.05.}
-      \item{\code{unit}}{Deletion unit. Default `\"auto\"`, which chooses a design-aware
-unit automatically.}
+      \item{\code{unit}}{Deletion unit: \code{"auto"} (default, design-aware), \code{"observation"},
+\code{"block"}, \code{"cluster"}, \code{"pair"}, \code{"matched_set"},
+\code{"permuted_block"} or \code{"observation_within_block"}; see
+\strong{Deletion units} in \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}.}
     }
     \if{html}{\out{</div>}}
   }

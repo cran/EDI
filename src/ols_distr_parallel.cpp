@@ -47,16 +47,12 @@ NumericVector compute_ols_distr_parallel_cpp(const Eigen::Map<Eigen::MatrixXd>& 
         double* res_ptr = results_vec.data();
         const bool use_parallel = should_parallelize_replicates(nsim, n, num_cores);
 
-#ifdef _OPENMP
-        if (use_parallel) omp_set_num_threads(num_cores);
-#endif
-
         // MEMOIZATION
         double sum_1 = (double)n;
         Eigen::VectorXd Xt_1 = X.colwise().sum();
         Eigen::MatrixXd XtX_c = X.transpose() * X;
 
-#pragma omp parallel for schedule(static) if(use_parallel)
+#pragma omp parallel for schedule(static) if(use_parallel) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
         for (int b = 0; b < nsim; ++b) {
                 const int* w_col = w_ptr + (size_t)b * n;
 
@@ -66,7 +62,7 @@ NumericVector compute_ols_distr_parallel_cpp(const Eigen::Map<Eigen::MatrixXd>& 
                 double sum_y = 0;
                 double sum_wy = 0;
 
-#pragma omp simd reduction(+:sum_w,sum_y,sum_wy)
+EDI_SIMD_REDUCTION(+:sum_w,sum_y,sum_wy)
                 for (int i = 0; i < n; ++i) {
                         double w_val = (double)w_col[i];
                         w_d[i] = w_val;
@@ -75,6 +71,14 @@ NumericVector compute_ols_distr_parallel_cpp(const Eigen::Map<Eigen::MatrixXd>& 
                         y_sim[i] = y_val;
                         sum_y += y_val;
                         sum_wy += w_val * y_val;
+                }
+
+                // A treatment column with one arm absent is singular with
+                // the intercept. Match the R worker's non-estimable draw
+                // rather than returning an arbitrary QR solution.
+                if (sum_w == 0.0 || sum_w == static_cast<double>(n)) {
+                        res_ptr[b] = NA_REAL;
+                        continue;
                 }
 
                 Eigen::VectorXd Xt_w = X.transpose() * w_d;
@@ -99,6 +103,10 @@ NumericVector compute_ols_distr_parallel_cpp(const Eigen::Map<Eigen::MatrixXd>& 
                 Xty.tail(p_covars) = X.transpose() * y_sim;
 
                 Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(XtX);
+                if (qr.rank() < p_full) {
+                        res_ptr[b] = NA_REAL;
+                        continue;
+                }
                 Eigen::VectorXd beta = qr.solve(Xty);
                 res_ptr[b] = beta.allFinite() && beta.size() > 1 ? beta[1] : NA_REAL;
         }
@@ -147,11 +155,7 @@ NumericVector compute_ols_bootstrap_parallel_cpp(const Eigen::Map<Eigen::MatrixX
         const int* idx_ptr = indices_mat.data();
         const bool use_parallel = should_parallelize_replicates(B, n_boot, num_cores);
 
-#ifdef _OPENMP
-        if (use_parallel) omp_set_num_threads(num_cores);
-#endif
-
-#pragma omp parallel for schedule(static) if(use_parallel)
+#pragma omp parallel for schedule(static) if(use_parallel) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
         for (int b = 0; b < B; ++b) {
                 const int* idx_col = idx_ptr + (size_t)b * n_boot;
                 if (idx_col[0] < 0) { results_vec[b] = NA_REAL; continue; }

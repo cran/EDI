@@ -20,13 +20,31 @@
 #'
 #' \strong{Per-stratum queues.} As in
 #' \code{\link[EDI:DesignSeqOneByOneRandomBlockSize]{DesignSeqOneByOneRandomBlockSize}},
-#' \code{private$strata_states} is a hashed environment mapping each stratum key
+#' \code{private$strata_states} is a named list mapping each stratum key
 #' (concatenated \code{strata_cols} values, \code{"NA"} for missing) to the vector of
 #' not-yet-used assignments remaining in that stratum's current block;
 #' \code{assign_wt()} pops the next assignment, refilling with a fresh block when
 #' empty. \code{draw_bootstrap_indices()} resamples within strata by default
 #' (\code{bootstrap_type = "within_blocks"} or \code{NULL}) or resamples whole strata
 #' otherwise.
+#'
+#' \strong{Jackknife.} The jackknife's automatic deletion unit is the permuted block
+#' (\code{unit = "permuted_block"}), the randomization unit of this design: within each
+#' stratum, the enrollees in order fill blocks of \code{block_size}, and a trailing
+#' partial block (a stratum's last, incomplete block) is merged into that stratum's
+#' previous block; a stratum with only a partial block is one unit. The variance pools
+#' the replicates' spread within strata (the stratified jackknife of Wolter 2007,
+#' \emph{Introduction to Variance Estimation}, 2nd ed., Sec. 4.5; formulas in
+#' \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}). A stratum with one block
+#' contributes nothing. The jackknife-Wald test and interval use the t distribution with
+#' \eqn{\sum_h (n_h - 1)} degrees of freedom, \eqn{n_h} the number of blocks in stratum
+#' \eqn{h} (v1.0.6-TODO-231). Before EDI 1.0.6 a replicate deleted a whole stratum, which
+#' left only 2-4 replicates on typical data (v1.0.6-TODO-4).
+#' When any stratum holds fewer than 10 permuted-block units, the automatic unit is one subject
+#' within its stratum instead (\code{unit = "observation_within_block"}, the same stratified
+#' jackknife with subjects as units): with few blocks in a stratum the permuted-block
+#' jackknife-Wald test was too liberal (v1.0.6-TODO-270). An explicit
+#' \code{unit = "permuted_block"} still deletes permuted blocks.
 #'
 #' @references Zelen, M. (1974). "The randomization and stratification of patients to
 #'   clinical trials." \emph{Journal of Chronic Diseases}, 27(7-8), 365-375,
@@ -82,7 +100,12 @@ DesignSeqOneByOneSPBR = define_design_class(
 			private$block_size = as.integer(block_size)
 			private$uses_covariates = TRUE
 			private$sequential_bootstrap_whole_group = TRUE
-			private$strata_states = new.env(parent = emptyenv())
+			# v1.0.6-TODO-350: a plain list, not an environment. R6's clone(deep = TRUE) and the
+			# v1.0.6-TODO-316 rollback snapshot copy fields by reference, so an environment was
+			# shared with every copy and a copy's assignments advanced the original's queues.
+			# A list is copied on modify. Keys get a "s:" prefix because a list element named ""
+			# cannot be looked up.
+			private$strata_states = list()
 			
 			if (should_run_asserts()) {
 				if (abs(block_size * prob_T - round(block_size * prob_T)) > 1e-10) {
@@ -97,7 +120,7 @@ DesignSeqOneByOneSPBR = define_design_class(
 		#' @return 	The treatment assignment (0 or 1) for the next subject.
 		assign_wt = function(){
 			x_new = private$Xraw[private$t, ]
-			key = private$get_strata_key(x_row = x_new)
+			key = paste0("s:", private$get_strata_key(x_row = x_new))
 			
 			if (is.null(private$strata_states[[key]]) || length(private$strata_states[[key]]) == 0) {
 				n_T = round(private$block_size * private$prob_T)

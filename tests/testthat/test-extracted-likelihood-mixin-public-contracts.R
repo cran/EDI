@@ -68,6 +68,12 @@ make_no_likelihood_spec_logit_inference <- function(des){
 		NoLikelihoodSpecLogit = R6Class(
 			"NoLikelihoodSpecLogit",
 			inherit = InferenceIncidLogRegr,
+			# The private method below re-evaluates a component's own body here,
+			# so this class's methods must resolve EDI internals the way the
+			# component does in the package. Without this the body only sees the
+			# search path, where internals are absent from an installed EDI --
+			# load_all() exports them, so the gap shows up only in pre-push/CI.
+			parent_env = asNamespace("EDI"),
 			private = list(
 				get_likelihood_test_spec = function() NULL,
 				compute_likelihood_test_two_sided_pval = function(delta, testing_type, bartlett_B = NULL){
@@ -82,7 +88,8 @@ make_no_likelihood_spec_logit_inference <- function(des){
 test_that("public score CI falls back to the Wald interval when inversion cannot bracket", {
 	inf = make_constant_score_pval_logit_inference(make_public_contract_logit_design(seed = 11L))
 
-	ci = inf$compute_score_confidence_interval(alpha = 0.1)
+	# TODO-115: the substitution is deliberate but no longer silent (value unchanged).
+	expect_warning(ci <- inf$compute_score_confidence_interval(alpha = 0.1), class = "edi_lik_test_wald_fallback")
 	wald_ci = inf$compute_wald_confidence_interval(alpha = 0.1)
 
 	expect_true(all(is.finite(ci)))
@@ -120,11 +127,16 @@ test_that("public information preferences select available score-test informatio
 test_that("public likelihood tests report an unavailable specification as non-estimable", {
 	inf = make_no_likelihood_spec_logit_inference(make_public_contract_logit_design(seed = 13L))
 
-	p_value = inf$compute_score_two_sided_pval(delta = 0)
+	# TODO-115: the unexplained NA now comes with a classed warning (value unchanged).
+	expect_warning(p_value <- inf$compute_score_two_sided_pval(delta = 0), class = "edi_lik_test_unavailable_warning")
 
 	expect_true(is.na(p_value))
-	expect_true(inf$is_nonestimable("estimate"))
-	expect_equal(inf$get_nonestimable_reason(), "likelihood_test_spec_unavailable")
+	# 2026-10-22 (TODO-116 lik-test stage): a missing likelihood spec on a valid Wald fit is a
+	# failure of the score test, not of the primary fit -- the Wald state is kept and the reason
+	# is recorded under procedure_failure_reason$score.
+	expect_false(inf$is_nonestimable())
+	expect_true(all(is.finite(inf$compute_wald_confidence_interval(alpha = 0.05))))
+	expect_equal(inf$.__enclos_env__$private$cached_values$procedure_failure_reason$score, "likelihood_test_spec_unavailable")
 })
 
 make_no_likelihood_spec_std_mod_cache_logit_inference <- function(des){
@@ -172,11 +184,16 @@ test_that("StandardModelCache likelihood tests report an unavailable specificati
 	# already produces.
 	inf = make_no_likelihood_spec_std_mod_cache_logit_inference(make_public_contract_logit_design(seed = 14L))
 
-	p_value = inf$compute_score_two_sided_pval(delta = 0)
+	# TODO-115: the unexplained NA now comes with a classed warning (value unchanged).
+	expect_warning(p_value <- inf$compute_score_two_sided_pval(delta = 0), class = "edi_lik_test_unavailable_warning")
 
 	expect_true(is.na(p_value))
-	expect_true(inf$is_nonestimable("estimate"))
-	expect_equal(inf$get_nonestimable_reason(), "likelihood_test_spec_unavailable")
+	# 2026-10-22 (TODO-116 lik-test stage): a missing likelihood spec on a valid Wald fit is a
+	# failure of the score test, not of the primary fit -- the Wald state is kept and the reason
+	# is recorded under procedure_failure_reason$score.
+	expect_false(inf$is_nonestimable())
+	expect_true(all(is.finite(inf$compute_wald_confidence_interval(alpha = 0.05))))
+	expect_equal(inf$.__enclos_env__$private$cached_values$procedure_failure_reason$score, "likelihood_test_spec_unavailable")
 })
 
 test_that("StandardModelCache likelihood tests still hard-stop when the class does not support likelihood tests at all", {

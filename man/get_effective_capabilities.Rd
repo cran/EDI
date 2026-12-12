@@ -21,7 +21,10 @@ name-only caller for that class.}
 
 \item{des_obj}{Optional design object. Capabilities the design rules out
 (see \code{get_design_excluded_inference_capabilities()}) are removed from
-the answer. If \code{NULL} and a live inference object is available, its
+the answer, as are capabilities the class refuses for the design's
+response type (\code{randomization_ci} on an incidence response or on a
+response whose randomization-CI shift scale differs from the estimand's
+scale). If \code{NULL} and a live inference object is available, its
 own design is used.}
 
 \item{live_obj}{Optional: an already-constructed inference object to use
@@ -34,6 +37,10 @@ Inference$capabilities()) and passing the object as \code{name} instead
 would silently look up the wrong (unregistered) key. Ignored if
 \code{name} is itself a non-character object (that overload already
 derives its own live_obj).}
+}
+\value{
+A character vector of capability names (unique, unordered), after
+  the design, response-type and live-gate refinements described above.
 }
 \description{
 Effective capabilities for an inference class or instance

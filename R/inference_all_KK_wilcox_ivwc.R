@@ -8,14 +8,6 @@
 #' @keywords internal
 KKWilcoxIVWCSource = list(
 	public = list(
-		# @description Override to avoid O(n^2) per-resample HL computation during the bootstrap warm-start
-		# inside compute_rand_confidence_interval. The asymptotic MLE CI is a perfectly
-		# adequate starting bound for the bisection and is computed in O(1).
-		# @param alpha  				The confidence level. Default is 0.05.
-		# @param ... 					Additional arguments passed to super.
-		compute_bootstrap_confidence_interval = function(alpha = 0.05, ...){
-			self$compute_asymp_confidence_interval(alpha)
-		},
 		# @description Initialize KK inverse-variance combined Wilcoxon inference
 		#   and prepare matched/reservoir rank-based components used by
 		#   \code{\link[EDI:InferenceAllKKWilcoxIVWC]{InferenceAllKKWilcoxIVWC}}.
@@ -68,13 +60,14 @@ KKWilcoxIVWCSource = list(
 		#   estimate from a Wilcoxon \strong{signed-rank} test on the within-pair
 		#   differences (\code{stats::wilcox.test(diffs, conf.int = TRUE)}'s
 		#   \code{estimate}, the median of the Walsh averages
-		#   \eqn{(d_i + d_j)/2}), with variance estimated as the sample variance of
-		#   those Walsh averages divided by the number of pairs \eqn{m}. For
+		#   \eqn{(d_i + d_j)/2}), with normal-model calibrated variance
+		#   \eqn{(2\pi/3)\operatorname{Var}(\text{Walsh})/m}. For
 		#   reservoir (unmatched) subjects, \eqn{\hat\beta_r} is the
 		#   Hodges-Lehmann estimate from a Wilcoxon \strong{rank-sum} test between
 		#   treated and control reservoir responses (median of all pairwise
-		#   differences \eqn{y_{T,i} - y_{C,j}}), with an analogous
-		#   pairwise-difference-variance-based estimate. When both sub-estimates
+		#   differences \eqn{y_{T,i} - y_{C,j}}), with normal-model calibrated
+		#   variance \eqn{\pi\operatorname{Var}(Y_T-Y_C)(n_T+n_C)/(6n_Tn_C)}.
+		#   When both sub-estimates
 		#   are usable, the compound estimate is the inverse-variance-weighted
 		#   combination
 		#   \deqn{\hat\beta_T = w^* \hat\beta_m + (1-w^*)\, \hat\beta_r, \qquad
@@ -87,7 +80,8 @@ KKWilcoxIVWCSource = list(
 		#   but applied to rank-based rather than mean-based sub-estimates. If
 		#   only one sub-estimate is usable (e.g. no matched pairs, or a degenerate
 		#   reservoir), \eqn{\hat\beta_T} falls back to that sub-estimate alone.
-		# @param estimate_only If TRUE, skip variance component calculations.
+		# @param estimate_only If TRUE, omit only the final combined standard error;
+		#   component variances are still fitted because they determine IVWC weights.
 		compute_estimate = function(estimate_only = FALSE){
 			private$shared(estimate_only = estimate_only)
 			private$cached_values$beta_hat_T
@@ -106,7 +100,7 @@ KKWilcoxIVWCSource = list(
 		#   interval is 1 - \code{alpha}. The default is 0.05.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared()
 			# Even though estimates are non-parametric, the combined estimator is asymptotically normal
@@ -129,7 +123,7 @@ KKWilcoxIVWCSource = list(
 		#   treatment effect at all this is set to zero (the default).
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared()
 			if (delta == 0){
@@ -156,7 +150,7 @@ KKWilcoxIVWCSource = list(
 		#   jackknife contract this method participates in.
 		# @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_estimate = function(unit = "auto"){
-			private$cache_nonestimable_estimate("kk_wilcox_hl_jackknife_not_supported")
+			private$signal_unsupported_procedure("kk_wilcox_hl_jackknife_not_supported")
 			NA_real_
 		},
 		# @description Reports the jackknife bias-correction estimate as
@@ -167,7 +161,7 @@ KKWilcoxIVWCSource = list(
 		#   jackknife contract.
 		# @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_bias_estimate = function(unit = "auto"){
-			private$cache_nonestimable_estimate("kk_wilcox_hl_jackknife_not_supported")
+			private$signal_unsupported_procedure("kk_wilcox_hl_jackknife_not_supported")
 			NA_real_
 		},
 		# @description Reports the jackknife standard error as non-estimable for
@@ -177,7 +171,7 @@ KKWilcoxIVWCSource = list(
 		#   jackknife contract.
 		# @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_std_error = function(unit = "auto"){
-			private$cache_nonestimable_se("kk_wilcox_hl_jackknife_not_supported")
+			private$signal_unsupported_procedure("kk_wilcox_hl_jackknife_not_supported")
 			NA_real_
 		},
 		# @description Reports the jackknife-Wald p-value as non-estimable here,
@@ -186,7 +180,7 @@ KKWilcoxIVWCSource = list(
 		# @param delta Null treatment-effect value. Default 0.
 		# @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_wald_two_sided_pval = function(delta = 0, unit = "auto"){
-			private$cache_nonestimable_se("kk_wilcox_hl_jackknife_not_supported")
+			private$signal_unsupported_procedure("kk_wilcox_hl_jackknife_not_supported")
 			NA_real_
 		},
 		# @description Reports the jackknife-Wald confidence interval as
@@ -196,7 +190,7 @@ KKWilcoxIVWCSource = list(
 		# @param alpha Significance level. Default 0.05.
 		# @param unit Deletion unit. Default \code{"auto"}.
 		compute_jackknife_wald_confidence_interval = function(alpha = 0.05, unit = "auto"){
-			private$cache_nonestimable_se("kk_wilcox_hl_jackknife_not_supported")
+			private$signal_unsupported_procedure("kk_wilcox_hl_jackknife_not_supported")
 			c(NA_real_, NA_real_)
 		}
 	),
@@ -230,7 +224,8 @@ KKWilcoxIVWCSource = list(
 		compute_basic_match_data = function() private$compute_basic_kk_match_data_impl(),
 		compute_fast_randomization_distr = function(y, permutations, delta, transform_responses, zero_one_logit_clamp = .Machine$double.eps) {
 			# Optimization: w_mat and m_mat are already pre-computed matrices
-			w_mat = permutations$w_mat
+			w_mat = as.matrix(permutations$w_mat)
+			storage.mode(w_mat) = "integer"
 			m_mat = permutations$m_mat
 			nsim = ncol(w_mat)
 			# Reconstruct m_mat if NULL (KK permutations return fixed matching as NULL to save memory)
@@ -241,6 +236,8 @@ KKWilcoxIVWCSource = list(
 				m_mat = matrix(rep(m_vec, nsim), nrow = n_subjects, ncol = nsim)
 				is_fixed_matching = TRUE
 			} else {
+				m_mat = as.matrix(m_mat)
+				storage.mode(m_mat) = "integer"
 				# Check if all matchings are identical
 				is_fixed_matching = TRUE
 				if (nsim > 1) {
@@ -278,7 +275,11 @@ KKWilcoxIVWCSource = list(
 		# Override the per-permutation statistic to avoid the O(n^2) conf.int = TRUE cost.
 		# Uses standardized Wilcoxon W statistics (conf.int = FALSE, O(n log n)) as the
 		# rank test statistic; monotone with the HL / rank-regression estimate under the null.
-		compute_treatment_estimate_during_randomization_inference = function(){
+		# estimate_only is accepted (and ignored: this statistic has no SE) because
+		# the reused-worker randomization and randomization-bootstrap paths call
+		# it as (estimate_only = TRUE); with a bare function() signature that was
+		# an "unused argument" error, silently caught as NA_real_ per draw.
+		compute_treatment_estimate_during_randomization_inference = function(estimate_only = TRUE){
 			KKstats = private$cached_values$KKstats
 			if (is.null(KKstats)){
 				private$compute_basic_match_data()
@@ -321,6 +322,37 @@ KKWilcoxIVWCSource = list(
 				n_components = n_components + 1
 			}
 			if (n_components == 0L) NA_real_ else stat
+		},
+		# The reused-worker randomization and randomization-bootstrap paths
+		# evaluate each draw through this hook. The inherited default shortcuts
+		# to the worker's compute_estimate(), which equals the randomization
+		# statistic for every class that keeps the base definition
+		# (compute_treatment_estimate_during_randomization_inference() ==
+		# compute_estimate()). This class overrides that statistic with the
+		# standardized W sum above, so the default put HL-scale draws (±0.16)
+		# under a W-scale observed value (1.56 on the n = 12 golden fixture):
+		# BRT p = 0.02 vs randomization-test p = 0.31 on the same data. Route
+		# the worker through the same statistic the observed value, the C++
+		# randomization kernel and the non-worker fallbacks all use. Only
+		# randomization_test / randomization_bootstrap reach this hook on a
+		# sequential KK design (ordinary, m-out-of-n and subsampling bootstraps are
+		# unsupported there).
+		# v1.0.6-TODO-217: on a non-sequential matched design (DesignFixedBinaryMatch)
+		# the m-out-of-n bootstrap, subsampling and the jackknife distribution do
+		# reach this hook, and returned W statistics (replicate means 1.47 / 1.52 /
+		# 2.44 for an HL estimate of 0.63). Only the randomization operations use the
+		# W scale; every other operation gets the estimate, as the slow path does.
+		compute_bootstrap_worker_estimate = function(worker_state){
+			worker = worker_state$worker
+			if (is.function(worker$is_nonestimable) && isTRUE(worker$is_nonestimable("estimate"))) {
+				return(NA_real_)
+			}
+			op = private$active_resampling_operation
+			if (!is.null(op) && !(op %in% c("rand", "rand_bootstrap"))) {
+				return(private$compute_bootstrap_worker_estimate_via_compute_treatment_estimate(worker_state))
+			}
+			stat = worker$.__enclos_env__$private$compute_treatment_estimate_during_randomization_inference(estimate_only = TRUE)
+			as.numeric(stat)[1L]
 		},
 		shared = function(estimate_only = FALSE){
 			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
@@ -377,10 +409,15 @@ KKWilcoxIVWCSource = list(
 			}, error = function(e) NULL)
 			if (is.null(mod)) return(invisible(NULL))
 			beta = as.numeric(mod$estimate)
-			# Variance of Walsh averages / m — matches C++ fast-path estimate_hl_ssq_signed_rank
+			# A Walsh average has half the normal-model variance of one paired
+			# difference, but the signed-rank HL estimator's normal-model variance
+			# is pi / 3 times that of the mean. The former implementation used
+			# var(Walsh) / m and therefore missed the 2*pi/3 calibration factor.
+			# Keep this in lockstep with estimate_hl_ssq_signed_rank() in
+			# fast_wilcox_hl.cpp, which is used for the fast bootstrap distribution.
 			se_sq = if (m_pairs >= 2L) {
 				walsh = unlist(lapply(seq_len(m_pairs), function(i) (diffs[i] + diffs[i:m_pairs]) / 2))
-				var(walsh) / m_pairs
+				var(walsh) * (2 * pi / 3) / m_pairs
 			} else NA_real_
 			private$cached_values$beta_T_matched     = if (length(beta) == 1L && is.finite(beta)) beta else NA_real_
 			private$cached_values$ssq_beta_T_matched = if (is.finite(se_sq) && se_sq > 0) se_sq else NA_real_
@@ -395,9 +432,14 @@ KKWilcoxIVWCSource = list(
 			}, error = function(e) NULL)
 			if (is.null(mod)) return(invisible(NULL))
 			beta = as.numeric(mod$estimate)
-			# Variance of pairwise differences / (n_t + n_c) — matches C++ estimate_hl_ssq_rank_sum
+			# Normal-calibrated rank-sum HL variance. For common normal group
+			# variance sigma^2 this is pi*sigma^2/3 * (1/n_t + 1/n_c).
+			# Expressing it through pairwise differences keeps the R and native
+			# bootstrap paths identical, including unequal reservoir arm sizes.
 			se_sq = if (length(yT) >= 2L && length(yC) >= 2L) {
-				var(as.vector(outer(yT, yC, FUN = "-"))) / (length(yT) + length(yC))
+				n_t = length(yT)
+				n_c = length(yC)
+				var(as.vector(outer(yT, yC, FUN = "-"))) * pi * (n_t + n_c) / (6 * n_t * n_c)
 			} else NA_real_
 			private$cached_values$beta_T_reservoir     = if (length(beta) == 1L && is.finite(beta)) beta else NA_real_
 			private$cached_values$ssq_beta_T_reservoir = if (is.finite(se_sq) && se_sq > 0) se_sq else NA_real_
@@ -491,6 +533,8 @@ KKWilcoxIVWCSource$private = kk_wilcox_source_private[
 #' computing a (statistically unreliable) delete-1 jackknife of the
 #' Hodges-Lehmann functional.
 #'
+#' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
+#'
 #' @references Hodges, J. L., and Lehmann, E. L. (1963). "Estimates of Location
 #'   Based on Rank Tests." \emph{The Annals of Mathematical Statistics}, 34(2),
 #'   598-611, \doi{10.1214/aoms/1177704172}, for the Hodges-Lehmann estimator
@@ -499,8 +543,6 @@ KKWilcoxIVWCSource$private = kk_wilcox_source_private[
 #'   efficiency." \emph{Biometrics}, 70(2), 378-388, \doi{10.1111/biom.12148},
 #'   for the KK matching-on-the-fly design and the inverse-variance combination
 #'   of matched-pair and reservoir estimates.
-#'
-#' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 #'
 #' @examples
 #' \donttest{
@@ -516,7 +558,13 @@ KKWilcoxIVWCSource$private = kk_wilcox_source_private[
 InferenceAllKKWilcoxIVWC = define_inference_class(
 	classname = "InferenceAllKKWilcoxIVWC",
 	inherit = Inference,
-	components = c("RandomizationBootstrapCI", "Wald", "KKWilcoxIVWC"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"Jackknife",
+		"Wald",
+		"KKWilcoxIVWC"
+	),
 	public = list(
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),
@@ -526,7 +574,6 @@ InferenceAllKKWilcoxIVWC = define_inference_class(
 			"compute_rand_two_sided_pval",
 			"initialize",
 			"approximate_bootstrap_distribution_beta_hat_T",
-			"compute_bootstrap_confidence_interval",
 			"compute_estimate",
 			"compute_asymp_confidence_interval",
 			"compute_asymp_two_sided_pval",
@@ -556,10 +603,6 @@ InferenceAllKKWilcoxIVWC = define_inference_class(
 		)
 	)
 )
-
-#' @R6method InferenceAllKKWilcoxIVWC$compute_bootstrap_confidence_interval
-#' @template kk-wilcox-ivwc-bootstrap-confidence-interval
-NULL
 
 #' @R6method InferenceAllKKWilcoxIVWC$initialize
 #' @template kk-wilcox-ivwc-initialize

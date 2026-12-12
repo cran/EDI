@@ -14,18 +14,107 @@
 	invisible(NULL)
 }
 
-.conservative_kk_onelik_pval = function(model_p, design_p){
+# TODO-121: the conservative rule returns max(model, design). When the model
+# (score / LR / gradient) quantity is unavailable the design-based Wald value
+# used to be returned silently under the score / LR label. Warn (classed,
+# once per object and testing type) so the substitution is never silent.
+.warn_kk_onelik_model_test_unavailable = function(owner, label){
+	if (is.null(owner) || is.null(label)) return(invisible(FALSE))
+	priv = owner$private
+	if (!is.null(priv$active_resampling_operation)) return(invisible(FALSE))
+	warned = priv$cached_values$lik_test_wald_fallback_warned %||% character()
+	if (label %in% warned) return(invisible(FALSE))
+	priv$cached_values$lik_test_wald_fallback_warned = c(warned, label)
+	warning(structure(
+		class = c("edi_lik_test_wald_fallback", "warning", "condition"),
+		list(
+			message = paste0(
+				class(owner$self)[1L], ": the ", label, " test could not be computed from the model ",
+				"likelihood, so the returned value is the design-based Wald value, NOT a ",
+				label, " test. Use testing_type = \"wald\" explicitly if that is what you want. ",
+				"Suppress with suppressWarnings(expr, classes = \"edi_lik_test_wald_fallback\")."
+			),
+			call = NULL
+		)
+	))
+	invisible(TRUE)
+}
+
+# Likelihood-test spec for the pairs-only / reservoir-only fallback fits of
+# InferenceCountKKCondPoissonOneLik (TODO-121): those fits set no combined
+# likelihood context, so get_likelihood_test_spec() returned NULL and score / LR
+# were silently served by the Wald path. Pairs-only is the conditional
+# (binomial-logit) likelihood with beta_T as the intercept; reservoir-only is an
+# ordinary Poisson-log likelihood. Both are fit / refit-under-null with glm.fit.
+kk_cpoisson_glm_fallback_spec = function(ctx){
+	Z = as.matrix(ctx$Z)
+	y = as.numeric(ctx$y)
+	size = ctx$size
+	j = as.integer(ctx$j_treat)
+	binom = identical(ctx$fallback, "pairs_only")
+	nll = function(b){
+		eta = as.numeric(Z %*% b)
+		if (binom) {
+			-sum(y * eta - size * (pmax(eta, 0) + log1p(exp(-abs(eta)))))
+		} else {
+			-sum(y * eta - exp(eta) - lgamma(y + 1))
+		}
+	}
+	weights_at = function(b){
+		eta = as.numeric(Z %*% b)
+		if (binom) { pr = stats::plogis(eta); list(res = y - size * pr, w = size * pr * (1 - pr)) }
+		else { mu = exp(eta); list(res = y - mu, w = mu) }
+	}
+	make_fit = function(b) list(b = b, params = b, converged = TRUE, neg_loglik = nll(b))
+	fit_with_fixed = function(delta){
+		delta = as.numeric(delta)[1L]
+		if (!is.finite(delta)) return(NULL)
+		if (ncol(Z) == 1L) return(make_fit(delta))
+		g = tryCatch(suppressWarnings(stats::glm.fit(
+			x = Z[, -j, drop = FALSE],
+			y = if (binom) y / size else y,
+			weights = if (binom) size else rep(1, length(y)),
+			offset = delta * Z[, j],
+			family = if (binom) stats::binomial() else stats::poisson()
+		)), error = function(e) NULL)
+		if (is.null(g) || !isTRUE(g$converged) || !all(is.finite(g$coefficients))) return(NULL)
+		b = numeric(ncol(Z)); b[j] = delta; b[-j] = g$coefficients
+		make_fit(b)
+	}
+	full = tryCatch(suppressWarnings(stats::glm.fit(
+		x = Z, y = if (binom) y / size else y,
+		weights = if (binom) size else rep(1, length(y)),
+		family = if (binom) stats::binomial() else stats::poisson()
+	)), error = function(e) NULL)
+	if (is.null(full) || !isTRUE(full$converged) || !all(is.finite(full$coefficients))) return(NULL)
+	info = function(fit) crossprod(Z, Z * weights_at(as.numeric(fit$b))$w)
+	list(
+		dat = NULL, fallback = ctx$fallback, X = Z, y = y, j = j,
+		full_fit = make_fit(as.numeric(full$coefficients)),
+		fit_null = function(delta, start = NULL) fit_with_fixed(delta),
+		extract_start = function(fit) as.numeric(fit$params %||% fit$b),
+		score = function(fit) as.numeric(crossprod(Z, weights_at(as.numeric(fit$b))$res)),
+		observed_information = info, fisher_information = info, information = info,
+		neg_loglik = function(fit) nll(as.numeric(fit$b))
+	)
+}
+
+.conservative_kk_onelik_pval = function(model_p, design_p, owner = NULL, label = NULL){
+	if (length(model_p) != 1L || !is.finite(model_p)) {
+		if (length(design_p) == 1L && is.finite(design_p)) .warn_kk_onelik_model_test_unavailable(owner, label)
+	}
 	vals = as.numeric(c(model_p, design_p))
 	vals = vals[is.finite(vals)]
 	if (!length(vals)) return(NA_real_)
 	min(1, max(0, max(vals)))
 }
 
-.conservative_kk_onelik_ci = function(model_ci, design_ci, alpha = 0.05){
+.conservative_kk_onelik_ci = function(model_ci, design_ci, alpha = 0.05, owner = NULL, label = NULL){
 	model_ci = as.numeric(model_ci)
 	design_ci = as.numeric(design_ci)
 	ok_model = length(model_ci) >= 2L && all(is.finite(model_ci[1:2]))
 	ok_design = length(design_ci) >= 2L && all(is.finite(design_ci[1:2]))
+	if (!ok_model && ok_design) .warn_kk_onelik_model_test_unavailable(owner, label)
 	ci = c(NA_real_, NA_real_)
 	names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
 	if (!ok_model && !ok_design) return(ci)
@@ -39,6 +128,118 @@
 	}
 	ci[] = c(min(model_ci[1L], design_ci[1L]), max(model_ci[2L], design_ci[2L]))
 	ci
+}
+
+# v1.0.6-TODO-380 (owner, 2026-11-21): testing_type
+# "lik_ratio_bartlett_approx_design_conservative" on the KK count OneLik classes.
+# "lik_ratio_bartlett_approx" stays the model-only Bartlett-corrected LR test;
+# this type combines it with the design-based Wald test by the rule the
+# lik_ratio / score / gradient types use: the larger p-value and the union of
+# the intervals. The design Wald quantities are read (and restored) around the
+# model call, as in those types, because the generic likelihood path refits.
+.kk_onelik_bartlett_design_conservative_ci = function(self, private, alpha = 0.05, B = 99){
+	private$shared(estimate_only = FALSE)
+	beta_design = private$cached_values$beta_hat_T
+	se_design = private$cached_values$s_beta_hat_T
+	df_design = private$cached_values$df
+	ci_design = private$compute_z_or_t_ci_from_s_and_df(alpha)
+	ci_model = tryCatch(self$compute_lik_ratio_bartlett_approx_confidence_interval(alpha = alpha, B = B), error = function(e) c(NA_real_, NA_real_))
+	private$cached_values$beta_hat_T = beta_design
+	private$cached_values$s_beta_hat_T = se_design
+	private$cached_values$df = df_design
+	if (all(is.finite(ci_design[1:2]))) private$clear_nonestimable_state()
+	.conservative_kk_onelik_ci(ci_model, ci_design, alpha, owner = list(self = self, private = private), label = "lik_ratio_bartlett_approx")
+}
+
+.kk_onelik_bartlett_design_conservative_pval = function(self, private, delta = 0, B = 99){
+	private$shared(estimate_only = FALSE)
+	beta_design = private$cached_values$beta_hat_T
+	se_design = private$cached_values$s_beta_hat_T
+	df_design = private$cached_values$df
+	p_design = private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
+	p_model = tryCatch(self$compute_lik_ratio_bartlett_approx_two_sided_pval(delta = delta, B = B), error = function(e) NA_real_)
+	private$cached_values$beta_hat_T = beta_design
+	private$cached_values$s_beta_hat_T = se_design
+	private$cached_values$df = df_design
+	if (is.finite(p_design)) private$clear_nonestimable_state()
+	.conservative_kk_onelik_pval(p_model, p_design, owner = list(self = self, private = private), label = "lik_ratio_bartlett_approx")
+}
+
+# The supported testing types of the KK count OneLik classes: the design-conservative
+# Bartlett option is offered wherever the approximate Bartlett factor is.
+.kk_onelik_supported_testing_types = function(private){
+	c("wald", "score", "gradient", "lik_ratio",
+		if (isTRUE(private$supports_bartlett_likelihood_ratio_approx())) "lik_ratio_bartlett_approx_design_conservative")
+}
+
+# v1.0.6-TODO-195 (1), 2026-11-19: the KK hurdle-Poisson classes fit the count
+# part of a hurdle model, a zero-truncated Poisson GLMM on the matched rows with a
+# positive count (fast_hurdle_poisson_glmm_cpp()); the hurdle (zero vs. positive)
+# part never enters. The OneLik class adds a plain Poisson likelihood on the
+# reservoir rows with the same coefficients. So the guards the other
+# zero-augmented classes apply to their positive rows apply here, to the rows
+# that actually enter the count likelihood ("count rows"):
+#   * aliased count covariates on those rows are dropped, as glm does
+#     (v1.0.6-TODO-195 (2), zero_augmented_drop_aliased_count_cols());
+#   * a treatment coefficient those rows do not identify is not estimable
+#     (v1.0.6-TODO-186, zero_augmented_count_treatment_identified());
+#   * an arm whose truncated rows all have y = 1 and whose Poisson (reservoir)
+#     rows all have y = 0 (and that has at least one count row) sends the
+#     treatment coefficient to infinity: lowering that arm's rate alone raises
+#     every one of its terms (v1.0.6-TODO-195 (3),
+#     zero_augmented_count_mle_infinite_arms() for the truncated-only case).
+# Before this, such data gave arbitrary estimates (e.g. -0.43 with SE 0.31 when
+# every positive matched row was treated, -14 with SE 335 when every treated
+# positive count was 1) and randomization replicates stuck at the warm start.
+# The matched rows with a positive count enter the OneLik likelihood only when
+# there are more of them than coefficients (combined_hurdle_neg_loglik()); the
+# guard uses the same rule. Returns list(X, keep, dropped, reason, arms); reason
+# is NULL when the fit can go ahead, else "kk_hurdle_count_treatment_unidentified"
+# or "kk_hurdle_count_mle_not_finite".
+kk_hurdle_count_guard = function(X_fit, y, j_treat, matched_idx, reservoir_idx = integer(), weights = NULL,
+		harden = TRUE, matched_needs_more_rows_than_coefs = FALSE) {
+	X_fit = as.matrix(X_fit)
+	y = as.numeric(y)
+	n = nrow(X_fit)
+	out = list(X = X_fit, keep = seq_len(ncol(X_fit)), dropped = character(), reason = NULL, arms = numeric())
+	if (length(y) != n || !is.finite(j_treat) || j_treat < 1L || j_treat > ncol(X_fit)) return(out)
+	wts = if (is.null(weights)) rep(1, n) else as.numeric(weights)
+	if (length(wts) != n) return(out)
+	ok = is.finite(y) & is.finite(wts) & wts > 0
+	in_matched = seq_len(n) %in% matched_idx
+	trunc_cand = in_matched & ok & y > 0
+	pois = (seq_len(n) %in% reservoir_idx) & ok
+	count_rows = function(p) pois | (trunc_cand & (!matched_needs_more_rows_than_coefs || sum(trunc_cand) > p))
+	if (isTRUE(harden) && identical(as.integer(j_treat), 2L)) {
+		rows = count_rows(ncol(X_fit))
+		if (any(rows)) {
+			res = zero_augmented_drop_aliased_count_cols(X_fit[rows, , drop = FALSE], rep(1, sum(rows)), j_treat = 2L)
+			if (length(res$dropped)) {
+				out$X = X_fit[, res$keep, drop = FALSE]
+				out$keep = res$keep
+				out$dropped = res$dropped
+			}
+		}
+	}
+	rows = count_rows(ncol(out$X))
+	if (!any(rows) || !zero_augmented_count_treatment_identified(out$X[rows, , drop = FALSE], rep(1, sum(rows)), j_treat = j_treat)) {
+		out$reason = "kk_hurdle_count_treatment_unidentified"
+		return(out)
+	}
+	trunc = trunc_cand & rows
+	arm = as.numeric(out$X[, j_treat])
+	arms = sort(unique(arm[rows]))
+	if (length(arms) == 2L) {
+		at_infinity = vapply(arms, function(a) {
+			sel = arm == a
+			all(y[sel & trunc] == 1) && all(y[sel & pois] == 0)
+		}, logical(1))
+		if (any(at_infinity)) {
+			out$reason = "kk_hurdle_count_mle_not_finite"
+			out$arms = arms[at_infinity]
+		}
+	}
+	out
 }
 
 # Static leaf source (2026-08-17 migration, same shape as
@@ -99,8 +300,9 @@ CountKKHurdlePoissonIVWCSource = list(
 		#' @description Compute the IVWC hurdle-Poisson treatment-effect estimate by
 		#'   fitting matched-pair and reservoir count models and combining their
 		#'   log-rate treatment coefficients.
-		#' @param estimate_only If \code{TRUE}, skip standard-error calculations.
-		#' @param estimate_only If TRUE, skip variance component calculations.
+		#' @param estimate_only If \code{TRUE}, return only the combined estimate.
+		#'   Component variances are still fitted because they define the IVWC
+		#'   weights; replacing them with placeholders would change the estimate.
 		compute_estimate = function(estimate_only = FALSE){
 			private$shared(estimate_only = estimate_only)
 			private$cached_values$beta_hat_T
@@ -109,11 +311,10 @@ CountKKHurdlePoissonIVWCSource = list(
 		#'   from the combined treatment estimate and standard error; see
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared Wald
 		#'   interval semantics.
-		#' @param alpha Confidence level.
-		#' @param alpha The significance level (default 0.05).
+		#' @param alpha The significance level (default 0.05); the interval has level 1 - alpha.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -125,7 +326,7 @@ CountKKHurdlePoissonIVWCSource = list(
 		#' @param delta The null treatment effect (default 0).
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared()
 			if (delta == 0){
@@ -145,7 +346,8 @@ CountKKHurdlePoissonIVWCSource = list(
 		#'   reservoir fit (\code{fast_poisson_regression_weighted_cpp()}) the
 		#'   same inverse-variance way as \code{$compute_estimate()}.
 		#' @param subject_or_block_weights Row weights for the bootstrap sample.
-		#' @param estimate_only If TRUE, skip variance calculations.
+		#' @param estimate_only If TRUE, return only the combined estimate. Component
+		#'   variances are nevertheless computed to retain IVWC weighting.
 		compute_estimate_with_bootstrap_weights = function(subject_or_block_weights, estimate_only = FALSE){
 			row_weights = as.numeric(private$expand_subject_or_block_weights_to_row_weights(subject_or_block_weights))
 			X = private$build_model_matrix()
@@ -158,11 +360,10 @@ CountKKHurdlePoissonIVWCSource = list(
 			ssq_m = NA_real_
 			if (length(matched_idx) > 0L){
 				res_m = private$fit_hurdle_for_matched_pairs(
-					X, matched_idx, m_vec, se = !estimate_only,
-					weights = row_weights[matched_idx]
+					X, matched_idx, m_vec, weights = row_weights[matched_idx]
 				)
 				beta_m = res_m$beta_hat
-				ssq_m = if (!estimate_only) res_m$se^2 else 1.0
+				ssq_m = res_m$se^2
 			}
 			m_ok = is.finite(beta_m) && is.finite(ssq_m) && ssq_m > 0
 
@@ -170,11 +371,10 @@ CountKKHurdlePoissonIVWCSource = list(
 			ssq_r = NA_real_
 			if (length(reservoir_idx) > 1L && length(unique(private$w[reservoir_idx])) > 1L){
 				res_r = private$fit_poisson_for_reservoir(
-					X, reservoir_idx, estimate_only = estimate_only,
-					weights = row_weights[reservoir_idx]
+					X, reservoir_idx, weights = row_weights[reservoir_idx]
 				)
 				beta_r = res_r$beta_hat
-				ssq_r = if (!estimate_only) res_r$ssq_hat else 1.0
+				ssq_r = res_r$ssq_hat
 			}
 			r_ok = is.finite(beta_r) && is.finite(ssq_r) && ssq_r > 0
 
@@ -201,8 +401,8 @@ CountKKHurdlePoissonIVWCSource = list(
 		# Wald-only IVWC combination; the KKPassThrough contract requires the
 		# host to declare this (the old ladder inherited it from InferenceAsymp).
 		supports_likelihood_tests = function() FALSE,
-		# Overridden to avoid the heavy summary() call during randomization iterations.
-		# Extracts the fixed-effect coefficient for "w" directly from the fit.
+		# The randomization statistic must retain the observed IVWC estimand, so
+		# component variances are required even though only the point estimate returns.
 		compute_treatment_estimate_during_randomization_inference = function(estimate_only = TRUE){
 			X = private$build_model_matrix()
 			split = split_kk_matched_reservoir_idx(private$m, nrow(X))
@@ -212,7 +412,7 @@ CountKKHurdlePoissonIVWCSource = list(
 			beta_m = NA_real_
 			ssq_m = NA_real_
 			if (length(matched_idx) > 0L){
-				res_m = private$fit_hurdle_for_matched_pairs(X, matched_idx, m_vec, se = FALSE)
+				res_m = private$fit_hurdle_for_matched_pairs(X, matched_idx, m_vec)
 				beta_m = res_m$beta_hat
 				ssq_m = res_m$se^2
 			}
@@ -220,7 +420,7 @@ CountKKHurdlePoissonIVWCSource = list(
 			beta_r = NA_real_
 			ssq_r = NA_real_
 			if (length(reservoir_idx) > 1L && length(unique(private$w[reservoir_idx])) > 1L){
-				res_r = private$fit_poisson_for_reservoir(X, reservoir_idx, estimate_only = estimate_only)
+				res_r = private$fit_poisson_for_reservoir(X, reservoir_idx)
 				beta_r = res_r$beta_hat
 				ssq_r = res_r$ssq_hat
 			}
@@ -250,7 +450,7 @@ CountKKHurdlePoissonIVWCSource = list(
 			private$compute_fast_randomization_distr_via_reused_worker(y, permutations, delta, transform_responses, zero_one_logit_clamp = zero_one_logit_clamp)
 		},
 		build_model_matrix = function(){
-			if (ncol(as.matrix(private$X)) > 0){
+			if (ncol(as.matrix(private$get_X())) > 0){
 				X = private$create_design_matrix()
 				full_names = c("(Intercept)", "w", if (ncol(X) > 2L) paste0("x", seq_len(ncol(X) - 2L)) else NULL)
 				colnames(X) = full_names[seq_len(ncol(X))]
@@ -268,10 +468,13 @@ CountKKHurdlePoissonIVWCSource = list(
 			m_vec = split$m_vec
 			matched_idx = split$matched_idx
 			reservoir_idx = split$reservoir_idx
+			private$cached_values$matched_component_nonestimable_reason = NULL
+			res_m = NULL
 			if (length(matched_idx) > 0L){
-				res_m = private$fit_hurdle_for_matched_pairs(X, matched_idx, m_vec, se = !estimate_only)
+				res_m = private$fit_hurdle_for_matched_pairs(X, matched_idx, m_vec)
 				private$cached_values$beta_T_matched = res_m$beta_hat
-				if (!estimate_only) private$cached_values$ssq_beta_T_matched = res_m$se^2 else private$cached_values$ssq_beta_T_matched = 1.0
+				private$cached_values$ssq_beta_T_matched = res_m$se^2
+				private$cached_values$matched_component_nonestimable_reason = res_m$reason
 			}
 			beta_m = private$cached_values$beta_T_matched
 			ssq_m = private$cached_values$ssq_beta_T_matched
@@ -279,9 +482,9 @@ CountKKHurdlePoissonIVWCSource = list(
 				!is.null(ssq_m) && is.finite(ssq_m) && ssq_m > 0
 			if (length(reservoir_idx) > 1L &&
 				length(unique(private$w[reservoir_idx])) > 1L){
-				res_r = private$fit_poisson_for_reservoir(X, reservoir_idx, estimate_only = estimate_only)
+				res_r = private$fit_poisson_for_reservoir(X, reservoir_idx)
 				private$cached_values$beta_T_reservoir = res_r$beta_hat
-				if (!estimate_only) private$cached_values$ssq_beta_T_reservoir = res_r$ssq_hat else private$cached_values$ssq_beta_T_reservoir = 1.0
+				private$cached_values$ssq_beta_T_reservoir = res_r$ssq_hat
 			}
 			beta_r = private$cached_values$beta_T_reservoir
 			ssq_r = private$cached_values$ssq_beta_T_reservoir
@@ -300,6 +503,13 @@ CountKKHurdlePoissonIVWCSource = list(
 				private$cached_values$beta_hat_T = beta_r
 			if (estimate_only) return(invisible(NULL))
 				private$cached_values$s_beta_hat_T = sqrt(ssq_r)
+			} else if (!is.null(res_m$reason)) {
+				# v1.0.6-TODO-195 (1) / (3): no reservoir to fall back on, so the
+				# matched component's guard decides the estimate.
+				private$cache_nonestimable_estimate(res_m$reason)
+				if (identical(res_m$reason, "kk_hurdle_count_mle_not_finite")) {
+					edi_warn_hurdle_count_mle_not_finite(self, private, res_m$arms, reason = res_m$reason)
+				}
 			} else {
 				private$cache_nonestimable_estimate("kk_hurdle_poisson_ivwc_no_usable_component")
 			}
@@ -310,7 +520,7 @@ CountKKHurdlePoissonIVWCSource = list(
 			rhs = paste(c(fixed_terms, "(1 | pair_group)"), collapse = " + ")
 			stats::as.formula(paste("y ~", rhs))
 		},
-		fit_hurdle_for_matched_pairs = function(X, matched_idx, m_vec, se = TRUE, weights = NULL){
+		fit_hurdle_for_matched_pairs = function(X, matched_idx, m_vec, weights = NULL){
 			X_matched = X[matched_idx, , drop = FALSE]
 			if (is.null(dim(X_matched)) || ncol(X_matched) < 2L) {
 				return(list(beta_hat = NA_real_, se = NA_real_))
@@ -319,6 +529,20 @@ CountKKHurdlePoissonIVWCSource = list(
 			X_fit = reduced$X
 			if (is.null(X_fit) || !is.finite(reduced$j_treat) || nrow(X_fit) <= ncol(X_fit)){
 				return(list(beta_hat = NA_real_, se = NA_real_))
+			}
+			# v1.0.6-TODO-195 (1): the matched component is the count part of a
+			# hurdle model, learned from the positive matched rows only; apply the
+			# zero-augmented guards there (see kk_hurdle_count_guard()). A failed
+			# guard makes this component unusable, so the IVWC estimate is the
+			# reservoir's alone, as for any failed component.
+			guard = kk_hurdle_count_guard(X_fit, private$y[matched_idx], reduced$j_treat,
+				matched_idx = seq_len(nrow(X_fit)), weights = weights, harden = private$harden)
+			if (length(guard$dropped)) {
+				edi_warn_covariate_dropped_once(self, private, guard$dropped, "aliased_on_positive_rows")
+				X_fit = guard$X
+			}
+			if (!is.null(guard$reason)) {
+				return(list(beta_hat = NA_real_, se = NA_real_, reason = guard$reason, arms = guard$arms))
 			}
 			# No weighted variant of the Rcpp matched-pair hurdle-GLMM optimizer
 			# exists, so a caller-supplied weights vector always routes through
@@ -329,10 +553,9 @@ CountKKHurdlePoissonIVWCSource = list(
 					X_fit = X_fit,
 					y_fit = private$y[matched_idx],
 					group_id = m_vec[matched_idx],
-					j_treat = reduced$j_treat,
-					se = se
+					j_treat = reduced$j_treat
 				)
-				if (is.finite(res$beta_hat) && (!se || (is.finite(res$se) && res$se > 0))) {
+				if (is.finite(res$beta_hat) && is.finite(res$se) && res$se > 0) {
 					return(res)
 				}
 			}
@@ -340,20 +563,21 @@ CountKKHurdlePoissonIVWCSource = list(
 				X_fit = X_fit,
 				y_fit = private$y[matched_idx],
 				group_id = m_vec[matched_idx],
-				se = se,
 				weights = weights
 			)
 		},
-		fit_hurdle_for_matched_pairs_rcpp = function(X_fit, y_fit, group_id, j_treat, se = TRUE){
-			fit = tryCatch(
+		fit_hurdle_for_matched_pairs_rcpp = function(X_fit, y_fit, group_id, j_treat){
+			fit = tryCatch({
+				# v1.0.6-TODO-195 (4): see edi_check_count_kernel_inputs().
+				edi_check_count_kernel_inputs("fast_hurdle_poisson_glmm_cpp", X_fit, y_fit, group_id = group_id)
 				fast_hurdle_poisson_glmm_cpp(
 					X = as.matrix(X_fit),
 					y = as.numeric(y_fit),
 					group_id = as.integer(group_id),
 					j_T = as.integer(j_treat - 1L),
-					estimate_only = !se,
+					estimate_only = FALSE,
 					optimization_alg = private$optimization_alg
-				),
+				)},
 				error = function(e) NULL
 			)
 			if (is.null(fit) || !isTRUE(fit$converged)) return(list(beta_hat = NA_real_, se = NA_real_))
@@ -361,7 +585,6 @@ CountKKHurdlePoissonIVWCSource = list(
 			if (!is.finite(beta_hat) || abs(beta_hat) > private$max_abs_reasonable_coef) {
 				return(list(beta_hat = NA_real_, se = NA_real_))
 			}
-			if (!se) return(list(beta_hat = beta_hat, se = 1.0))
 			ssq = as.numeric(fit$ssq_b_T)
 			if (!is.finite(ssq) || ssq <= 0) return(list(beta_hat = NA_real_, se = NA_real_))
 			se_val = sqrt(ssq)
@@ -370,7 +593,7 @@ CountKKHurdlePoissonIVWCSource = list(
 			}
 			list(beta_hat = beta_hat, se = se_val)
 		},
-		fit_hurdle_for_matched_pairs_glmm_tmb = function(X_fit, y_fit, group_id, se = TRUE, weights = NULL){
+		fit_hurdle_for_matched_pairs_glmm_tmb = function(X_fit, y_fit, group_id, weights = NULL){
 			if (!check_package_installed("glmmTMB")) return(list(beta_hat = NA_real_, se = NA_real_))
 			pred_df = as.data.frame(X_fit[, -1, drop = FALSE])
 			colnames(pred_df)[1] = "w"
@@ -379,7 +602,7 @@ CountKKHurdlePoissonIVWCSource = list(
 				pred_df,
 				pair_group = factor(group_id)
 			)
-			glmm_control = glmmTMB::glmmTMBControl(parallel = self$num_cores)
+			glmm_control = glmmTMB::glmmTMBControl(parallel = 1L) # one TMB thread: core-count invariance (v1.0.6-TODO-62)
 			formula_cond = private$build_glmm_formula(dat)
 			mod = tryCatch(
 				suppressWarnings(suppressMessages(
@@ -390,7 +613,7 @@ CountKKHurdlePoissonIVWCSource = list(
 						data = dat,
 						weights = weights,
 						control = glmm_control,
-						se = se
+						se = TRUE
 					)
 				)),
 				error = function(e) NULL
@@ -406,20 +629,13 @@ CountKKHurdlePoissonIVWCSource = list(
 							data = dat,
 							weights = weights,
 							control = glmm_control,
-							se = se
+							se = TRUE
 						)
 					)),
 					error = function(e) NULL
 				)
 			}
 			if (is.null(mod)) return(list(beta_hat = NA_real_, se = NA_real_))
-			if (!se){
-				beta = glmmTMB::fixef(mod)$cond
-				if ("w" %in% names(beta)){
-					return(list(beta_hat = as.numeric(beta["w"]), se = 1.0)) # Return dummy SE > 0
-				}
-				return(list(beta_hat = NA_real_, se = NA_real_))
-			}
 			coef_table = tryCatch(summary(mod)$coefficients$cond, error = function(e) NULL)
 			if (is.null(coef_table) || !("w" %in% rownames(coef_table))) return(list(beta_hat = NA_real_, se = NA_real_))
 			beta_hat = as.numeric(coef_table["w", "Estimate"])
@@ -427,7 +643,7 @@ CountKKHurdlePoissonIVWCSource = list(
 			if (!is.finite(beta_hat) || !is.finite(se_val) || se_val <= 0) return(list(beta_hat = NA_real_, se = NA_real_))
 			list(beta_hat = beta_hat, se = se_val)
 		},
-		fit_poisson_for_reservoir = function(X, reservoir_idx, estimate_only = FALSE, weights = NULL){
+		fit_poisson_for_reservoir = function(X, reservoir_idx, weights = NULL){
 			X_res = X[reservoir_idx, , drop = FALSE]
 			if (is.null(dim(X_res)) || ncol(X_res) < 2L) {
 				return(list(beta_hat = NA_real_, ssq_hat = NA_real_))
@@ -444,10 +660,6 @@ CountKKHurdlePoissonIVWCSource = list(
 				)
 				if (is.null(mod) || !isTRUE(mod$converged)) return(list(beta_hat = NA_real_, ssq_hat = NA_real_))
 				beta_hat = as.numeric(mod$b[reduced$j_treat])
-				if (estimate_only) {
-					if (!is.finite(beta_hat)) return(list(beta_hat = NA_real_, ssq_hat = NA_real_))
-					return(list(beta_hat = beta_hat, ssq_hat = 1))
-				}
 				XtWX = mod$XtWX
 				ssq_hat = tryCatch({
 					inv_XtWX = solve(XtWX)
@@ -456,19 +668,12 @@ CountKKHurdlePoissonIVWCSource = list(
 				if (!is.finite(beta_hat) || !is.finite(ssq_hat) || ssq_hat <= 0) return(list(beta_hat = NA_real_, ssq_hat = NA_real_))
 				return(list(beta_hat = beta_hat, ssq_hat = ssq_hat))
 			}
-			mod = tryCatch({
-				if (estimate_only) {
-					fast_poisson_regression_cpp(X_fit, private$y[reservoir_idx])
-				} else {
-					fast_poisson_regression_with_var_cpp(X_fit, private$y[reservoir_idx], j = reduced$j_treat)
-				}
-			}, error = function(e) NULL)
+			mod = tryCatch(
+				fast_poisson_regression_with_var_cpp(X_fit, private$y[reservoir_idx], j = reduced$j_treat),
+				error = function(e) NULL
+			)
 			if (is.null(mod) || !isTRUE(mod$converged)) return(list(beta_hat = NA_real_, ssq_hat = NA_real_))
 			beta_hat = as.numeric(mod$b[reduced$j_treat])
-			if (estimate_only) {
-				if (!is.finite(beta_hat)) return(list(beta_hat = NA_real_, ssq_hat = NA_real_))
-				return(list(beta_hat = beta_hat, ssq_hat = 1))
-			}
 			ssq_hat = as.numeric(mod$ssq_b_j)
 			if (!is.finite(beta_hat) || !is.finite(ssq_hat) || ssq_hat <= 0) return(list(beta_hat = NA_real_, ssq_hat = NA_real_))
 			list(beta_hat = beta_hat, ssq_hat = ssq_hat)
@@ -484,11 +689,33 @@ CountKKHurdlePoissonIVWCSource = list(
 #' component is fit with an ordinary Poisson log-link regression. The reported
 #' treatment effect is on the log-rate scale.
 #'
+#' \strong{Count-row guards.} The count part is learned from the rows that
+#' enter its likelihood: the matched rows with a positive count. As in
+#' \code{\link[EDI:InferenceCountHurdlePoisson]{InferenceCountHurdlePoisson}}, a
+#' covariate aliased on those rows is dropped (the same as what
+#' \code{\link[stats]{glm}} does, with one \code{edi_covariate_dropped_warning});
+#' a treatment coefficient those rows do not identify gives \code{NA} (reason
+#' \code{"kk_hurdle_count_treatment_unidentified"}); and when in one arm every
+#' positive matched count equals 1, the treatment coefficient has no finite
+#' maximum likelihood estimate, giving \code{NA} (reason
+#' \code{"kk_hurdle_count_mle_not_finite"}) with one warning of class
+#' \code{edi_hurdle_count_mle_not_finite_warning}. Randomization and bootstrap
+#' refits apply the same rules to their own data (v1.0.6-TODO-195). For this class the guards apply to the matched-pair component: when it fails
+#' them the estimate is the reservoir component's alone, as for any failed
+#' component, and \code{NA} only when there is no usable reservoir.
+#'
 #' @export
 InferenceCountKKHurdlePoissonIVWC = define_inference_class(
 	classname = "InferenceCountKKHurdlePoissonIVWC",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "CountKKHurdlePoissonIVWC"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"CountKKHurdlePoissonIVWC"
+	),
 	public = list(
 		# Pinned from InferenceRand for the same flattened-super$ reason as
 		# InferenceSurvivalKKWeibullMarginal/InferenceSurvivalCoxPHRegr; RandCI's
@@ -655,34 +882,26 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 		},
 		#' @description Compute the configured asymptotic confidence interval for the
 		#'   one-likelihood hurdle-Poisson treatment coefficient, delegating to Wald,
-		#'   score, likelihood-ratio, or gradient paths as documented in
-		#'   \code{\link[EDI:InferenceCountLikelihood]{InferenceCountLikelihood}}.
-		#' @param alpha Confidence level.
+		#'   score, likelihood-ratio, gradient, model-only Bartlett-corrected
+		#'   likelihood-ratio (\code{"lik_ratio_bartlett_approx"}) or
+		#'   design-conservative Bartlett
+		#'   (\code{"lik_ratio_bartlett_approx_design_conservative"}) paths; see
+		#'   \code{\link[EDI:InferenceCountKKHurdlePoissonOneLik]{InferenceCountKKHurdlePoissonOneLik}}.
+		#' @param alpha Significance level; the interval has confidence level 1 - alpha.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			switch(
 				self$get_testing_type(),
-				wald = {
-					private$shared_combined_hurdle()
-					if (!is.finite(private$cached_values$s_beta_hat_T) || private$cached_values$s_beta_hat_T <= 0){
-						# 2026-09-18: the bootstrap fallback below is itself
-						# unavailable on a KK21stepwise/SPBR design
-						# (apply_inference_design_restrictions() stubs
-						# compute_bootstrap_confidence_interval() to stop() on any
-						# non-Bernoulli DesignSeqOneByOne design) -- checking first
-						# avoids that unrelated design-restriction error leaking
-						# through and being misread as "asymp itself is
-						# unsupported" (found via a comprehensive_tests results
-						# audit).
-						if (!("nonparametric_bootstrap" %in% self$capabilities())) {
-							return(c(NA_real_, NA_real_))
-						}
-						return(self$compute_bootstrap_confidence_interval(alpha = alpha))
-					}
-					private$compute_z_or_t_ci_from_s_and_df(alpha)
-				},
+				# v1.0.6-TODO-380: the Wald method itself, which returns NA (never a
+				# bootstrap interval) when the standard error is unavailable.
+				wald = self$compute_wald_confidence_interval(alpha = alpha),
 				score = self$compute_score_confidence_interval(alpha = alpha),
 				lik_ratio = self$compute_lik_ratio_confidence_interval(alpha = alpha),
-				gradient = self$compute_gradient_confidence_interval(alpha = alpha)
+				gradient = self$compute_gradient_confidence_interval(alpha = alpha),
+				# v1.0.6-TODO-327: listed by get_supported_testing_types() but had no
+				# branch here, so the CI came back NULL. Same method a direct call reaches.
+				lik_ratio_bartlett_approx = self$compute_lik_ratio_bartlett_approx_confidence_interval(alpha = alpha),
+				lik_ratio_bartlett_approx_design_conservative = .kk_onelik_bartlett_design_conservative_ci(self, private, alpha = alpha),
+				stop("Unsupported testing_type: ", self$get_testing_type())
 			)
 		},
 		#' @description Computes a design-conservative score confidence interval.
@@ -698,7 +917,7 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (all(is.finite(ci_design[1:2]))) private$clear_nonestimable_state()
-			.conservative_kk_onelik_ci(ci_model, ci_design, alpha)
+			.conservative_kk_onelik_ci(ci_model, ci_design, alpha, owner = list(self = self, private = private), label = "score")
 		},
 		#' @description Computes a design-conservative likelihood-ratio confidence interval.
 		#' @param alpha Significance level.
@@ -713,7 +932,7 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (all(is.finite(ci_design[1:2]))) private$clear_nonestimable_state()
-			.conservative_kk_onelik_ci(ci_model, ci_design, alpha)
+			.conservative_kk_onelik_ci(ci_model, ci_design, alpha, owner = list(self = self, private = private), label = "lik_ratio")
 		},
 		#' @description Computes a design-conservative gradient confidence interval.
 		#' @param alpha Significance level.
@@ -728,32 +947,25 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (all(is.finite(ci_design[1:2]))) private$clear_nonestimable_state()
-			.conservative_kk_onelik_ci(ci_model, ci_design, alpha)
+			.conservative_kk_onelik_ci(ci_model, ci_design, alpha, owner = list(self = self, private = private), label = "gradient")
 		},
 		#' @description Compute the configured asymptotic two-sided p-value for the
-		#'   one-likelihood hurdle-Poisson treatment coefficient, delegating to Wald,
-		#'   score, likelihood-ratio, or gradient paths as documented in
-		#'   \code{\link[EDI:InferenceCountLikelihood]{InferenceCountLikelihood}}.
+		#'   one-likelihood hurdle-Poisson treatment coefficient, delegating to the
+		#'   same paths as \code{compute_asymp_confidence_interval()}; see
+		#'   \code{\link[EDI:InferenceCountKKHurdlePoissonOneLik]{InferenceCountKKHurdlePoissonOneLik}}.
 		#' @param delta Null treatment effect value.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			switch(
 				self$get_testing_type(),
-				wald = {
-					private$shared_combined_hurdle()
-					if (!is.finite(private$cached_values$s_beta_hat_T) || private$cached_values$s_beta_hat_T <= 0){
-						# See compute_asymp_confidence_interval()'s matching
-						# comment: the bootstrap fallback is itself unavailable
-						# on this design.
-						if (!("nonparametric_bootstrap" %in% self$capabilities())) {
-							return(NA_real_)
-						}
-						return(self$compute_bootstrap_two_sided_pval(delta = delta, na.rm = TRUE))
-					}
-					private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
-				},
+				# v1.0.6-TODO-380: see compute_asymp_confidence_interval().
+				wald = self$compute_wald_two_sided_pval(delta = delta),
 				score = self$compute_score_two_sided_pval(delta = delta),
 				lik_ratio = self$compute_lik_ratio_two_sided_pval(delta = delta),
-				gradient = self$compute_gradient_two_sided_pval(delta = delta)
+				gradient = self$compute_gradient_two_sided_pval(delta = delta),
+				# v1.0.6-TODO-327: see compute_asymp_confidence_interval().
+				lik_ratio_bartlett_approx = self$compute_lik_ratio_bartlett_approx_two_sided_pval(delta = delta),
+				lik_ratio_bartlett_approx_design_conservative = .kk_onelik_bartlett_design_conservative_pval(self, private, delta = delta),
+				stop("Unsupported testing_type: ", self$get_testing_type())
 			)
 		},
 		#' @description Computes a design-conservative score p-value.
@@ -769,7 +981,7 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (is.finite(p_design)) private$clear_nonestimable_state()
-			.conservative_kk_onelik_pval(p_model, p_design)
+			.conservative_kk_onelik_pval(p_model, p_design, owner = list(self = self, private = private), label = "score")
 		},
 		#' @description Computes a design-conservative likelihood-ratio p-value.
 		#' @param delta Null treatment effect value.
@@ -784,7 +996,7 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (is.finite(p_design)) private$clear_nonestimable_state()
-			.conservative_kk_onelik_pval(p_model, p_design)
+			.conservative_kk_onelik_pval(p_model, p_design, owner = list(self = self, private = private), label = "lik_ratio")
 		},
 		#' @description Computes a design-conservative gradient p-value.
 		#' @param delta Null treatment effect value.
@@ -799,44 +1011,34 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (is.finite(p_design)) private$clear_nonestimable_state()
-			.conservative_kk_onelik_pval(p_model, p_design)
+			.conservative_kk_onelik_pval(p_model, p_design, owner = list(self = self, private = private), label = "gradient")
 		},
 		#' @description Compute the Wald confidence interval for the one-likelihood
-		#'   hurdle-Poisson treatment coefficient, falling back to bootstrap when the
-		#'   model standard error is unavailable. See
-		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
-		#' @param alpha Confidence level.
+		#'   hurdle-Poisson treatment coefficient. When the model standard error is
+		#'   unavailable the interval is \code{NA}, with the reason recorded and an
+		#'   \code{edi_wald_unavailable_warning}; no other procedure is substituted
+		#'   (call \code{compute_bootstrap_confidence_interval()} for a bootstrap
+		#'   interval). See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
+		#' @param alpha Significance level; the interval has confidence level 1 - alpha.
 		compute_wald_confidence_interval = function(alpha = 0.05){
 			private$shared_combined_hurdle()
 			if (!is.finite(private$cached_values$s_beta_hat_T) || private$cached_values$s_beta_hat_T <= 0){
-				# 2026-09-18: the bootstrap fallback below is itself unavailable
-				# on a KK21stepwise/SPBR design (apply_inference_design_
-				# restrictions() stubs compute_bootstrap_confidence_interval() to
-				# stop() on any non-Bernoulli DesignSeqOneByOne design) --
-				# checking first avoids that unrelated design-restriction error
-				# leaking through and being misread as "wald itself is
-				# unsupported" (found via a comprehensive_tests results audit).
-				if (!("nonparametric_bootstrap" %in% self$capabilities())) {
-					return(c(NA_real_, NA_real_))
-				}
-				return(self$compute_bootstrap_confidence_interval(alpha = alpha))
+				# v1.0.6-TODO-380: was a bootstrap fallback; a Wald request gets Wald or NA.
+				return(edi_wald_unavailable_na(self, private, alpha = alpha))
 			}
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
 		},
 		#' @description Compute the Wald two-sided p-value for the one-likelihood
-		#'   hurdle-Poisson treatment coefficient, falling back to the Bayesian-bootstrap
-		#'   p-value when the model standard error is unavailable. See
+		#'   hurdle-Poisson treatment coefficient: \code{NA} (reason recorded, with an
+		#'   \code{edi_wald_unavailable_warning}) when the model standard error is
+		#'   unavailable, never a bootstrap p-value. See
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
 		#' @param delta Null treatment effect value.
 		compute_wald_two_sided_pval = function(delta = 0){
 			private$shared_combined_hurdle()
 			if (!is.finite(private$cached_values$s_beta_hat_T) || private$cached_values$s_beta_hat_T <= 0){
-				# See compute_wald_confidence_interval()'s matching comment: the
-				# bootstrap fallback is itself unavailable on this design.
-				if (!("nonparametric_bootstrap" %in% self$capabilities())) {
-					return(NA_real_)
-				}
-				return(self$compute_bootstrap_two_sided_pval(delta = delta, na.rm = TRUE))
+				# v1.0.6-TODO-380: see compute_wald_confidence_interval().
+				return(edi_wald_unavailable_na(self, private))
 			}
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
 		}
@@ -871,14 +1073,9 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 		supports_lik_ratio_param_bootstrap = function(){
 			TRUE
 		},
+		# v1.0.6-TODO-380: plus "lik_ratio_bartlett_approx_design_conservative".
 		get_supported_testing_types_impl = function(){
-			c("wald", "score", "gradient", "lik_ratio")
-		},
-		warn_bootstrap_fallback_once = function(){
-			if (!isTRUE(private$cached_values$warned_bootstrap_se_unavailable)) {
-				private$cached_values$warned_bootstrap_se_unavailable = TRUE
-				warning("KK hurdle-Poisson combined-likelihood: falling back to bootstrap because standard error is unavailable.")
-			}
+			.kk_onelik_supported_testing_types(private)
 		},
 		compute_basic_match_data = function(){
 			private$cached_values$KKstats = .compute_kk_basic_match_data_cached(
@@ -892,7 +1089,7 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 			)
 		},
 		build_model_matrix = function(){
-			if (ncol(as.matrix(private$X)) > 0){
+			if (ncol(as.matrix(private$get_X())) > 0){
 				X = private$create_design_matrix()
 				full_names = c("(Intercept)", "w", if (ncol(X) > 2L) paste0("x", seq_len(ncol(X) - 2L)) else NULL)
 				colnames(X) = full_names[seq_len(ncol(X))]
@@ -1216,6 +1413,24 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 				return(invisible(NULL))
 			}
 			X_model = X_fit
+			# v1.0.6-TODO-195 (1) / (3): the count-row guards of the other
+			# zero-augmented classes, on the rows that enter the combined likelihood
+			# (see kk_hurdle_count_guard()).
+			split = split_kk_matched_reservoir_idx(private$m, nrow(X_fit))
+			guard = kk_hurdle_count_guard(X_fit, private$y, reduced$j_treat, split$matched_idx, split$reservoir_idx,
+				harden = private$harden, matched_needs_more_rows_than_coefs = TRUE)
+			if (length(guard$dropped)) {
+				edi_warn_covariate_dropped_once(self, private, guard$dropped, "aliased_on_positive_rows")
+				X_fit = guard$X
+			}
+			if (!is.null(guard$reason)) {
+				private$cache_nonestimable_estimate(guard$reason)
+				if (identical(guard$reason, "kk_hurdle_count_mle_not_finite")) {
+					edi_warn_hurdle_count_mle_not_finite(self, private, guard$arms, reason = guard$reason,
+						kk_reservoir = length(split$reservoir_idx) > 0L)
+				}
+				return(invisible(NULL))
+			}
 			dat = private$build_combined_hurdle_data(X_fit, reduced$j_treat)
 			fit = private$fit_combined_hurdle(dat, estimate_only = estimate_only)
 			fallback_used = FALSE
@@ -1281,6 +1496,16 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 			}
 			if (weights_are_effectively_constant(row_weights)) {
 				return(as.numeric(self$compute_estimate(estimate_only = estimate_only))[1L])
+			}
+			# v1.0.6-TODO-195 (1) / (3): same guards as the full fit, on the rows with
+			# positive weight.
+			split = split_kk_matched_reservoir_idx(private$m, nrow(X_fit))
+			guard = kk_hurdle_count_guard(X_fit, private$y, reduced$j_treat, split$matched_idx, split$reservoir_idx,
+				weights = row_weights, harden = private$harden, matched_needs_more_rows_than_coefs = TRUE)
+			X_fit = guard$X
+			if (!is.null(guard$reason)) {
+				private$cache_nonestimable_estimate(guard$reason)
+				return(NA_real_)
 			}
 			dat = private$build_weighted_combined_hurdle_data(X_fit, reduced$j_treat, row_weights = row_weights)
 			fit = private$fit_combined_hurdle(dat, estimate_only = estimate_only)
@@ -1360,6 +1585,23 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 			)
 			if (is.null(full_res) || !isTRUE(full_res$converged)) return(NULL)
 			if (length(full_res$b) < j || !is.finite(full_res$b[j])) return(NULL)
+			# v1.0.6-TODO-195 (1) / (3): a simulated response whose count rows do not
+			# identify the treatment coefficient, or put it at infinity, has no usable
+			# estimate: the parametric-bootstrap estimate replicate reads b[j] and
+			# counts NA as a failed refit; the LR replicate uses only the two nlls and
+			# the null refit starts from params, so it is unchanged.
+			y_sim_all = numeric(nrow(dat$X_fit))
+			y_sim_all[dat$matched_idx] = dat_sim$y_matched
+			y_sim_all[dat$reservoir_idx] = dat_sim$y_reservoir
+			w_sim_all = NULL
+			if (!is.null(dat$weights_matched) || !is.null(dat$weights_reservoir)) {
+				w_sim_all = rep(1, nrow(dat$X_fit))
+				if (!is.null(dat$weights_matched)) w_sim_all[dat$matched_idx] = dat$weights_matched
+				if (!is.null(dat$weights_reservoir)) w_sim_all[dat$reservoir_idx] = dat$weights_reservoir
+			}
+			sim_guard = kk_hurdle_count_guard(dat$X_fit, y_sim_all, j, dat$matched_idx, dat$reservoir_idx,
+				weights = w_sim_all, harden = FALSE, matched_needs_more_rows_than_coefs = TRUE)
+			if (!is.null(sim_guard$reason)) full_res$b[j] = NA_real_
 			list(
 				full_fit = full_res,
 				fit_null = function(d, start = NULL){
@@ -1455,10 +1697,19 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 #' interval / larger p-value of the two is returned (see
 #' \code{.conservative_kk_onelik_ci()}/\code{.conservative_kk_onelik_pval()}),
 #' so the model-based test is never anti-conservative relative to the design.
-#' The Wald confidence interval and p-value fall back to the
-#' \code{BayesianBootstrap} component's
-#' bootstrap distribution when the model-based standard error is unavailable
-#' or non-finite (e.g. a boundary/separation fit).
+#' The Bartlett-corrected likelihood-ratio test
+#' (\code{set_testing_type("lik_ratio_bartlett_approx")}) is not combined this
+#' way: it is the model-only Bartlett-corrected test, so its interval can be
+#' narrower than the design-conservative \code{"lik_ratio"} one. Its
+#' design-conservative version is a separate testing type,
+#' \code{set_testing_type("lik_ratio_bartlett_approx_design_conservative")}: the
+#' larger of the model-only Bartlett p-value and the design Wald p-value, and the
+#' union of the two intervals (v1.0.6-TODO-380).
+#' When the model-based standard error is unavailable or non-finite (e.g. a
+#' boundary/separation fit) the Wald confidence interval and p-value are
+#' \code{NA}, with the reason recorded and an \code{edi_wald_unavailable_warning};
+#' no other procedure is substituted. Call
+#' \code{compute_bootstrap_confidence_interval()} for a bootstrap interval.
 #'
 #' \strong{Assumptions.} Independence across matched pairs and reservoir
 #' subjects conditional on covariates; correct specification of the
@@ -1467,6 +1718,19 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 #' or subclass) supplying the matched/reservoir partition. No response
 #' censoring is supported (checked at construction via
 #' \code{assertNoCensoring()}).
+#'
+#' \strong{Count-row guards.} The count part is learned from the rows that
+#' enter its likelihood: the matched rows with a positive count (when there are more of them than coefficients) and all reservoir rows. As in
+#' \code{\link[EDI:InferenceCountHurdlePoisson]{InferenceCountHurdlePoisson}}, a
+#' covariate aliased on those rows is dropped (the same as what
+#' \code{\link[stats]{glm}} does, with one \code{edi_covariate_dropped_warning});
+#' a treatment coefficient those rows do not identify gives \code{NA} (reason
+#' \code{"kk_hurdle_count_treatment_unidentified"}); and when in one arm every
+#' positive matched count equals 1 and every reservoir count there is 0, the treatment coefficient has no finite
+#' maximum likelihood estimate, giving \code{NA} (reason
+#' \code{"kk_hurdle_count_mle_not_finite"}) with one warning of class
+#' \code{edi_hurdle_count_mle_not_finite_warning}. Randomization and bootstrap
+#' refits apply the same rules to their own data (v1.0.6-TODO-195).
 #'
 #' @references
 #' Mullahy, J. (1986). "Specification and Testing of Some Modified Count
@@ -1478,6 +1742,7 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 #'   discrete models} (\code{HurdleCountModel}).
 #'   \href{https://en.wikipedia.org/wiki/Poisson_regression}{Poisson
 #'   regression} (orientation).
+#' @eval rd_small_sample_section("InferenceCountKKHurdlePoissonOneLik")
 #' @export
 # Migrated 2026-08-19 (fix_inference_hierarchy.md "Full-Likelihood
 # Estimators" / "KK And IVWC Estimators"): see
@@ -1485,17 +1750,19 @@ CountKKHurdlePoissonOneLikLikelihoodSource = list(
 InferenceCountKKHurdlePoissonOneLik = define_inference_class(
 	classname = "InferenceCountKKHurdlePoissonOneLik",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "CountKKHurdlePoissonOneLikLikelihood"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"CountKKHurdlePoissonOneLikLikelihood"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other survival/count/continuous KK migration this stretch.
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),
-	# capabilities = "likelihood_ratio" is required explicitly -- same
-	# rationale as every class composing ParametricLikelihoodBootstrap
-	# directly (bypassing StandardModelCache): no component spec in this
-	# codebase declares provides_capabilities = "likelihood_ratio" anywhere.
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	metadata = list(likelihood_tier = "full"),
 	overrides = list(
 		public = c(
 			"compute_rand_two_sided_pval",
@@ -1643,7 +1910,13 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 				wald = self$compute_wald_confidence_interval(alpha = alpha),
 				score = self$compute_score_confidence_interval(alpha = alpha),
 				lik_ratio = self$compute_lik_ratio_confidence_interval(alpha = alpha),
-				gradient = self$compute_gradient_confidence_interval(alpha = alpha)
+				gradient = self$compute_gradient_confidence_interval(alpha = alpha),
+				# v1.0.6-TODO-327: listed by get_supported_testing_types() but had no
+				# branch here, so the CI came back NULL. Same method a direct call reaches.
+				lik_ratio_bartlett_approx = self$compute_lik_ratio_bartlett_approx_confidence_interval(alpha = alpha),
+				# v1.0.6-TODO-380: the model-only Bartlett interval unioned with the design Wald one.
+				lik_ratio_bartlett_approx_design_conservative = .kk_onelik_bartlett_design_conservative_ci(self, private, alpha = alpha),
+				stop("Unsupported testing_type: ", self$get_testing_type())
 			)
 		},
 		#' @description Uses the shared asymptotic two-sided p-value contract; see
@@ -1655,7 +1928,12 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 				wald = self$compute_wald_two_sided_pval(delta = delta),
 				score = self$compute_score_two_sided_pval(delta = delta),
 				lik_ratio = self$compute_lik_ratio_two_sided_pval(delta = delta),
-				gradient = self$compute_gradient_two_sided_pval(delta = delta)
+				gradient = self$compute_gradient_two_sided_pval(delta = delta),
+				# v1.0.6-TODO-327: see compute_asymp_confidence_interval().
+				lik_ratio_bartlett_approx = self$compute_lik_ratio_bartlett_approx_two_sided_pval(delta = delta),
+				# v1.0.6-TODO-380: the larger of the model-only Bartlett and design Wald p-values.
+				lik_ratio_bartlett_approx_design_conservative = .kk_onelik_bartlett_design_conservative_pval(self, private, delta = delta),
+				stop("Unsupported testing_type: ", self$get_testing_type())
 			)
 		},
 		#' @description Uses the shared Wald confidence-interval contract; see
@@ -1684,7 +1962,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (all(is.finite(ci_design[1:2]))) private$clear_nonestimable_state()
-			.conservative_kk_onelik_ci(ci_model, ci_design, alpha)
+			.conservative_kk_onelik_ci(ci_model, ci_design, alpha, owner = list(self = self, private = private), label = "score")
 		},
 		#' @description Computes a design-adjusted likelihood-ratio confidence interval.
 		#' @param alpha Numeric. Significance level (default 0.05).
@@ -1699,7 +1977,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (all(is.finite(ci_design[1:2]))) private$clear_nonestimable_state()
-			.conservative_kk_onelik_ci(ci_model, ci_design, alpha)
+			.conservative_kk_onelik_ci(ci_model, ci_design, alpha, owner = list(self = self, private = private), label = "lik_ratio")
 		},
 		#' @description Computes a design-adjusted gradient confidence interval.
 		#' @param alpha Numeric. Significance level (default 0.05).
@@ -1714,7 +1992,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (all(is.finite(ci_design[1:2]))) private$clear_nonestimable_state()
-			.conservative_kk_onelik_ci(ci_model, ci_design, alpha)
+			.conservative_kk_onelik_ci(ci_model, ci_design, alpha, owner = list(self = self, private = private), label = "gradient")
 		},
 		#' @description Computes a design-adjusted score p-value.
 		#' @param delta Numeric. Null treatment effect value (default 0).
@@ -1729,7 +2007,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (is.finite(p_design)) private$clear_nonestimable_state()
-			.conservative_kk_onelik_pval(p_model, p_design)
+			.conservative_kk_onelik_pval(p_model, p_design, owner = list(self = self, private = private), label = "score")
 		},
 		#' @description Computes a design-adjusted likelihood-ratio p-value.
 		#' @param delta Numeric. Null treatment effect value (default 0).
@@ -1744,7 +2022,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (is.finite(p_design)) private$clear_nonestimable_state()
-			.conservative_kk_onelik_pval(p_model, p_design)
+			.conservative_kk_onelik_pval(p_model, p_design, owner = list(self = self, private = private), label = "lik_ratio")
 		},
 		#' @description Computes a design-adjusted gradient p-value.
 		#' @param delta Numeric. Null treatment effect value (default 0).
@@ -1759,7 +2037,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			private$cached_values$s_beta_hat_T = se_design
 			private$cached_values$df = df_design
 			if (is.finite(p_design)) private$clear_nonestimable_state()
-			.conservative_kk_onelik_pval(p_model, p_design)
+			.conservative_kk_onelik_pval(p_model, p_design, owner = list(self = self, private = private), label = "gradient")
 		}
 		# approximate_bootstrap_distribution_beta_hat_T's old eval(body(...))
 		# restatement dropped as a verified no-op (same argument as
@@ -1778,8 +2056,9 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 		supports_lik_ratio_param_bootstrap = function(){
 			TRUE
 		},
+		# v1.0.6-TODO-380: plus "lik_ratio_bartlett_approx_design_conservative".
 		get_supported_testing_types_impl = function(){
-			c("wald", "score", "gradient", "lik_ratio")
+			.kk_onelik_supported_testing_types(private)
 		},
 		compute_basic_match_data = function(){
 			private$cached_values$KKstats = .compute_kk_basic_match_data_cached(
@@ -1793,7 +2072,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			)
 		},
 		build_model_matrix = function(){
-			if (ncol(as.matrix(private$X)) > 0){
+			if (ncol(as.matrix(private$get_X())) > 0){
 				X = private$create_design_matrix()
 				full_names = c("(Intercept)", "w", if (ncol(X) > 2L) paste0("x", seq_len(ncol(X) - 2L)) else NULL)
 				colnames(X) = full_names[seq_len(ncol(X))]
@@ -1954,6 +2233,9 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			private$cached_values$beta_hat_T = as.numeric(mod$b[1L])
 			private$cached_values$s_beta_hat_T = NA_real_
 			private$cached_values$df = NA_real_
+			private$cached_values$likelihood_test_context = list(
+				fallback = "pairs_only", Z = X, y = as.numeric(yT_v), size = as.numeric(n_k_v), j_treat = 1L
+			)
 			TRUE
 		},
 		try_reservoir_only = function(estimate_only, y_r_v, w_r_v, X_r_v){
@@ -1985,6 +2267,9 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			private$cached_values$beta_hat_T = as.numeric(mod$b[j_treat])
 			if (!estimate_only) private$cached_values$s_beta_hat_T = sqrt(as.numeric(mod$ssq_b_j))
 			private$cached_values$df = NA_real_
+			private$cached_values$likelihood_test_context = list(
+				fallback = "reservoir_only", Z = as.matrix(X_fit), y = as.numeric(y_r_v), size = NULL, j_treat = as.integer(j_treat)
+			)
 			TRUE
 		},
 		weighted_cpoisson_neg_loglik = function(params, dat){
@@ -2077,7 +2362,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 			m = KKstats$m
 			nRT = KKstats$nRT
 			nRC = KKstats$nRC
-			p = if (is.null(private$X)) 0L else ncol(as.matrix(private$X))
+			p = if (is.null(private$get_X())) 0L else ncol(as.matrix(private$get_X()))
 			has_reservoir = nRT > 0 && nRC > 0
 			yT_v = numeric(0)
 			n_k_v = numeric(0)
@@ -2149,6 +2434,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 		},
 		simulate_under_lik_null = function(spec, delta, null_fit){
 			dat         = spec$dat
+			if (is.null(dat)) return(NULL)  # pairs-only / reservoir-only fallback spec: no combined simulator
 			params_null = as.numeric(null_fit$params %||% null_fit$b)
 			p           = ncol(dat$X_diff_v)
 			beta_0      = params_null[1L]
@@ -2197,6 +2483,7 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 		get_likelihood_test_spec = function(){
 			private$shared_combined_cpoisson(estimate_only = FALSE)
 			dat = private$cached_values$likelihood_test_context
+			if (!is.null(dat) && !is.null(dat$fallback)) return(kk_cpoisson_glm_fallback_spec(dat))
 			if (is.null(dat) || is.null(private$cached_mod)) return(NULL)
 			list(
 				dat = dat,
@@ -2259,7 +2546,13 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 #' design-based quantity computed by treating the estimate as a plug-in
 #' statistic under \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}'s
 #' \eqn{z}/\eqn{t} machinery, so inference never overstates precision
-#' relative to the design alone.
+#' relative to the design alone. The exception is the Bartlett-corrected
+#' likelihood-ratio test (\code{"lik_ratio_bartlett_approx"}), which is the
+#' model-only test and can be narrower than \code{"lik_ratio"}. Its
+#' design-conservative version is the separate testing type
+#' \code{"lik_ratio_bartlett_approx_design_conservative"}: the larger of the
+#' model-only Bartlett p-value and the design Wald p-value, and the union of
+#' the two intervals (v1.0.6-TODO-380).
 #'
 #' \strong{Estimand.} \eqn{\beta_T}, the treatment coefficient in a
 #' log-linear (Poisson) mean model \eqn{E[Y \mid w, x] = \exp(\beta_0 +
@@ -2286,15 +2579,16 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 #' at construction via \code{assertNoCensoring()}).
 #'
 #' @references
-#' Kapelner, A. and Krieger, A. (2014). "Matching on-the-fly: A group
-#' sequential covariate balanced randomization procedure." \emph{arXiv
-#' preprint} arXiv:1305.6259. (KK14 in \code{REFERENCES.md}.)
+#' Kapelner, A. and Krieger, A. M. (2014). Matching on-the-fly: Sequential
+#' allocation with higher power and efficiency. \emph{Biometrics}, 70(2),
+#' 378-388. \doi{10.1111/biom.12148}. (KK14 in \code{REFERENCES.md}.)
 #'
 #' @seealso Analogous Python API for count models:
 #'   \href{https://www.statsmodels.org/stable/discretemod.html}{statsmodels
 #'   discrete models} (\code{ConditionalPoisson}, \code{Poisson}).
 #'   \href{https://en.wikipedia.org/wiki/Poisson_regression}{Poisson
 #'   regression} (orientation).
+#' @eval rd_small_sample_section("InferenceCountKKCondPoissonOneLik")
 #' @export
 # Migrated 2026-08-19 (fix_inference_hierarchy.md "Full-Likelihood
 # Estimators" / "KK And IVWC Estimators"): see
@@ -2302,16 +2596,19 @@ CountKKCondPoissonOneLikLikelihoodSource = list(
 InferenceCountKKCondPoissonOneLik = define_inference_class(
 	classname = "InferenceCountKKCondPoissonOneLik",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "CountKKCondPoissonOneLikLikelihood"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"CountKKCondPoissonOneLikLikelihood"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other survival/count/continuous KK migration this stretch.
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),
-	# capabilities = "likelihood_ratio" is required explicitly -- same
-	# rationale as every class composing ParametricLikelihoodBootstrap
-	# directly (bypassing StandardModelCache).
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	metadata = list(likelihood_tier = "full"),
 	overrides = list(
 		public = c(
 			"compute_rand_two_sided_pval",

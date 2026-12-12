@@ -32,7 +32,7 @@ inf$compute_asymp_two_sided_pval()
 inf$set_seed(1)
 inf$compute_rand_two_sided_pval(r = 200, show_progress = FALSE)
 inf$set_seed(1)
-inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 200, show_progress = FALSE)
+inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 501, show_progress = FALSE)
 
 ## ----gcomp--------------------------------------------------------------------
 inf_rd = InferenceIncidGCompRiskDiff$new(des, verbose = FALSE)

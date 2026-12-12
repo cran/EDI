@@ -128,22 +128,26 @@ edi_tuning_verify_warm_start_deviation = function(dev, operation, tol = EDI_TUNI
 }
 
 #' Verify one parallel-crossover deviation: does the point estimate agree
-#' under serial and `num_cores`?
+#' across two independent fits?
+#'
+#' Builds two identical synthetic experiments (same seed, \code{crossover_n})
+#' and compares the point estimate of a fresh fit on each. It does not set
+#' or vary the core count: both fits run under whatever core setting is
+#' already active, so this checks only that the point estimate is
+#' reproducible, not that serial and \code{num_cores} runs agree.
 #'
 #' Deliberately does \strong{not} compare the resampling operation's CI --
 #' a forked worker uses a different RNG stream than the serial path, so
 #' its CI is expected to differ even when everything is working correctly;
-#' comparing it would manufacture false disagreements. The point estimate
-#' is core-count-independent and is the actual invariant this axis needs
-#' to hold.
+#' comparing it would manufacture false disagreements.
 #'
 #' @inheritParams edi_tuning_verify_cold_start_deviation
 #' @keywords internal
 #' @noRd
 edi_tuning_verify_parallel_deviation = function(dev, tol = EDI_TUNING_CORRECTNESS_DEFAULT_TOLERANCE) {
 	seed = edi_tuning_default_seed(dev$class, dev$crossover_n)
-	des_a = edi_tuning_synthetic_experiment(dev$response_type, n = dev$crossover_n, seed = seed)
-	des_b = edi_tuning_synthetic_experiment(dev$response_type, n = dev$crossover_n, seed = seed)
+	des_a = edi_tuning_synthetic_experiment(dev$response_type, n = dev$crossover_n, seed = seed, class = dev$class)
+	des_b = edi_tuning_synthetic_experiment(dev$response_type, n = dev$crossover_n, seed = seed, class = dev$class)
 	generator = get(dev$class, envir = asNamespace("EDI"), inherits = FALSE)
 	a = edi_tuning_safe_point_estimate(generator$new(des_a))
 	b = edi_tuning_safe_point_estimate(generator$new(des_b))

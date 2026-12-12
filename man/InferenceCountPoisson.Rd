@@ -34,6 +34,46 @@ result is \code{NA}. Validity requires the usual correctly-specified
 linear predictor on the log scale; unlike the raw Poisson likelihood
 alone, this class's actual reported inference degrades gracefully (rather
 than becoming anti-conservative) under mean-variance misspecification.
+This combination applies to the asymptotic likelihood methods and
+likelihood-ratio bootstrap calibration. The Bartlett-corrected
+likelihood-ratio test is the exception: \code{"lik_ratio_bartlett_approx"}
+(and \code{compute_lik_ratio_bartlett_approx_confidence_interval()} /
+\code{compute_lik_ratio_bartlett_approx_two_sided_pval()} and the
+best-available \code{compute_lik_ratio_bartlett_*()} pair) is the model-only
+Bartlett-corrected test, so its interval can be narrower than the
+design-conservative \code{"lik_ratio"} one; its design-conservative version is
+the separate testing type \code{"lik_ratio_bartlett_approx_design_conservative"}
+(the larger of the model-only Bartlett p-value and the design jackknife-Wald
+p-value, the union of the two intervals). Before EDI 1.0.6,
+\code{"lik_ratio_bartlett_approx"} itself returned the design-conservative
+result (v1.0.6-TODO-380).
+Generic estimate-resampling intervals (Bayesian bootstrap, ordinary
+bootstrap, and the direct parametric-bootstrap estimate interval) retain
+their standard component definitions and are not unioned with a second
+jackknife interval; use one of the design-conservative likelihood methods
+when robustness to Poisson equidispersion failure is required.
+
+\strong{Which jackknife.} The design-based half uses the automatic deletion
+unit of \code{\link[EDI:InferenceJackknife]{InferenceJackknife}}. On a blocking
+design whose automatic unit is the whole block (= stratum), such as
+a \code{\link[EDI:DesignSeqOneByOneRandomBlockSize]{DesignSeqOneByOneRandomBlockSize}}
+object saved before EDI 1.0.6,
+that jackknife is \code{NA} when there are fewer than 5 blocks, which is the
+usual case for a design stratified on one or two factors. The class then uses
+the stratified delete-1 ("JKn") jackknife instead (\code{unit =
+"observation_within_block"}; Wolter 2007, Sec. 4.5): one subject is deleted
+at a time, and only the spread of the replicates within each stratum enters
+the variance, because the strata are fixed by the design and treatment is
+randomized within them. This is the estimator
+\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} uses automatically.
+Without it the class would report the raw Poisson test alone, which is
+anti-conservative under overdispersion: with \code{~ 1} on a 4-stratum design
+it rejected a true null 17-19\% of the time at a nominal 5\% in a simulation,
+against about 3-5\% with the fallback. On
+\code{\link[EDI:DesignSeqOneByOneSPBR]{DesignSeqOneByOneSPBR}} and current
+\code{DesignSeqOneByOneRandomBlockSize} objects the automatic unit is the permuted
+block, or this same within-stratum jackknife when any stratum has fewer than 10
+permuted blocks (v1.0.6-TODO-270), so no fallback is needed there.
 
 \strong{Estimand.} Composes
 \code{\link[EDI:InferenceMarginalEstimand]{MarginalEstimand}}
@@ -69,6 +109,93 @@ whenever the estimand is non-conditional. The underlying model fit is
 identical regardless of estimand — switching \code{estimand} is a pure
 post-fit transform, never a refit.
 }
+\section{Subsampling and m-out-of-n}{
+
+(v1.0.6-TODO-230.) At the default size \eqn{b = m = \lfloor n^{0.7} \rfloor} a draw can be
+\emph{degenerate}: a treatment arm whose counts are all zero. Its log rate ratio then sits where the fitter stopped (about \eqn{\pm 20}),
+not in the sampling law the pivot estimates, so the draw is \code{NaN} in
+\code{approximate_subsampling_distribution_beta_hat_T()} and
+\code{approximate_m_out_of_n_bootstrap_distribution_beta_hat_T()} (also with \code{debug = TRUE})
+and is not used. If fewer than \code{min_fraction_usable_samples} (default 0.8, user-settable since
+v1.0.6-TODO-269) of the \code{B} draws are usable (degenerate and failed draws both count against
+it), the subsampling / m-out-of-n p-value or interval is \code{NA} with reason
+\code{"subsampling_too_few_usable_draws_fraction"} or \code{"m_out_of_n_too_few_usable_draws_fraction"}
+and one \code{edi_procedure_na_warning}. The p-value is symmetric: the share of usable pivot draws
+\eqn{\sqrt{b}(\hat\theta^* - \hat\theta)} (subsampling also divides by \eqn{\sqrt{1 - b/n}}) at
+least as large in absolute value as \eqn{\sqrt{n}(\hat\theta - \delta)}, floored at \eqn{1/B}, rather
+than the equal-tailed \eqn{2\min\{\cdot\}}, because at small \eqn{b} the law of a log ratio is skewed
+toward the observed effect and the equal-tailed rule doubles the heavy tail. The interval is the basic
+(equal-tailed) one. Null size at \eqn{n = 80} (200 data sets, \code{B = 199}, nominal 0.05, before and
+after): Wald 0.020; subsampling 0.010 to 0.005, m-out-of-n 0.000 to 0.010; 0.5\% of data sets are \code{NA} by the 80\% rule. The ordinary bootstrap is the better resampling method for this estimand.
+}
+
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab subjects \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{score} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{lik_ratio} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [BarndorffNielsenCox1994] \cr
+\code{gradient} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Terrell2002], [Lemonte2016] \cr
+\code{lik_ratio_bartlett_approx} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab subjects \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{lik_ratio_bartlett_exact} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab subjects \tab regular \tab assumed default \tab [Lawley1956], [BarndorffNielsenHall1988] \cr
+\code{param_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-2})}{O(n_eff^-2)} \tab subjects \tab regular \tab assumed default \tab [Beran1988], [DiCiccioMartinStern2001], [Hall1992] \cr
+\code{param_boot_direct} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+
+The procedure list is by declared capability; an object can still report a procedure
+(for example a Bartlett correction) as unavailable through \code{get_supported_testing_types()}.
+
+Design-specific differences from the table:
+\itemize{
+\item On any design with unequal allocation (\code{prob_T} not 0.5), for \code{wald}, \code{jackknife}, \code{score}, \code{lik_ratio}, \code{gradient}, \code{lik_ratio_bartlett_approx}, \code{lik_ratio_bartlett_exact}, \code{param_boot}, \code{param_boot_direct}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the size of the smaller arm.
+\item On \code{DesignFixedBlockedCluster}, \code{DesignFixedCluster}, for \code{wald}, \code{jackknife}, \code{score}, \code{lik_ratio}, \code{gradient}, \code{lik_ratio_bartlett_approx}, \code{lik_ratio_bartlett_exact}, \code{param_boot}, \code{param_boot_direct}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the number of clusters.
+}
+}
+
+\section{Blocking designs}{
+
+On a blocking design
+(\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} and relatives)
+the regression-type inference classes do \emph{not} add block fixed effects
+(or block-by-treatment interactions) automatically: the model uses only the
+covariate matrix. Whether the blocks enter the regression therefore depends
+on how they were supplied: not at all with \code{m=}; as dummies when the
+blocking column is a factor/character (or few-level integer) covariate; as a
+single linear term when it is numeric. Randomization, bootstrap and
+jackknife inference are block-aware regardless; only the model-based
+(asymptotic, likelihood) path ignores the blocks.
+
+When the proportion treated is the same in every block, the pooled
+treatment estimate of a linear model is unbiased and its model-based SE is
+conservative (it is inflated by the block variation it fails to remove), at a
+cost in power. If the proportion treated differs across blocks (for example
+\code{equal_block_sizes = FALSE} with very small blocks and an extreme
+\code{prob_T}, where per-block rounding changes the allocation, or a
+user-supplied \code{m}), the pooled treated-vs-control comparison is
+confounded by block (Simpson's paradox) and can be biased; then include the
+blocking covariate(s) explicitly as factor covariates. For non-linear models
+(GLM, ordinal, survival) omitting blocks changes the estimand to a
+block-marginal effect. See \code{DesignFixedBlocking}.
+}
+
 \examples{
 \donttest{
 seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'count')
@@ -88,6 +215,41 @@ inf$compute_lik_ratio_bootstrap_two_sided_pval(delta = 0, B = 9, show_progress =
 Cameron, A. C., and Trivedi, P. K. (2013). \emph{Regression
   Analysis of Count Data} (2nd ed.). Cambridge University Press, for the
   Poisson regression model and its maximum-likelihood theory.
+
+Wolter, K. M. (2007). \emph{Introduction to Variance Estimation}, 2nd ed.
+  Springer, New York, ch. 4 "The Jackknife Method", Sec. 4.5 (stratified
+  sampling), \doi{10.1007/978-0-387-35099-8}, for the stratified delete-1
+  jackknife used on blocking designs.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[BarndorffNielsenCox1994] Barndorff-Nielsen, O. E., and Cox, D. R. (1994). \emph{Inference and Asymptotics}. Chapman and Hall.
+
+[Terrell2002] Terrell, G. R. (2002). "The gradient statistic." \emph{Computing Science and Statistics}, 34, 206-215.
+
+[Lemonte2016] Lemonte, A. J. (2016). \emph{The Gradient Test: Another Likelihood-Based Test}. Academic Press.
+
+[Lawley1956] Lawley, D. N. (1956). "A General Method for Approximating to the Distribution of Likelihood Ratio Criteria." \emph{Biometrika}, 43(3-4), 295-303.
+
+[BarndorffNielsenHall1988] Barndorff-Nielsen, O. E., and Hall, P. (1988). "On the Level-Error after Bartlett Adjustment of the Likelihood Ratio Statistic." \emph{Biometrika}, 75(2), 374-378.
+
+[Beran1988] Beran, R. (1988). "Prepivoting Test Statistics: A Bootstrap View of Asymptotic Refinements." \emph{Journal of the American Statistical Association}, 83(403), 687-697.
+
+[DiCiccioMartinStern2001] DiCiccio, T. J., Martin, M. A., and Stern, S. E. (2001). "Simple and Accurate One-Sided Inference from Signed Roots of Likelihood Ratios." \emph{Canadian Journal of Statistics}, 29(1), 67-76.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 Comparable Python API:
@@ -112,6 +274,10 @@ Comparable Python API:
     \item \href{#method-InferenceCountPoisson-compute_score_two_sided_pval}{\code{InferenceCountPoisson$compute_score_two_sided_pval()}}
     \item \href{#method-InferenceCountPoisson-compute_lik_ratio_confidence_interval}{\code{InferenceCountPoisson$compute_lik_ratio_confidence_interval()}}
     \item \href{#method-InferenceCountPoisson-compute_lik_ratio_two_sided_pval}{\code{InferenceCountPoisson$compute_lik_ratio_two_sided_pval()}}
+    \item \href{#method-InferenceCountPoisson-compute_lik_ratio_bartlett_approx_confidence_interval}{\code{InferenceCountPoisson$compute_lik_ratio_bartlett_approx_confidence_interval()}}
+    \item \href{#method-InferenceCountPoisson-compute_lik_ratio_bartlett_approx_two_sided_pval}{\code{InferenceCountPoisson$compute_lik_ratio_bartlett_approx_two_sided_pval()}}
+    \item \href{#method-InferenceCountPoisson-compute_lik_ratio_bartlett_confidence_interval}{\code{InferenceCountPoisson$compute_lik_ratio_bartlett_confidence_interval()}}
+    \item \href{#method-InferenceCountPoisson-compute_lik_ratio_bartlett_two_sided_pval}{\code{InferenceCountPoisson$compute_lik_ratio_bartlett_two_sided_pval()}}
     \item \href{#method-InferenceCountPoisson-compute_gradient_confidence_interval}{\code{InferenceCountPoisson$compute_gradient_confidence_interval()}}
     \item \href{#method-InferenceCountPoisson-compute_gradient_two_sided_pval}{\code{InferenceCountPoisson$compute_gradient_two_sided_pval()}}
     \item \href{#method-InferenceCountPoisson-compute_lik_ratio_bootstrap_two_sided_pval}{\code{InferenceCountPoisson$compute_lik_ratio_bootstrap_two_sided_pval()}}
@@ -123,20 +289,26 @@ Comparable Python API:
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -189,8 +361,8 @@ design's imputed covariates.}
   \eqn{\hat\beta_T}, the treatment log-rate-ratio. Under
   \code{estimand = "marginal_mean_diff"}/\code{"marginal_ratio"} (set
   via \code{set_estimand()}), returns the g-computation marginal
-  rate difference/log-rate-ratio instead — see the class-level
-  \code{@details} for the formula. The underlying model fit is
+  rate difference/log-rate-ratio instead — see the "Estimand"
+  paragraph of the class description for the formula. The underlying model fit is
   identical either way (a pure post-fit transform of the same
   cached fit, no refit).
   \subsection{Usage}{
@@ -216,7 +388,9 @@ bootstrap resampling paths.}
   Design-conservative confidence interval for \eqn{\beta_T}
   using whichever test type is configured
   (\code{private$testing_type}: \code{"wald"}, \code{"score"},
-  \code{"gradient"}, or \code{"lik_ratio"}); see
+  \code{"gradient"}, \code{"lik_ratio"}, or
+  \code{"lik_ratio_bartlett_approx_design_conservative"}; the model-only
+  \code{"lik_ratio_bartlett_approx"} is not combined); see
   \code{\link[EDI:InferenceCountPoisson]{InferenceCountPoisson}} for the
   union-with-jackknife-Wald combination rule.
   \subsection{Usage}{
@@ -311,7 +485,10 @@ bootstrap resampling paths.}
   the Poisson score test at each candidate null, no full re-fit needed at
   the observed information), unioned with the design-based jackknife-Wald
   interval; see \code{\link[EDI:InferenceCountPoisson]{InferenceCountPoisson}}
-  for the combination rule.
+  for the combination rule. The score test uses the configured information
+  preference (\code{"fisher"} by default, identical to the observed
+  information for the canonical log link); Wald inference always uses
+  the observed information.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceCountPoisson$compute_score_confidence_interval(alpha = 0.05)}
@@ -394,6 +571,112 @@ bootstrap resampling paths.}
 }
 
 \if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceCountPoisson-compute_lik_ratio_bartlett_approx_confidence_interval"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceCountPoisson-compute_lik_ratio_bartlett_approx_confidence_interval}{}}}
+\subsection{\code{InferenceCountPoisson$compute_lik_ratio_bartlett_approx_confidence_interval()}}{
+  Approximate (Monte-Carlo) Bartlett-corrected likelihood-ratio
+  confidence interval: the model-only test, not unioned with the
+  design-based jackknife-Wald interval (v1.0.6-TODO-380; it was unioned
+  before EDI 1.0.6). For the union use
+  \code{set_testing_type("lik_ratio_bartlett_approx_design_conservative")}
+  and \code{compute_asymp_confidence_interval()}.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceCountPoisson$compute_lik_ratio_bartlett_approx_confidence_interval(
+  alpha = 0.05,
+  B = 99
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{alpha}}{Significance level. Default 0.05.}
+      \item{\code{B}}{Number of Monte-Carlo replicates used for the Bartlett factor.}
+    }
+    \if{html}{\out{</div>}}
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceCountPoisson-compute_lik_ratio_bartlett_approx_two_sided_pval"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceCountPoisson-compute_lik_ratio_bartlett_approx_two_sided_pval}{}}}
+\subsection{\code{InferenceCountPoisson$compute_lik_ratio_bartlett_approx_two_sided_pval()}}{
+  Approximate (Monte-Carlo) Bartlett-corrected likelihood-ratio
+  p-value: the model-only test, not combined with the design-based
+  jackknife-Wald p-value (v1.0.6-TODO-380). For the larger of the two use
+  \code{set_testing_type("lik_ratio_bartlett_approx_design_conservative")}
+  and \code{compute_asymp_two_sided_pval()}.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceCountPoisson$compute_lik_ratio_bartlett_approx_two_sided_pval(
+  delta = 0,
+  B = 99
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{delta}}{Null treatment effect. Default 0.}
+      \item{\code{B}}{Number of Monte-Carlo replicates used for the Bartlett factor.}
+    }
+    \if{html}{\out{</div>}}
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceCountPoisson-compute_lik_ratio_bartlett_confidence_interval"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceCountPoisson-compute_lik_ratio_bartlett_confidence_interval}{}}}
+\subsection{\code{InferenceCountPoisson$compute_lik_ratio_bartlett_confidence_interval()}}{
+  Best-available Bartlett-corrected likelihood-ratio confidence
+  interval (the approximate correction for this class): model-only, like
+  \code{compute_lik_ratio_bartlett_approx_confidence_interval()}
+  (v1.0.6-TODO-380).
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceCountPoisson$compute_lik_ratio_bartlett_confidence_interval(
+  alpha = 0.05,
+  B = 99
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{alpha}}{Significance level. Default 0.05.}
+      \item{\code{B}}{Number of Monte-Carlo replicates when the approximate correction is used.}
+    }
+    \if{html}{\out{</div>}}
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-InferenceCountPoisson-compute_lik_ratio_bartlett_two_sided_pval"></a>}}
+\if{latex}{\out{\hypertarget{method-InferenceCountPoisson-compute_lik_ratio_bartlett_two_sided_pval}{}}}
+\subsection{\code{InferenceCountPoisson$compute_lik_ratio_bartlett_two_sided_pval()}}{
+  Best-available Bartlett-corrected likelihood-ratio p-value:
+  model-only, like \code{compute_lik_ratio_bartlett_approx_two_sided_pval()}
+  (v1.0.6-TODO-380).
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{InferenceCountPoisson$compute_lik_ratio_bartlett_two_sided_pval(
+  delta = 0,
+  B = 99
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{delta}}{Null treatment effect. Default 0.}
+      \item{\code{B}}{Number of Monte-Carlo replicates when the approximate correction is used.}
+    }
+    \if{html}{\out{</div>}}
+  }
+}
+
+\if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-InferenceCountPoisson-compute_gradient_confidence_interval"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceCountPoisson-compute_gradient_confidence_interval}{}}}
 \subsection{\code{InferenceCountPoisson$compute_gradient_confidence_interval()}}{
@@ -463,7 +746,8 @@ bootstrap resampling paths.}
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{delta}}{Null treatment effect. Default 0.}
-      \item{\code{B}}{Number of bootstrap replicates.}
+      \item{\code{B}}{Number of bootstrap replicates. Default 199. The smallest
+attainable bootstrap p-value is \eqn{2 / (B + 1)}.}
       \item{\code{show_progress}}{Whether to show progress.}
       \item{\code{min_number_usable_samples}}{Minimum usable bootstrap samples.}
       \item{\code{max_attempts_per_replicate}}{Maximum attempts per replicate.}
@@ -499,7 +783,10 @@ bootstrap resampling paths.}
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{alpha}}{Significance level. Default 0.05.}
-      \item{\code{B}}{Number of bootstrap replicates.}
+      \item{\code{B}}{Number of bootstrap replicates. Default 199. The smallest
+attainable bootstrap p-value is \eqn{2 / (B + 1)}, so \code{B} must be
+at least \eqn{2/\alpha - 1} (39 for \code{alpha = 0.05}); smaller
+values error.}
       \item{\code{show_progress}}{Whether to show progress.}
       \item{\code{min_number_usable_samples}}{Minimum usable bootstrap samples.}
       \item{\code{max_attempts_per_replicate}}{Maximum attempts per replicate.}

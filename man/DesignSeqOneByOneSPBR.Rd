@@ -24,13 +24,31 @@ integer number of treated subjects: the constructor errors unless
 
 \strong{Per-stratum queues.} As in
 \code{\link[EDI:DesignSeqOneByOneRandomBlockSize]{DesignSeqOneByOneRandomBlockSize}},
-\code{private$strata_states} is a hashed environment mapping each stratum key
+\code{private$strata_states} is a named list mapping each stratum key
 (concatenated \code{strata_cols} values, \code{"NA"} for missing) to the vector of
 not-yet-used assignments remaining in that stratum's current block;
 \code{assign_wt()} pops the next assignment, refilling with a fresh block when
 empty. \code{draw_bootstrap_indices()} resamples within strata by default
 (\code{bootstrap_type = "within_blocks"} or \code{NULL}) or resamples whole strata
 otherwise.
+
+\strong{Jackknife.} The jackknife's automatic deletion unit is the permuted block
+(\code{unit = "permuted_block"}), the randomization unit of this design: within each
+stratum, the enrollees in order fill blocks of \code{block_size}, and a trailing
+partial block (a stratum's last, incomplete block) is merged into that stratum's
+previous block; a stratum with only a partial block is one unit. The variance pools
+the replicates' spread within strata (the stratified jackknife of Wolter 2007,
+\emph{Introduction to Variance Estimation}, 2nd ed., Sec. 4.5; formulas in
+\code{\link[EDI:InferenceJackknife]{InferenceJackknife}}). A stratum with one block
+contributes nothing. The jackknife-Wald test and interval use the t distribution with
+\eqn{\sum_h (n_h - 1)} degrees of freedom, \eqn{n_h} the number of blocks in stratum
+\eqn{h} (v1.0.6-TODO-231). Before EDI 1.0.6 a replicate deleted a whole stratum, which
+left only 2-4 replicates on typical data (v1.0.6-TODO-4).
+When any stratum holds fewer than 10 permuted-block units, the automatic unit is one subject
+within its stratum instead (\code{unit = "observation_within_block"}, the same stratified
+jackknife with subjects as units): with few blocks in a stratum the permuted-block
+jackknife-Wald test was too liberal (v1.0.6-TODO-270). An explicit
+\code{unit = "permuted_block"} still deletes permuted blocks.
 }
 \examples{
 seq_des = DesignSeqOneByOneSPBR$new(strata_cols = 'x1', n = 6, response_type = 'continuous')
@@ -60,6 +78,7 @@ Zelen, M. (1974). "The randomization and stratification of patients to
 <ul>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject'><code>DesignSeqOneByOne$add_one_subject()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject_to_experiment_and_assign'><code>DesignSeqOneByOne$add_one_subject_to_experiment_and_assign()</code></a></li>
+  <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-draw_ws_according_to_design'><code>DesignSeqOneByOne$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-print_current_subject_assignment'><code>DesignSeqOneByOne$print_current_subject_assignment()</code></a></li>
 </ul>
 </details>
@@ -75,7 +94,6 @@ Zelen, M. (1974). "The randomization and stratification of patients to
   <li><a href='../../EDI/html/Design.html#method-Design-assert_fixed_sample'><code>Design$assert_fixed_sample()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-capabilities'><code>Design$capabilities()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-check_experiment_completed'><code>Design$check_experiment_completed()</code></a></li>
-  <li><a href='../../EDI/html/Design.html#method-Design-draw_ws_according_to_design'><code>Design$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-duplicate'><code>Design$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X'><code>Design$get_X()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X_imp'><code>Design$get_X_imp()</code></a></li>

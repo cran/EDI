@@ -16,9 +16,15 @@ treatment indicator to 1 (respectively 0) while holding their other observed
 covariates fixed, averaging the model-implied risk over the empirical
 covariate distribution under each counterfactual, and differencing — see
 \code{\link{gcomp_logistic_point_estimate_cpp}} for the exact standardization
-formula. Inference is nonparametric-bootstrap/randomization/jackknife-based
-(\code{likelihood_tier = "none"}): no closed-form asymptotic standard error
-is used.
+formula. Wald inference uses the fitted logistic model's sandwich covariance
+and the delta method.  This standard error conditions on the observed
+covariates used for standardization: it quantifies uncertainty in the
+fitted coefficients for the sample-conditional standardized risk
+difference, and does not add sampling variability from a target population's
+covariate distribution.  Bootstrap, randomization, and jackknife methods
+remain available.  \code{likelihood_tier = "none"} means that this class
+does not provide likelihood-ratio or score tests; it does not preclude its
+Wald inference.
 
 Uses the shared nonparametric bootstrap distribution contract; see
   \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}}.
@@ -36,23 +42,129 @@ Computes a jackknife-Wald two-sided p-value for the treatment effect.
 Computes a jackknife-Wald confidence interval for the treatment effect.
 
 Computes a PRW subsampling two-sided p-value for the treatment effect.
+  For the risk ratio the p-value is symmetric (v1.0.6-TODO-230): the share of usable
+  pivot draws \eqn{\sqrt{b}(\log\widehat{RR}^* - \log\widehat{RR})} at least as large in absolute value
+  as \eqn{\sqrt{n}(\log\widehat{RR} - \log\delta)}, floored at \eqn{1/B}, because the small-sample
+  law of \eqn{\log\widehat{RR}^*} is skewed toward the observed effect and the equal-tailed rule doubled
+  that heavy tail. Null size at n = 80, nominal 0.05, equal-tailed to symmetric: subsampling 0.040 to
+  0.055 (KK 0.015 to 0.045), m-out-of-n 0.030 to 0.035 (KK 0.010 to 0.015). The risk difference keeps
+  the equal-tailed p-value.
+  See \strong{Subsampling and m-out-of-n} in
+  \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.
 
 Computes a PRW subsampling confidence interval for the treatment effect.
 
 Computes an m-out-of-n bootstrap two-sided p-value for the treatment effect.
+  For the risk ratio the p-value is symmetric (v1.0.6-TODO-230): the share of usable
+  pivot draws \eqn{\sqrt{m}(\log\widehat{RR}^* - \log\widehat{RR})} at least as large in absolute value
+  as \eqn{\sqrt{n}(\log\widehat{RR} - \log\delta)}, floored at \eqn{1/B}, because the small-sample
+  law of \eqn{\log\widehat{RR}^*} is skewed toward the observed effect and the equal-tailed rule doubled
+  that heavy tail. Null size at n = 80, nominal 0.05, equal-tailed to symmetric: subsampling 0.040 to
+  0.055 (KK 0.015 to 0.045), m-out-of-n 0.030 to 0.035 (KK 0.010 to 0.015). The risk difference keeps
+  the equal-tailed p-value.
+  See \strong{Subsampling and m-out-of-n} in
+  \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.
 
 Computes an m-out-of-n bootstrap confidence interval for the treatment effect.
 }
+\details{
+\strong{Small samples.} With unequal allocation (\code{prob_T = 0.2}, about
+10 treated subjects at n = 50), the Wald test of the risk difference rejected
+a true null 12.3\% of the time at a nominal 5\% level with covariate
+adjustment (intervals covered 87.7\%) and 10.2\% treatment-only; for the risk
+ratio the figures were 9.6\% and 6.0\%. The excess is expected to shrink as n
+grows. With so few subjects in one arm, use a larger or more balanced sample,
+or a randomization or bootstrap test. Source: the first calibration campaign
+(2026-11-09-8c32d060; provisional, 1000 screening replicates per cell, Monte
+Carlo standard error about 0.007; measured at n = 50 only),
+\url{https://github.com/kapelner/EDI/tree/calibration-results}.
+
+\strong{Separation.} When the logistic working model's fitted probabilities
+are numerically 0 or 1 (the data look (quasi-)completely separated) the
+working-model MLE does not exist and the fitted risks sit where the fitter
+stopped. The class then raises one warning of class
+\code{edi_logistic_separation_warning} per object (silent inside resampling);
+the returned values are unchanged. A randomization test or an exact incidence
+method is safer there.
+}
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab events \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab events \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+}
+
+\section{Blocking designs}{
+
+On a blocking design
+(\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} and relatives)
+the regression-type inference classes do \emph{not} add block fixed effects
+(or block-by-treatment interactions) automatically: the model uses only the
+covariate matrix. Whether the blocks enter the regression therefore depends
+on how they were supplied: not at all with \code{m=}; as dummies when the
+blocking column is a factor/character (or few-level integer) covariate; as a
+single linear term when it is numeric. Randomization, bootstrap and
+jackknife inference are block-aware regardless; only the model-based
+(asymptotic, likelihood) path ignores the blocks.
+
+When the proportion treated is the same in every block, the pooled
+treatment estimate of a linear model is unbiased and its model-based SE is
+conservative (it is inflated by the block variation it fails to remove), at a
+cost in power. If the proportion treated differs across blocks (for example
+\code{equal_block_sizes = FALSE} with very small blocks and an extreme
+\code{prob_T}, where per-block rounding changes the allocation, or a
+user-supplied \code{m}), the pooled treated-vs-control comparison is
+confounded by block (Simpson's paradox) and can be biased; then include the
+blocking covariate(s) explicitly as factor covariates. For non-linear models
+(GLM, ordinal, survival) omitting blocks changes the estimand to a
+block-marginal effect. See \code{DesignFixedBlocking}.
+}
+
 \examples{
+seq_des = DesignSeqOneByOneBernoulli$new(n = 30, response_type = 'incidence')
 \donttest{
-seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'incidence')
-for (i in 1:10) {
+for (i in 1:30) {
   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
 }
-seq_des$add_all_subject_responses(rbinom(10, 1, 0.5))
+seq_des$add_all_subject_responses(rbinom(30, 1, 0.5))
 inf = InferenceIncidGCompRiskDiff$new(seq_des)
 inf$compute_estimate()
 }
+}
+\references{
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}
@@ -81,6 +193,7 @@ inf$compute_estimate()
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -90,15 +203,20 @@ inf$compute_estimate()
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -227,7 +345,8 @@ inf$compute_estimate()
   type = "symmetric",
   na.rm = FALSE,
   show_progress = TRUE,
-  min_number_usable_samples = 5L
+  min_number_usable_samples = 5L,
+  min_fraction_usable_samples = 0.95
 )}
     \if{html}{\out{</div>}}
   }
@@ -277,6 +396,48 @@ inf$compute_estimate()
       \item{\code{min_number_usable_samples}}{Minimum number of finite subsampled estimates required.}
       \item{\code{min_number_usable_samples}}{Minimum number of finite resampled estimates required.}
       \item{\code{min_number_usable_samples}}{Minimum number of finite resampled estimates required.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceBayesianBootstrap$compute_bayesian_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -295,7 +456,8 @@ inf$compute_estimate()
   na.rm = FALSE,
   show_progress = TRUE,
   min_number_usable_samples = 5L,
-  weighting_unit_type = NULL
+  weighting_unit_type = NULL,
+  min_fraction_usable_samples = 0.95
 )}
     \if{html}{\out{</div>}}
   }
@@ -347,6 +509,48 @@ inf$compute_estimate()
       \item{\code{min_number_usable_samples}}{Minimum number of finite resampled estimates required.}
       \item{\code{weighting_unit_type}}{Optional resampling unit override.}
       \item{\code{weighting_unit_type}}{Optional resampling unit override.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceBayesianBootstrap$compute_bayesian_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -489,7 +693,8 @@ inf$compute_estimate()
   type = "centered",
   show_progress = TRUE,
   min_number_usable_samples = 5L,
-  subsampling_type = NULL
+  subsampling_type = NULL,
+  min_fraction_usable_samples = 0.8
 )}
     \if{html}{\out{</div>}}
   }
@@ -539,6 +744,48 @@ inf$compute_estimate()
       \item{\code{min_number_usable_samples}}{Minimum number of finite resampled estimates required.}
       \item{\code{subsampling_type}}{Optional empirical-resampling scheme.}
       \item{\code{subsampling_type}}{Optional empirical-resampling scheme.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceBayesianBootstrap$compute_bayesian_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -557,7 +804,8 @@ inf$compute_estimate()
   type = "basic",
   show_progress = TRUE,
   min_number_usable_samples = 5L,
-  subsampling_type = NULL
+  subsampling_type = NULL,
+  min_fraction_usable_samples = 0.8
 )}
     \if{html}{\out{</div>}}
   }
@@ -607,6 +855,48 @@ inf$compute_estimate()
       \item{\code{min_number_usable_samples}}{Minimum number of finite resampled estimates required.}
       \item{\code{subsampling_type}}{Optional empirical-resampling scheme.}
       \item{\code{subsampling_type}}{Optional empirical-resampling scheme.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceBayesianBootstrap$compute_bayesian_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -625,7 +915,8 @@ inf$compute_estimate()
   type = "centered",
   show_progress = TRUE,
   min_number_usable_samples = 5L,
-  bootstrap_type = NULL
+  bootstrap_type = NULL,
+  min_fraction_usable_samples = 0.8
 )}
     \if{html}{\out{</div>}}
   }
@@ -676,6 +967,48 @@ inf$compute_estimate()
       \item{\code{bootstrap_type}}{Optional resampling scheme.}
       \item{\code{bootstrap_type}}{Optional empirical-resampling scheme.}
       \item{\code{bootstrap_type}}{Optional empirical-resampling scheme.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceBayesianBootstrap$compute_bayesian_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -694,7 +1027,8 @@ inf$compute_estimate()
   type = "basic",
   show_progress = TRUE,
   min_number_usable_samples = 5L,
-  bootstrap_type = NULL
+  bootstrap_type = NULL,
+  min_fraction_usable_samples = 0.8
 )}
     \if{html}{\out{</div>}}
   }
@@ -745,6 +1079,48 @@ inf$compute_estimate()
       \item{\code{bootstrap_type}}{Optional resampling scheme.}
       \item{\code{bootstrap_type}}{Optional empirical-resampling scheme.}
       \item{\code{bootstrap_type}}{Optional empirical-resampling scheme.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceNonParamBootstrap$compute_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must be
+finite when \code{na.rm = TRUE}. Default 0.95. See
+\code{InferenceBayesianBootstrap$compute_bayesian_bootstrap_two_sided_pval}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} subsamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
+      \item{\code{min_fraction_usable_samples}}{Risk ratio only (ignored for the risk difference):
+minimum fraction of the \code{B} resamples that must be usable. A draw is unusable
+when it is degenerate (an arm with no events or only events, or a non-converged or
+separated logistic fit) or its fit fails. Below this fraction the method returns
+\code{NA} with a recorded reason and one \code{edi_procedure_na_warning}; otherwise it
+uses the usable draws only. Default 0.8, lower than the bootstrap's 0.95 because degenerate
+draws concentrate in the data sets with an extreme estimate (at 0.95 up to 29\% of small
+null data sets were \code{NA}). See \strong{Subsampling and
+m-out-of-n} in \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}.}
     }
     \if{html}{\out{</div>}}
   }

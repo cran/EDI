@@ -15,8 +15,6 @@
 #' using the same variance-weighted combination logic as the OLS compound estimator.
 #'
 #' The estimated treatment effect is a \strong{log-odds-ratio shift} at quantile \code{tau}.
-#' At \code{beta_T = 1} (one log-odds-ratio unit of treatment effect), the population
-#' treatment effect on the logit scale is exactly 1, so no \code{skip_ci} is needed.
 #'
 #' \strong{Default quantile: \code{tau = 0.5} (median regression).}
 #' To target a different quantile --- for example the 25th or 75th percentile --- pass
@@ -36,7 +34,19 @@
 #'
 #' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
 #'
+#' \strong{Bayesian bootstrap.} Each Bayesian-bootstrap replicate is a weighted refit of
+#' this estimator: under the draw's Dirichlet weights (a matched pair's weight is the mean
+#' of its two subjects' row weights) both halves are refit by weighted
+#' quantile regression (\code{quantreg::rq(weights = )}) (on the logit scale). Each half's standard error comes
+#' from its weighted fit (the \code{"nid"} sandwich, then \code{"iid"}, then a weighted-IQR
+#' fallback) and the two halves are pooled by inverse variance exactly as in
+#' \code{compute_estimate()}. Units with a zero weight, or one below \eqn{10^{-10}} times the
+#' mean weight, are dropped from the refit; the
+#' remaining weights are rescaled to mean 1 (the coefficients do not depend on the scale, and
+#' uniform weights then reproduce the unweighted fit and its standard errors).
+#'
 #' @examples
+#' if (requireNamespace("quantreg", quietly = TRUE)) {
 #' \donttest{
 #' seq_des = DesignSeqOneByOneKK14$new(n = 10, response_type = 'proportion')
 #' for (i in 1:10) {
@@ -46,6 +56,7 @@
 #' inf = InferencePropKKQuantileRegrIVWC$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' }
 #' @export
 # Migrated 2026-08-18 (fix_inference_hierarchy.md "KK And IVWC Estimators"):
 # same shape and rationale as InferenceContinKKQuantileRegrIVWC (see that
@@ -53,7 +64,17 @@
 InferencePropKKQuantileRegrIVWC = define_inference_class(
 	classname = "InferencePropKKQuantileRegrIVWC",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "KKQuantileRegrIVWC"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"KKQuantileRegrIVWC"
+	),
+	# v1.0.6-TODO-235 (2): the Bayesian bootstrap is back (v1.0.6-TODO-217 had opted
+	# out); the KKQuantileRegrIVWC component's compute_weighted_estimate_ivwc() refits
+	# both halves by weighted quantreg::rq().
 	metadata = list(likelihood_tier = "none"),
 	overrides = list(
 		public = c(

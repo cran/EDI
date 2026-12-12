@@ -117,6 +117,15 @@ wiring_gaps_for_instance = function(inst, class_name) {
 			if (m %in% c("clone", ".__enclos_env__")) next
 			f = tryCatch(get(m, envir = env_info$env), error = function(e) NULL)
 			if (!is.function(f)) next
+			if (identical(m, "compute_fast_randomization_distr")) {
+				cpp_symbols = unique(all.names(body(f), functions = TRUE, unique = FALSE))
+				cpp_symbols = cpp_symbols[grepl("_cpp$", cpp_symbols)]
+				for (cpp_symbol in cpp_symbols) {
+					if (!exists(cpp_symbol, envir = asNamespace("EDI"), inherits = FALSE)) {
+						gaps = c(gaps, sprintf("fast randomization: Rcpp wrapper %s missing", cpp_symbol))
+					}
+				}
+			}
 			for (target in wiring_unguarded_private_calls(f)) {
 				checked = checked + 1L
 				if (!is.function(priv[[target]])) gaps = c(gaps, sprintf("call: %s::%s -> private$%s missing", env_info$kind, m, target))
@@ -157,26 +166,6 @@ wiring_collect_all = function() {
 # deleted from this list -- it cannot rot into a blanket exemption).
 # Format: "<Class>|<finding text>".
 EDI_WIRING_KNOWN_GAPS = c(
-	# rand-CI hard-stop()s for these two (2026-09-17 stopgap); real fix is
-	# bug_fix_plans/KKQuantileRegrOneLik_rand_ci.md (v1.1.0, TODO-25).
-	"InferenceContinKKQuantileRegrOneLik|call: private::ci_exact_zhang_combined -> private$compute_rand_pval_matched_pairs missing",
-	"InferenceContinKKQuantileRegrOneLik|call: private::ci_exact_zhang_combined -> private$compute_rand_pval_reservoir missing",
-	"InferencePropKKQuantileRegrOneLik|call: private::ci_exact_zhang_combined -> private$compute_rand_pval_matched_pairs missing",
-	"InferencePropKKQuantileRegrOneLik|call: private::ci_exact_zhang_combined -> private$compute_rand_pval_reservoir missing",
-	# Exact-only incidence classes carry a compute_estimate_with_bootstrap_
-	# weights() body from a shared base whose bootstrap helpers they never
-	# compose. Tolerated because they advertise only exact_test + their own
-	# exact_*_incidence capability (no bayesian/nonparametric bootstrap), so
-	# discovery and run_all_inference() can never reach the method -- a dead
-	# stub, not a live NULL-call hazard. Since Inference$install_weighted_refit_
-	# isolation() the stub body is stored in private$weighted_refit_impl behind
-	# a wrapper, so the same findings are reported under that member.
-	"InferenceIncidExactZhang|call: private::weighted_refit_impl -> private$expand_subject_or_block_weights_to_row_weights missing",
-	"InferenceIncidExactZhang|call: private::weighted_refit_impl -> private$bootstrap_subset_inference missing",
-	"InferenceIncidExactBinomial|call: private::weighted_refit_impl -> private$expand_subject_or_block_weights_to_row_weights missing",
-	"InferenceIncidExactBinomial|call: private::weighted_refit_impl -> private$bootstrap_subset_inference missing",
-	"InferenceIncidExactFisher|call: private::weighted_refit_impl -> private$expand_subject_or_block_weights_to_row_weights missing",
-	"InferenceIncidExactFisher|call: private::weighted_refit_impl -> private$bootstrap_subset_inference missing",
 	# InferenceAllSimpleWilcox has no compute_estimate_with_bootstrap_weights
 	# (no bayesian_bootstrap capability), so install_weighted_refit_isolation()
 	# returns early, private$weighted_refit_impl stays NULL, and the wrapper

@@ -12,7 +12,7 @@
 #' consume.
 #'
 #' @details
-#' \strong{What it does.} (1) If \code{data} has zero columns, returns a numeric
+#' \strong{What it does.} (1) If \code{data} has zero columns, returns a logical-storage
 #' \code{nrow(data) x 0} matrix immediately (no covariates to expand). (2) Otherwise calls
 #' \code{\link[stats]{model.matrix}(formula, data = data)}, which performs standard
 #' formula expansion: factor variables are dummy-coded against their reference level (the
@@ -55,8 +55,10 @@
 #' @param data A data frame or data table supplying the variables referenced in
 #'   \code{formula}, with one row per subject.
 #' @return A numeric matrix with \code{nrow(data)} rows and one column per retained,
-#'   full-rank expanded covariate term (no intercept column). Has zero columns if
-#'   \code{data} has zero columns.
+#'   full-rank expanded covariate term (no intercept column). If \code{data} has zero
+#'   columns, a logical-storage \code{nrow(data) x 0} matrix instead. If \code{data}
+#'   still contains \code{NA}s, \code{model.matrix} may drop those rows, so fewer than
+#'   \code{nrow(data)} rows can be returned.
 #' @seealso \code{\link[stats]{model.matrix}}, which performs the formula expansion this
 #'   function wraps; \code{drop_linearly_dependent_cols} (internal, same file) for the
 #'   rank-deficiency cleanup step. Analogous Python API:
@@ -135,3 +137,39 @@ drop_highly_correlated_cols = function(M, threshold = 0.99){
 	list(M = M, js = js)
 }
 
+
+# v1.0.6-TODO-107: names of the analysis columns that the design formula names
+# explicitly but that are constant among the rows seen so far (e.g. a factor
+# whose second level has not been enrolled yet). These are dropped before
+# model.matrix() like any constant column, so the formula would not find them.
+constant_formula_named_columns = function(formula, data, is_constant_analysis_col){
+	if (!any(is_constant_analysis_col)) return(character(0))
+	formula_vars = setdiff(all.vars(formula), ".")
+	if (length(formula_vars) == 0L) return(character(0))
+	intersect(formula_vars, names(data)[is_constant_analysis_col])
+}
+
+# v1.0.6-TODO-107: build the model matrix when some formula-named columns are
+# constant. Each such column goes back in as a numeric placeholder (its value if
+# numeric or logical, else 0, since model.matrix() refuses a one-level factor);
+# every model-matrix column it produces is then constant and is dropped, as a
+# constant covariate carries no information. Used only on that path, so designs
+# whose formula columns all vary build their model matrix exactly as before.
+create_model_matrix_with_constant_formula_columns = function(formula, data, full_data, const_cols){
+	# A zero-column data.table has nrow() == 0, so rebuild the row count.
+	data = if (ncol(data) == 0L) data.frame(row.names = seq_len(length(full_data[[const_cols[1L]]]))) else as.data.frame(data)
+	for (col in const_cols){
+		v = full_data[[col]]
+		data[[col]] = if (is.numeric(v) || is.logical(v)) as.numeric(v) else rep(0, length(v))
+	}
+	mm = model.matrix(formula, data = data)
+	if (ncol(mm) > 0 && colnames(mm)[1] == "(Intercept)") {
+		mm = mm[, -1, drop = FALSE]
+	}
+	if (ncol(mm) > 0){
+		is_const = vapply(seq_len(ncol(mm)), function(j) length(unique(mm[, j])) <= 1L, logical(1))
+		mm = mm[, !is_const, drop = FALSE]
+	}
+	if (ncol(mm) == 0L) return(matrix(NA_real_, nrow = nrow(data), ncol = 0L))
+	drop_linearly_dependent_cols(mm)$M
+}

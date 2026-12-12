@@ -1,4 +1,4 @@
-#' Inference based on Maximum Likelihood for KK designs
+#' Bai adjusted t-test inference for KK designs
 #'
 #' Inference for mean difference. Note that warm starts are disabled for this class
 #' as the Bai adjusted t-test is a closed-form estimator and does not benefit from initialization.
@@ -35,7 +35,7 @@ BaiAdjustedTSource = list(
 		#'   to the user. Default is \code{FALSE}
 		#' @param convex_flag       A flag indicating whether the estimator should use a convex
 		#'   combination of the Bai et al
-		#' matched pairs estimate with the reservoir estimate, or just the Bai et al estimate by its self.
+		#' matched pairs estimate with the reservoir estimate, or just the Bai et al estimate by itself.
 		#'
 		initialize = function(des_obj, model_formula = NULL, verbose = FALSE, convex_flag = FALSE){
 			if (should_run_asserts()) {
@@ -109,12 +109,9 @@ BaiAdjustedTSource = list(
 		},
 		#' @description Computes a 1-alpha level frequentist confidence interval
 		#'
-		#' Here we use the theory that MLE's computed for GLM's are asymptotically normal
-		#' (except in the case
-		#' of estimat_type "median difference" where a nonparametric bootstrap confidence
-		#' interval (see the \code{controlTest::quantileControlTest} method)
-		#' is employed. Hence these confidence intervals are asymptotically valid and thus
-		#' approximate for any sample size.
+		#' The interval is a z or t interval built from the closed-form Bai adjusted
+		#' variance of the matched-pair / reservoir estimate. It is asymptotically
+		#' valid and thus approximate for any finite sample size.
 		#'
 		#' @param alpha                                   The confidence level in the computed
 		#'   confidence interval is 1 - \code{alpha}. The default is 0.05.
@@ -137,7 +134,7 @@ BaiAdjustedTSource = list(
 		#'
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			if (is.null(private$cached_values$beta_hat_T)){
 			self$compute_estimate()
@@ -152,8 +149,8 @@ BaiAdjustedTSource = list(
 		#'   \code{\link[EDI:InferenceBaiAdjustedTKK14]{InferenceBaiAdjustedTKK14}}
 		#'   methods.
 		#'
-		#' @param delta   The null difference to test against. For any treatment effect at all
-		#'   this is set to zero (the default).
+		#' @param delta   The null difference to test against. To test for any treatment
+		#'   effect at all, set this to zero (the default).
 		#'
 		#' @return 	The approximate frequentist p-value
 		#'
@@ -173,7 +170,7 @@ BaiAdjustedTSource = list(
 		#'
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			if (is.null(private$cached_values$beta_hat_T)){
 			self$compute_estimate()
@@ -181,9 +178,7 @@ BaiAdjustedTSource = list(
 			if (is.null(private$cached_values$s_beta_hat_T)){
 			private$shared()
 			}
-			2 * stats::pnorm(
-			 -abs(private$cached_values$beta_hat_T / private$cached_values$s_beta_hat_T)
-			) #approximate by using N(0, 1) distribution
+			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
 		}
 	),
 	private = list(

@@ -1,7 +1,7 @@
 // Greedy experimental design search — native C++ (RcppEigen + OpenMP).
 //
 // Algorithm (per design):
-//   1. Random balanced init: n/2 treated via Fisher-Yates.
+//   1. Random init: n_T treated via Fisher-Yates (n_T defaults to n/2).
 //   2. Criterion vector  d = M * (2w − 1),  M is p×n.
 //   3a. Exhaustive mode (n_iter < 0): each round scans ALL (treated i, control j)
 //       pairs, accepts the globally best improving swap, repeats until no swap
@@ -15,13 +15,9 @@
 //                  f(d+Δ) = f + 2 d·Δ + ‖Δ‖²  (incremental — avoids forming d+Δ)
 //
 // Parallelism: outer loop over r designs is embarrassingly parallel (OMP).
-//   Per-thread edi_rng::RRng (RNG.h) generators -- a portable
-//   re-implementation of R's own Mersenne-Twister, so a given seed produces
-//   identical draws in R and any future binding using the same core -- are
-//   seeded from R's RNG before the parallel region so set.seed() governs
-//   reproducibility at the R level.
-//   Thread count follows whatever omp_set_num_threads() was last called with
-//   (EDI sets this via set_num_cores() → set_omp_num_threads_cpp()).
+//   Each logical draw owns an edi_rng::RRng (RNG.h) stream, derived from one
+//   R seed before the parallel region.  Therefore a draw's allocation depends
+//   on its index, never on the OpenMP worker scheduled to compute it.
 
 #include <RcppEigen.h>
 #include "RNG.h"
@@ -36,7 +32,6 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
-#include <random>
 #include <limits>
 
 using Eigen::MatrixXd;
@@ -51,11 +46,21 @@ Rcpp::NumericMatrix greedy_design_search_cpp(
     const int                               r,
     const std::string&                      objective,
     const int                               n_iter,
-    Rcpp::Nullable<Rcpp::IntegerMatrix>     indicies_pairs = R_NilValue
+    Rcpp::Nullable<Rcpp::IntegerMatrix>     indicies_pairs = R_NilValue,
+    const int                               n_T = -1
 ) {
     const int n  = static_cast<int>(X_raw.rows());
     const int p  = static_cast<int>(X_raw.cols());
-    const int nt = n / 2;
+    // Treated count. n_T < 0 means the historical balanced default n / 2.
+    // Unequal arms need no change to the swap update: X is centred below, so
+    // M * 1 = 0 and M * (2w - 1) = 2 * M * w, a fixed positive multiple of the
+    // general-n_T half mean difference (n/2)(1/n_T + 1/n_C) * M * w. Every
+    // accept/reject is a strict comparison, so the constant 2.0 in delta ranks
+    // allocations exactly as the general weighting would, at any n_T.
+    const int nt = (n_T < 0) ? n / 2 : n_T;
+    const int nc = n - nt;
+    if (nt < 1 || nc < 1)
+        Rcpp::stop("greedy_design_search_cpp: n_T must leave at least one treated and one control subject.");
 
     // ── Pair-constrained mode: load pairs (convert 1-based R indices to 0-based) ─
     bool pair_mode = indicies_pairs.isNotNull();
@@ -69,38 +74,32 @@ Rcpp::NumericMatrix greedy_design_search_cpp(
             pairs[static_cast<std::size_t>(k)][0] = pm(k, 0) - 1;
             pairs[static_cast<std::size_t>(k)][1] = pm(k, 1) - 1;
         }
+        // Each pair contributes exactly one treated subject, so pair mode is 1:1.
+        if (n_T >= 0 && n_T != np)
+            Rcpp::stop("greedy_design_search_cpp: pair-constrained mode requires n_T equal to the number of pairs.");
     }
 
     Rcpp::NumericMatrix result(n, r);
 
-    // ── Seed per-thread RNGs from R's RNG (single-threaded, before parallel) ─
-    int nthreads = 1;
-#ifdef _OPENMP
-    nthreads = omp_get_max_threads();
-#endif
-    std::vector<uint32_t> seeds(static_cast<std::size_t>(nthreads));
+    // ── One master seed from R, then a deterministic stream per draw ────────
+    std::uint64_t master_seed;
     GetRNGstate();
-    for (int t = 0; t < nthreads; t++)
-        seeds[static_cast<std::size_t>(t)] = edi_rng::seed_from_unif01(::unif_rand());
+    master_seed = static_cast<std::uint64_t>(edi_rng::seed_from_unif01(::unif_rand()));
     PutRNGstate();
 
     // ── No covariates: pure balanced randomisation ───────────────────────────
     if (p == 0) {
 #pragma omp parallel
         {
-            int tid = 0;
-#ifdef _OPENMP
-            tid = omp_get_thread_num();
-#endif
-            edi_rng::RRng rng(seeds[static_cast<std::size_t>(tid)]);
             std::vector<int> idx(n);
 #pragma omp for schedule(static)
             for (int d = 0; d < r; d++) {
+                edi_rng::RRng rng(edi_rng::seed_for_index(master_seed, static_cast<std::uint64_t>(d)));
                 std::iota(idx.begin(), idx.end(), 0);
                 for (int i = n - 1; i > 0; i--)
                     std::swap(idx[static_cast<std::size_t>(i)],
                               idx[static_cast<std::size_t>(
-                                  std::uniform_int_distribution<int>(0, i)(rng))]);
+                                  edi_rng::bounded_rand(rng, static_cast<std::uint32_t>(i + 1)))]);
                 for (int i = 0; i < nt; i++)
                     result(idx[static_cast<std::size_t>(i)], d) = 1;
             }
@@ -138,27 +137,19 @@ Rcpp::NumericMatrix greedy_design_search_cpp(
     // ── Parallel greedy search over r independent designs ────────────────────
 #pragma omp parallel
     {
-        int tid = 0;
-#ifdef _OPENMP
-        tid = omp_get_thread_num();
-#endif
-        edi_rng::RRng                      rng(seeds[static_cast<std::size_t>(tid)]);
-        std::uniform_int_distribution<int> pick_nt(0, nt - 1);
-        std::uniform_int_distribution<int> pick_pair_dist(0, np > 0 ? np - 1 : 0);
-        std::bernoulli_distribution        coin(0.5);
-
         // Thread-local working buffers
-        std::vector<int> w(n), treated(nt), control(nt), order(n);
+        std::vector<int> w(n), treated(nt), control(nc), order(n);
         std::vector<int> pair_cur_t(static_cast<std::size_t>(np)); // 0/1: which pair member is T
         VectorXd dbl_w(n), d(p), delta(p);
 
 #pragma omp for schedule(static)
         for (int des = 0; des < r; des++) {
+            edi_rng::RRng rng(edi_rng::seed_for_index(master_seed, static_cast<std::uint64_t>(des)));
             if (pair_mode) {
                 // ── Pair-constrained init: random coin-flip per pair ─────────
                 std::fill(w.begin(), w.end(), 0);
                 for (int k = 0; k < np; k++) {
-                    int side = coin(rng) ? 0 : 1;
+                    int side = static_cast<int>(edi_rng::bounded_rand(rng, 2U));
                     pair_cur_t[static_cast<std::size_t>(k)] = side;
                     w[static_cast<std::size_t>(pairs[static_cast<std::size_t>(k)][side])]     = 1;
                     w[static_cast<std::size_t>(pairs[static_cast<std::size_t>(k)][1 - side])] = 0;
@@ -166,10 +157,7 @@ Rcpp::NumericMatrix greedy_design_search_cpp(
             } else {
                 // ── Random balanced init (Fisher-Yates) ──────────────────────
                 std::iota(order.begin(), order.end(), 0);
-                for (int i = n - 1; i > 0; i--)
-                    std::swap(order[static_cast<std::size_t>(i)],
-                              order[static_cast<std::size_t>(
-                                  std::uniform_int_distribution<int>(0, i)(rng))]);
+                edi_rng::fisher_yates_shuffle(order.begin(), order.end(), rng);
                 std::fill(w.begin(), w.end(), 0);
                 for (int i = 0; i < nt; i++) w[static_cast<std::size_t>(order[static_cast<std::size_t>(i)])] = 1;
 
@@ -258,7 +246,7 @@ Rcpp::NumericMatrix greedy_design_search_cpp(
                 // ── Stochastic: run exactly n_iter random-pair steps
                 if (pair_mode) {
                     for (int it = 0; it < n_iter; it++) {
-                        const int k    = pick_pair_dist(rng);
+                        const int k    = static_cast<int>(edi_rng::bounded_rand(rng, static_cast<std::uint32_t>(np)));
                         const int side = pair_cur_t[static_cast<std::size_t>(k)];
                         const int i    = pairs[static_cast<std::size_t>(k)][side];
                         const int j    = pairs[static_cast<std::size_t>(k)][1 - side];
@@ -278,8 +266,8 @@ Rcpp::NumericMatrix greedy_design_search_cpp(
                     }
                 } else {
                     for (int it = 0; it < n_iter; it++) {
-                        const int ti = pick_nt(rng);
-                        const int ci = pick_nt(rng);
+                        const int ti = static_cast<int>(edi_rng::bounded_rand(rng, static_cast<std::uint32_t>(nt)));
+                        const int ci = static_cast<int>(edi_rng::bounded_rand(rng, static_cast<std::uint32_t>(nc)));
                         const int i  = treated[static_cast<std::size_t>(ti)];
                         const int j  = control[static_cast<std::size_t>(ci)];
 

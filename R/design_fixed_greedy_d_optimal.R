@@ -84,6 +84,54 @@
 #' draws (this corrects the former classes' documentation, which predated the RNG
 #' migration).
 #'
+#' \strong{Relation to \code{\link[EDI:DesignFixedGreedy]{DesignFixedGreedy}}: the
+#' same draws at the defaults.} With \code{objective = "D"} (any \code{interest}) or
+#' \code{objective = "A", interest = "treatment"} and no \code{prior_precision}, this
+#' class returns exactly the same allocations as \code{DesignFixedGreedy} with its
+#' defaults (\code{objective = "mahal_dist"}, \code{n_iter = Inf}) for the same seed and
+#' the same \code{prob_T}, at any \code{prob_T} and for odd \eqn{n} too (both classes
+#' fix the treated count at \eqn{n_T = \mathrm{round}(n \cdot prob\_T)}). This is a mathematical identity, not a
+#' coincidence. Write \eqn{X_c} for the centered covariates, \eqn{S} for their sample
+#' covariance, and \eqn{n_C = n - n_T}. Because the column space of \eqn{Z_0 = [1\ X]}
+#' splits orthogonally into the intercept and \eqn{X_c},
+#' \eqn{w^\top P w = n_T^2/n + (X_c^\top w)^\top (X_c^\top X_c)^{-1} (X_c^\top w)}, and
+#' \eqn{X_c^\top w = (n_T n_C / n)(\bar{x}_T - \bar{x}_C)}. Hence
+#' \deqn{s(w) = \frac{n_T n_C}{n} - \frac{n_T^2 n_C^2}{n^2 (n - 1)} (\bar{x}_T - \bar{x}_C)^\top S^{-1} (\bar{x}_T - \bar{x}_C):}{s(w) = n_T n_C / n - n_T^2 n_C^2 / (n^2 (n - 1)) * (xbar_T - xbar_C)' S^-1 (xbar_T - xbar_C):}
+#' the information about the treatment effect is a constant minus a positive multiple
+#' of the squared Mahalanobis distance between the treated and control covariate means,
+#' which is \code{DesignFixedGreedy}'s default criterion up to a positive factor.
+#' Maximizing one is minimizing the other, so the two rank every allocation the same
+#' way; both draw the same starting allocation from the seed and apply the same
+#' best-improving-swap rule, so they take the same steps to the same local optimum. In
+#' words: once the number of treated subjects is fixed, balancing the covariate means
+#' in Mahalanobis distance and maximizing the precision of the treatment effect in a
+#' linear model with an intercept are the same goal.
+#' Ties are the exception: the two searches compute their criteria
+#' differently in floating point, so when covariates have ties and several swaps improve
+#' the criterion by the same amount, they can break the tie differently and stop at
+#' different allocations with nearly the same balance. In one example with weights
+#' rounded to 0.1 and ages in whole weeks, 10 of 20 draws agreed.
+#'
+#' The two classes give different draws when:
+#' \itemize{
+#'   \item \code{objective = "A"} with \code{interest = "all"} or a covariate subset.
+#'     The trace criterion \eqn{(w^\top H w + 1)/s(w)} also weighs the precision of
+#'     the covariate coefficients, so it is not a function of the Mahalanobis distance
+#'     alone.
+#'   \item \code{prior_precision} is supplied. The ridge term replaces \eqn{S} with a
+#'     shrunken covariance, so the ranking moves away from plain Mahalanobis distance;
+#'     the larger the prior precision, the more draws differ.
+#'   \item \code{DesignFixedGreedy} is run with \code{objective = "abs_sum_diff"}, with
+#'     a finite \code{n_iter} (stochastic swaps), or falls back to
+#'     \code{"abs_sum_diff"} because the Cholesky factorization of its covariate
+#'     covariance fails.
+#' }
+#' The two kernels compute swap gains with different arithmetic, so a floating-point
+#' near-tie between two candidate swaps could in principle be broken differently.
+#' In practice, use \code{DesignFixedGreedy} for balanced Mahalanobis balancing (it
+#' also offers \code{"abs_sum_diff"} and stochastic search), and this class for
+#' unequal allocation, A-optimality, or a Bayesian prior.
+#'
 #' \strong{Covariate-subset criteria (D_s/A_s) via \code{interest = } a formula or
 #' names.} \code{interest} also accepts a one-sided formula (e.g.
 #' \code{~ x1 + x2}) or a character vector of model-matrix column names, meaning
@@ -108,7 +156,7 @@
 #' \code{interest} affects the allocation criterion only. General \emph{contrast
 #' matrices} (D_A), and interest sets excluding the treatment coefficient, arrive
 #' with Stage 2 of the merge plan (the generalized-criterion kernel; see
-#' \code{package_metadata/finished_features/fix_design_hierarchy.md}).
+#' \code{package_metadata/finished_features/v1_0_0/fix_design_hierarchy.md}).
 #'
 #' \strong{Constraints and fallbacks.} \code{prob_T} may be any value in \eqn{(0, 1)}
 #' for which \eqn{1 \le \mathrm{round}(n \cdot \mathrm{prob}_T) \le n - 1}. If no
@@ -176,7 +224,12 @@ DesignFixedGreedyDOptimal = define_design_class(
 		#'   \code{\link[EDI:DesignFixedGreedy]{DesignFixedGreedy}}) arrive with the
 		#'   Stage-2 shared search engine and currently raise an error.
 		#' @param include_is_missing_as_a_new_feature Flag for missingness indicators.
-		#' @param n Sample size (if fixed).
+		#' @param n The sample size. If \code{NULL} (default), \code{n} is set to
+		#'   \code{nrow(X_all)} when the subjects are added with
+		#'   \code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+		#'   \code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+		#'   (a covariate-free design such as iBCRD or Bernoulli can then assign without
+		#'   \code{X}).
 		#' @param verbose Flag for verbosity.
 		#' @param missingness_method How to handle missing values in covariates.
 		#' @param design_formula A formula object.
@@ -240,7 +293,10 @@ DesignFixedGreedyDOptimal = define_design_class(
 		#' @return \code{"D"} or \code{"A"}.
 		get_objective = function() private$objective,
 		#' @description The parameter-interest setting this design was constructed with.
-		#' @return \code{"treatment"} or \code{"all"}.
+		#' @return The \code{interest} argument as validated at construction:
+		#'   \code{"treatment"}, \code{"all"}, a one-sided formula (a formula string
+		#'   is returned as the formula it was promoted to), or a character vector of
+		#'   model-matrix column names.
 		get_interest = function() private$interest,
 		#' @description The Bayesian prior precision this design was constructed with.
 		#' @return \code{NULL}, a positive scalar, or a symmetric matrix.
@@ -254,6 +310,7 @@ DesignFixedGreedyDOptimal = define_design_class(
 				self$assert_all_subjects_arrived()
 			}
 			n = self$get_n()
+			private$ensure_model_matrix_current()
 			n_T = as.integer(round(n * private$prob_T))
 			if (n_T < 1L || n_T > n - 1L) {
 				stop(sprintf("prob_T = %g with n = %d yields a treated count of %d; need at least one treated and one control subject.", private$prob_T, n, n_T))
@@ -263,12 +320,20 @@ DesignFixedGreedyDOptimal = define_design_class(
 				# exactly n_T treated (consistent with the kernel path's treated count).
 				return(replicate(r, sample(c(rep(1, n_T), rep(0, n - n_T)))))
 			}
-			if (is.null(private$P)){
+			X_now = private$X[1:n, , drop = FALSE]
+			# Bootstrap-randomization replay (2026-10-23, release_v1_0_5.md
+			# TODO-131): a duplicated design whose X was replaced by a bootstrap
+			# resample still carried the ORIGINAL sample's cached P/H (n x n,
+			# indexed by the original rows), so the replayed search optimized the
+			# wrong rows' information matrix. Key the cache on the X it was built
+			# from and rebuild whenever X changed.
+			if (is.null(private$P) || !identical(private$P_source_X, X_now)){
 				# Shared with DesignFixedOptimal (helper_optimal_shared.R); the
 				# construction is golden-locked to remain bit-identical to the
 				# pre-extraction (and pre-merge) classes.
+				private$P_source_X = X_now
 				PH = build_optimal_design_P_H(
-					X = private$X[1:n, , drop = FALSE],
+					X = X_now,
 					interest = if (private$use_A_kernel && identical(private$interest_kind, "subset")) private$interest else "all",
 					prior_precision = private$prior_precision,
 					standardize_covariates = private$standardize_covariates,

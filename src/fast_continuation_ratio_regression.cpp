@@ -6,6 +6,7 @@
 #include <Rcpp.h>
 #include <RcppEigen.h>
 #endif
+#include "ordinal_scale_guard.h"
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -168,16 +169,16 @@ ContinuationRatioFit fast_continuation_ratio_internal(
 	result.z = aug.z;
 	result.weights_aug = aug.weights_aug;
 	result.n_alpha = aug.n_alpha;
+	int p_aug = result.n_alpha + result.p;
+	require_length(warm_start_beta, p_aug, "warm_start_beta");
+	require_square_matrix(warm_start_fisher_info, p_aug, "warm_start_fisher_info");
 	if (result.n_alpha == 0) {
 		return result;
 	}
-
-	int p_aug = result.n_alpha + result.p;
 	ContinuationRatioObjective fun(result.X_aug, result.z, result.weights_aug);
 	VectorXd beta = VectorXd::Zero(p_aug);
 	if (warm_start_beta.has_value()) {
 		beta = *warm_start_beta;
-		if (beta.size() != p_aug) throw std::invalid_argument("warm_start_beta size mismatch");
 	} else if (smart_cold_start) {
 		// Smart warm_start_params: OLS on z (the augmented binary response)
 		beta = ols_smart_cold_start_beta(result.X_aug, result.z);
@@ -192,6 +193,12 @@ ContinuationRatioFit fast_continuation_ratio_internal(
 	}
 
 	result.fit = optimize_fixed_likelihood(fun, beta, fixed_spec, maxit, tol, optimization_alg, "lbfgs", 0, info_start_ptr);
+	// G1 post-build 2026-10-23: inspect the SUBJECT-level covariates (as R's
+	// ordinal_center_scale_plan() does), not the augmented rows: replicating each
+	// subject min(y, K-1) times shifts column means (treatment 0.50 -> 0.52 on the
+	// TODO-107 fixture) and made the rule fire on well-scaled data.
+	if (result.fit.converged && ordinal_covariates_badly_scaled(X) &&
+		!ordinal_newton_decrement_ok(fun, result.fit.params, fixed_spec, tol)) result.fit.converged = false;
 	return result;
 }
 
@@ -369,7 +376,9 @@ List fast_continuation_ratio_regression_cpp(const Eigen::Map<Eigen::MatrixXd>& X
 //' binary row for subject \eqn{i} by that subject's nonnegative weight
 //' \eqn{w_i}. This entry point is intended for bootstrap and other weighted
 //' refits whose estimates must retain the continuation-ratio coefficient
-//' convention.
+//' convention. The category coding of \code{y}, the parameter layout and the
+//' \code{optimization_alg} options are described in the Details of
+//' \code{\link{fast_continuation_ratio_regression_cpp}}.
 //'
 //' @inheritParams fast_continuation_ratio_regression_cpp
 //' @param weights A finite, nonnegative subject-level weight vector of length
@@ -440,6 +449,9 @@ List fast_continuation_ratio_regression_weighted_cpp(
 //' information Hessian.
 //'
 //' @details
+//' The category coding of \code{y} and the \code{optimization_alg} options are
+//' described in the Details of \code{\link{fast_continuation_ratio_regression_cpp}}.
+//'
 //' \strong{Variance computation.} The observed information (Hessian of the
 //' augmented-data logistic negative log-likelihood, evaluated at the fitted
 //' parameters over all \code{n_alpha + p} parameters) is restricted to the free

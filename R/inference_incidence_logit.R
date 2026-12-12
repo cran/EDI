@@ -109,6 +109,7 @@ IncidenceLogisticLikelihoodSource = list(
 		best_X_colnames = NULL,
 		logit_X_full_cache = NULL,
 		logit_w_cache = NULL,
+		logit_X_cov_cache = NULL,
 		max_abs_reasonable_coef = 50,
 		is_logistic_fit_reasonable = function(mod){
 			if (is.null(mod) || is.null(mod$b) || length(mod$b) < 2L) return(FALSE)
@@ -147,7 +148,11 @@ IncidenceLogisticLikelihoodSource = list(
 				return(NA_real_)
 			}
 			private$set_fit_warm_start(res$b, "beta", fisher = res$fisher_information)
-			as.numeric(res$b[2])
+			# v1.0.6-TODO-189: under a marginal estimand return the g-computed
+			# functional, the scale compute_estimate() and the reused worker use.
+			estimand = self$get_estimand()
+			if (identical(estimand, "conditional")) return(as.numeric(res$b[2]))
+			edi_rand_statistic_marginal_point(function() private$logistic_marginal_functional(as.numeric(res$b), X, estimand))
 		},
 		supports_reusable_bootstrap_worker = function(){
 			TRUE
@@ -262,9 +267,13 @@ IncidenceLogisticLikelihoodSource = list(
 			)
 		},
 		generate_mod = function(estimate_only = FALSE){
-			if (is.null(private$logit_X_full_cache) || !identical(private$w, private$logit_w_cache)) {
+			X_cov = private$get_X()
+			if (is.null(private$logit_X_full_cache) ||
+					!identical(private$w, private$logit_w_cache) ||
+					!identical(X_cov, private$logit_X_cov_cache)) {
 				private$logit_X_full_cache = private$build_design_matrix()
 				private$logit_w_cache = private$w
+				private$logit_X_cov_cache = X_cov
 			}
 			X_full = private$logit_X_full_cache
 			
@@ -391,7 +400,7 @@ IncidenceLogisticLikelihoodSource = list(
 			attempt$fit
 		},
 		build_design_matrix = function(){
-			X_cov = private$X
+			X_cov = private$get_X()
 			if (is.null(X_cov) || ncol(X_cov) == 0) {
 				X = cbind(`(Intercept)` = 1, treatment = private$w)
 			} else {
@@ -434,7 +443,14 @@ IncidenceLogisticLikelihoodSource = list(
 #' subject's covariates plugged in once under treatment and once under
 #' control, averaged over the empirical covariate distribution. Under
 #' \code{estimand = "marginal_ratio"}, the log of the corresponding marginal
-#' risk ratio. Because there is no latent submodel for this family (unlike
+#' risk ratio: the estimate, its confidence intervals and \code{delta} are all on
+#' the log scale (\code{delta = 0} is no effect). This is the same standardized
+#' risk ratio that
+#' \code{\link[EDI:InferenceIncidGCompRiskRatio]{InferenceIncidGCompRiskRatio}}
+#' computes from the same logistic working model, but that class reports it on
+#' the ratio scale (its estimate is \code{exp()} of this one, its intervals are
+#' back-transformed and its \code{delta = 1} is no effect) and its Wald standard
+#' error uses the sandwich rather than the model covariance. Because there is no latent submodel for this family (unlike
 #' e.g. \code{\link[EDI:InferencePropZeroOneInflatedBetaRegr]{InferencePropZeroOneInflatedBetaRegr}}'s
 #' zero/one-inflation mixture), the marginal mean function is exactly the
 #' model's own fitted mean; no separate standardization step beyond the
@@ -444,6 +460,15 @@ IncidenceLogisticLikelihoodSource = list(
 #' whenever the estimand is non-conditional (\code{set_testing_type()} errors
 #' otherwise). The underlying model fit is identical regardless of estimand —
 #' switching \code{estimand} is a pure post-fit transform, never a refit.
+#'
+#' \strong{Separation.} When fitted probabilities are numerically 0 or 1 (the
+#' data look (quasi-)completely separated) the maximum-likelihood estimate does
+#' not exist: the reported estimate is where the fitter stopped and its Wald
+#' standard error, p-value and confidence interval are not meaningful. The class
+#' raises one warning of class \code{edi_logistic_separation_warning} per object
+#' (silent inside resampling), as \code{glm()} does; the returned values are
+#' unchanged. Prefer a likelihood-ratio test (\code{set_testing_type("lik_ratio")}),
+#' a randomization test, an exact incidence method, or fewer covariates.
 #'
 #' @references McCullagh, P., and Nelder, J. A. (1989). \emph{Generalized
 #'   Linear Models} (2nd ed.). Chapman and Hall/CRC, for the logistic
@@ -455,12 +480,12 @@ IncidenceLogisticLikelihoodSource = list(
 #'   regression} (Wikipedia).
 #'
 #' @examples
-#' \donttest{
-#' seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'incidence')
-#' for (i in 1:10) {
+#' seq_des = DesignSeqOneByOneBernoulli$new(n = 60, response_type = 'incidence')
+#' for (i in 1:60) {
 #'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
 #' }
-#' seq_des$add_all_subject_responses(rbinom(10, 1, 0.5))
+#' seq_des$add_all_subject_responses(rbinom(60, 1, 0.4))
+#' \donttest{
 #' inf = InferenceIncidLogRegr$new(seq_des)
 #' inf$compute_estimate()
 #' }
@@ -468,6 +493,25 @@ IncidenceLogisticLikelihoodSource = list(
 #' inf$set_seed(1)
 #' inf$compute_lik_ratio_bootstrap_two_sided_pval(delta = 0, B = 9, show_progress = FALSE)
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @section Subsampling and m-out-of-n:
+#' (v1.0.6-TODO-230.) At the default size \eqn{b = m = \lfloor n^{0.7} \rfloor} a draw can be
+#' \emph{degenerate}: a treatment arm with no events or only events, or a (quasi-)separated fit (a fitted probability numerically 0 or 1). Its log odds ratio then sits where the fitter stopped (about \eqn{\pm 20}),
+#' not in the sampling law the pivot estimates, so the draw is \code{NaN} in
+#' \code{approximate_subsampling_distribution_beta_hat_T()} and
+#' \code{approximate_m_out_of_n_bootstrap_distribution_beta_hat_T()} (also with \code{debug = TRUE})
+#' and is not used. If fewer than \code{min_fraction_usable_samples} (default 0.8, user-settable since
+#' v1.0.6-TODO-269) of the \code{B} draws are usable (degenerate and failed draws both count against
+#' it), the subsampling / m-out-of-n p-value or interval is \code{NA} with reason
+#' \code{"subsampling_too_few_usable_draws_fraction"} or \code{"m_out_of_n_too_few_usable_draws_fraction"}
+#' and one \code{edi_procedure_na_warning}. The p-value is symmetric: the share of usable pivot draws
+#' \eqn{\sqrt{b}(\hat\theta^* - \hat\theta)} (subsampling also divides by \eqn{\sqrt{1 - b/n}}) at
+#' least as large in absolute value as \eqn{\sqrt{n}(\hat\theta - \delta)}, floored at \eqn{1/B}, rather
+#' than the equal-tailed \eqn{2\min\{\cdot\}}, because at small \eqn{b} the law of a log ratio is skewed
+#' toward the observed effect and the equal-tailed rule doubles the heavy tail. The interval is the basic
+#' (equal-tailed) one. Null size at \eqn{n = 80} (200 data sets, \code{B = 199}, nominal 0.05, before and
+#' after): Wald 0.060; subsampling 0.000, m-out-of-n 0.000 before and after; the intervals that were \code{NA} from the extreme-interval cap (25\% and 54\% of data sets) are now finite. These tests stay conservative because at \eqn{b = 21} the spread of the subsample log odds ratio is about 1.5 times what the \eqn{\sqrt{b}} scaling assumes. The ordinary bootstrap is the better resampling method for this estimand.
+#' @eval rd_small_sample_section("InferenceIncidLogRegr")
 #' @export
 InferenceIncidLogRegr = define_inference_class(
 	classname = "InferenceIncidLogRegr",
@@ -487,8 +531,16 @@ InferenceIncidLogRegr = define_inference_class(
 	# declares `dependencies = "StandardModelCache"`; `ParametricLikelihood
 	# Bootstrap` pulls in `LikelihoodTests` -> `Wald` -> `Jackknife`
 	# separately; `BayesianBootstrap` pulls the rand/bootstrap chain.
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "IncidenceLogisticLikelihood", "MarginalEstimand"),
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"IncidenceLogisticLikelihood",
+		"MarginalEstimand"
+	),
+	metadata = list(likelihood_tier = "full"),
 	overrides = list(
 		public = c(
 			"compute_rand_two_sided_pval", "compute_asymp_confidence_interval",
@@ -524,14 +576,18 @@ InferenceIncidLogRegr = define_inference_class(
 		#'   \code{estimand = "marginal_mean_diff"}/\code{"marginal_ratio"}
 		#'   (set via \code{set_estimand()}), returns the g-computation
 		#'   marginal risk difference/log-risk-ratio instead — see the
-		#'   class-level \code{@details} for the formula. The underlying
-		#'   model fit is identical either way (a pure post-fit transform of
-		#'   the same cached fit, no refit).
+		#'   Estimand paragraph of the class description for the formula. The
+		#'   underlying model fit is identical either way (a pure post-fit
+		#'   transform of the same cached fit, no refit).
 		#' @param estimate_only If TRUE, skip standard-error computation and
 		#'   cache only the point estimate; used by randomization and
 		#'   bootstrap resampling paths.
 		compute_estimate = function(estimate_only = FALSE){
 			private$shared(estimate_only = estimate_only)
+			# v1.0.6-TODO-109: warn (once per object, never inside resampling)
+			# when fitted probabilities are numerically 0 or 1, i.e. the data
+			# are (quasi-)completely separated. Warning only, no numeric change.
+			if (!is.null(private$cached_mod)) edi_warn_logistic_separation_once(self, private, private$cached_mod$X, private$cached_mod$b)
 			estimand = self$get_estimand()
 			if (estimand %in% c("marginal_mean_diff", "marginal_ratio")) {
 				return(private$compute_marginal_estimand_estimate(estimand, estimate_only = estimate_only))

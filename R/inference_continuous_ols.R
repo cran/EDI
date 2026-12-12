@@ -21,6 +21,30 @@
 #' inference path specifically) homoskedastic, approximately normal errors;
 #' the randomization-inference path relies only on randomization of \eqn{W}.
 #'
+#' @section Blocking designs:
+#' On a blocking design
+#' (\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} and relatives)
+#' the regression-type inference classes do \emph{not} add block fixed effects
+#' (or block-by-treatment interactions) automatically: the model uses only the
+#' covariate matrix. Whether the blocks enter the regression therefore depends
+#' on how they were supplied: not at all with \code{m=}; as dummies when the
+#' blocking column is a factor/character (or few-level integer) covariate; as a
+#' single linear term when it is numeric. Randomization, bootstrap and
+#' jackknife inference are block-aware regardless; only the model-based
+#' (asymptotic, likelihood) path ignores the blocks.
+#'
+#' When the proportion treated is the same in every block, the pooled
+#' treatment estimate of a linear model is unbiased and its model-based SE is
+#' conservative (it is inflated by the block variation it fails to remove), at a
+#' cost in power. If the proportion treated differs across blocks (for example
+#' \code{equal_block_sizes = FALSE} with very small blocks and an extreme
+#' \code{prob_T}, where per-block rounding changes the allocation, or a
+#' user-supplied \code{m}), the pooled treated-vs-control comparison is
+#' confounded by block (Simpson's paradox) and can be biased; then include the
+#' blocking covariate(s) explicitly as factor covariates. For non-linear models
+#' (GLM, ordinal, survival) omitting blocks changes the estimand to a
+#' block-marginal effect. See \code{DesignFixedBlocking}.
+#'
 #' @references Rosenbaum, P. R. (2002). \emph{Observational Studies} (2nd
 #'   ed.). Springer, for the OLS mean-difference estimator's design-based
 #'   justification under randomization.
@@ -35,12 +59,19 @@
 #' inf = InferenceContinOLS$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @eval rd_small_sample_section("InferenceContinOLS")
 #' @export
 InferenceContinOLS = define_inference_class(
 	classname = "InferenceContinOLS",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap"),
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio", response_types = "continuous"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap"
+	),
+	metadata = list(likelihood_tier = "full", response_types = "continuous", supports_additive_delta_shift = TRUE),
 	overrides = list(
 		public = c(
 			"compute_estimate", "compute_estimate_with_bootstrap_weights",
@@ -50,6 +81,8 @@ InferenceContinOLS = define_inference_class(
 		private = c(
 			"cached_mod", "supports_lik_ratio_param_bootstrap", "supports_likelihood_tests",
 			"simulate_under_lik_null", "get_likelihood_test_spec", "shared",
+			"compute_fast_randomization_distr",
+			"compute_fast_non_param_bootstrap_distr",
 			"resolve_jackknife_unit", "jackknife_block_size_gt_one_unsupported",
 			"mark_jackknife_nonestimable_if_block_unsupported",
 			"supports_reusable_bootstrap_worker", "create_bootstrap_worker_state",
@@ -130,11 +163,36 @@ InferenceContinOLS = define_inference_class(
 			}
 			w_eff = as.numeric(row_weights[keep])
 			X_sub = X_full[keep, , drop = FALSE]
-			fit = tryCatch(
-				stats::lm.wfit(x = X_sub, y = as.numeric(private$y[keep]), w = w_eff),
-				error = function(e) NULL
-			)
-			coef_hat = if (!is.null(fit)) as.numeric(stats::coef(fit)) else numeric(0)
+			y_sub = as.numeric(private$y[keep])
+			# Positive row weights preserve the design's rank under sqrt-weight
+			# scaling. Use the existing native OLS solve on full-rank draws; keep
+			# lm.wfit as the compatibility fallback for aliased or failed fits.
+			sqrt_w = sqrt(w_eff)
+			X_weighted = X_sub * sqrt_w
+			y_weighted = y_sub * sqrt_w
+			beta_native = tryCatch({
+				if (ncol(X_weighted) > 0L && qr(X_weighted)$rank == ncol(X_weighted)) {
+					fit_native = fast_ols_cpp(X_weighted, y_weighted)
+					beta = as.numeric(fit_native$b)
+					if (length(beta) == ncol(X_sub) && all(is.finite(beta))) beta else NULL
+				} else {
+					NULL
+				}
+			}, error = function(e) NULL)
+			fit = NULL
+			if (is.null(beta_native)) {
+				fit = tryCatch(
+					stats::lm.wfit(x = X_sub, y = y_sub, w = w_eff),
+					error = function(e) NULL
+				)
+			}
+			coef_hat = if (!is.null(beta_native)) {
+				beta_native
+			} else if (!is.null(fit)) {
+				as.numeric(stats::coef(fit))
+			} else {
+				numeric(0)
+			}
 			if (length(coef_hat) < 2L || !is.finite(coef_hat[2L])) {
 				private$cached_values$beta_hat_T = NA_real_
 				private$cached_values$s_beta_hat_T = NA_real_
@@ -145,7 +203,12 @@ InferenceContinOLS = define_inference_class(
 			if (!estimate_only) {
 				df = sum(keep) - length(coef_hat)
 				se = if (df > 0L) {
-					sigma2_w = sum(w_eff * fit$residuals^2) / df
+					residuals = if (!is.null(beta_native)) {
+						y_sub - as.numeric(X_sub %*% coef_hat)
+					} else {
+						fit$residuals
+					}
+					sigma2_w = sum(w_eff * residuals^2) / df
 					var_j = tryCatch(solve(crossprod(X_sub * sqrt(w_eff)))[2L, 2L], error = function(e) NA_real_)
 					if (is.finite(var_j) && var_j > 0) sqrt(sigma2_w * var_j) else NA_real_
 				} else NA_real_
@@ -198,6 +261,74 @@ InferenceContinOLS = define_inference_class(
 	private = list(
 		cached_mod = NULL,
 		max_resample_attempts = NULL,
+		compute_fast_non_param_bootstrap_distr = function(boot_draws, bootstrap_type = NULL){
+			# The compiled kernel implements ordinary row-IID resampling for the
+			# additive OLS model only. Keep all structured designs and non-default
+			# bootstrap schemes on the existing worker path.
+			if (!is.null(bootstrap_type) || is.null(private$des_obj)) return(NULL)
+			design_classes = class(private$des_obj)
+			if (!any(design_classes %in% c("DesignFixedBernoulli", "DesignSeqOneByOneBernoulli"))) return(NULL)
+			des = private$des_obj
+			if (isTRUE(des$is_blocking_design()) || isTRUE(des$is_matching_design()) || isTRUE(des$is_a_cluster_capable())) return(NULL)
+			n = as.integer(private$n)
+			if (length(boot_draws) == 0L || n <= 0L) return(NULL)
+			indices = lapply(boot_draws, function(draw){
+				if (!is.list(draw) || is.null(draw$i_b) || !is.null(draw$m_vec_b)) return(NULL)
+				i_b = as.integer(draw$i_b)
+				if (length(i_b) != n || anyNA(i_b) || any(i_b < 1L | i_b > n)) return(NULL)
+				i_b
+			})
+			if (any(vapply(indices, is.null, logical(1)))) return(NULL)
+			X_full = private$create_design_matrix()
+			w = as.numeric(private$w)
+			y = as.numeric(private$y)
+			if (nrow(X_full) != n || ncol(X_full) < 2L || length(w) != n || length(y) != n ||
+					!identical(as.numeric(X_full[, 2L]), w)) return(NULL)
+			# The worker's hardened QR keeps the treatment column and drops
+			# collinear covariates. The batch kernel does not implement that policy,
+			# so one unsafe draw sends the whole distribution through the worker.
+			full_rank_draw = vapply(indices, function(idx){
+				length(idx) > ncol(X_full) && qr(X_full[idx, , drop = FALSE])$rank == ncol(X_full)
+			}, logical(1))
+			if (!all(full_rank_draw)) return(NULL)
+			X_covars = if (ncol(X_full) > 2L) {
+				as.matrix(X_full[, -(1:2), drop = FALSE])
+			} else {
+				matrix(numeric(0), nrow = n, ncol = 0L)
+			}
+			indices0 = do.call(cbind, lapply(indices, function(idx) idx - 1L))
+			storage.mode(indices0) = "integer"
+			out = tryCatch(
+				compute_ols_bootstrap_parallel_cpp(
+					X_covars, y, as.integer(w), indices0,
+					private$n_cpp_threads(length(boot_draws))
+				),
+				error = function(e) NULL
+			)
+			if (is.null(out) || length(out) != length(boot_draws) || any(!is.finite(out))) return(NULL)
+			as.numeric(out)
+		},
+		compute_fast_randomization_distr = function(y, permutations, delta, transform_responses, zero_one_logit_clamp = .Machine$double.eps){
+			# The kernel implements the additive sharp-null construction only; the
+			# generic worker remains authoritative for transformed outcomes and
+			# matching permutations.
+			if (!identical(transform_responses, "none") || !is.null(permutations$m_mat)) return(NULL)
+			w_mat = permutations$w_mat
+			if (is.null(w_mat)) return(NULL)
+			w_mat = as.matrix(w_mat)
+			if (nrow(w_mat) != as.integer(private$n) || ncol(w_mat) == 0L) return(NULL)
+			storage.mode(w_mat) = "integer"
+			X_full = private$create_design_matrix()
+			X_covars = if (ncol(X_full) > 2L) {
+				as.matrix(X_full[, -(1:2), drop = FALSE])
+			} else {
+				matrix(numeric(0), nrow = as.integer(private$n), ncol = 0L)
+			}
+			compute_ols_distr_parallel_cpp(
+				X_covars, as.numeric(y), w_mat, as.numeric(delta),
+				private$n_cpp_threads(ncol(w_mat))
+			)
+		},
 		compute_fast_rand_bootstrap_distr = function(y0_full, rand_bootstrap_draws, delta, transform_responses, zero_one_logit_clamp = .Machine$double.eps){
 			# the OLS kernel only implements the additive sharp-null shift
 			if (delta != 0 && !identical(transform_responses, "none")) return(NULL)
@@ -259,6 +390,19 @@ InferenceContinOLS = define_inference_class(
 			if (is.null(private$cached_values$df)) private$shared()
 			private$cached_values$df
 		},
+		# TODO-103: on cluster-randomized designs replace the homoskedastic
+		# independent-subjects SE with a CR2 (Bell-McCaffrey) cluster-robust SE
+		# (Satterthwaite df, G - 1 fallback). No-op when the design has no usable cluster ids.
+		apply_cluster_robust_se = function(X_fit, j, coef_hat){
+			ids = design_cluster_ids_for_inference(private$des_obj, private$des_obj_priv_int, nrow(X_fit))
+			if (is.null(ids)) return(invisible(FALSE))
+			cr = cluster_robust_cr2_variance(X_fit, private$y, coef_hat, ids, j)
+			if (is.null(cr)) return(invisible(FALSE))
+			private$cached_values$s_beta_hat_T = sqrt(cr$ssq)
+			private$cached_values$df = cr$df
+			private$cached_values$cluster_robust_se_applied = TRUE
+			invisible(TRUE)
+		},
 		shared = function(estimate_only = FALSE){
 			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
 			if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
@@ -273,6 +417,7 @@ InferenceContinOLS = define_inference_class(
 					private$cached_values$beta_hat_T = as.numeric(res$b[2])
 					private$cached_values$s_beta_hat_T = if (is.finite(res$ssq_b_2)) sqrt(res$ssq_b_2) else NA_real_
 					private$cached_values$df = nrow(X_full) - ncol(X_full)
+					private$apply_cluster_robust_se(X_full, 2L, as.numeric(res$b))
 					private$cached_values$likelihood_test_context = list(X = X_full, j_treat = 2L, full_fit = res)
 					private$cached_mod = res
 				}
@@ -305,6 +450,7 @@ InferenceContinOLS = define_inference_class(
 
 			private$cached_values$s_beta_hat_T = if (is.finite(attempt$fit$ssq_b_2)) sqrt(attempt$fit$ssq_b_2) else NA_real_
 			private$cached_values$df = nrow(attempt$X) - ncol(attempt$X)
+			private$apply_cluster_robust_se(attempt$X, 2L, as.numeric(attempt$fit$b))
 			
 			private$cached_values$likelihood_test_context = list(
 				X = attempt$X,

@@ -46,16 +46,16 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 				required_cols = 2L,
 				fit_fun = function(X_fit, keep){
 					j_treat = match(2L, keep)
-					res = tryCatch(
+					# v1.0.6-TODO-205: refit cold when the warm-started fit stalls.
+					res = private$fit_identity_binomial_warm_then_cold(function(warm){
 						fast_identity_binomial_regression_weighted_cpp(
 							X = X_fit,
 							y = as.numeric(private$y),
 							weights = as.numeric(row_weights),
-							warm_start_beta = private$get_fit_warm_start_for_length("beta", ncol(X_fit)),
-							warm_start_fisher_info = private$get_fit_warm_start_fisher(ncol(X_fit))
-						),
-						error = function(e) NULL
-					)
+							warm_start_beta = if (warm) private$get_fit_warm_start_for_length("beta", ncol(X_fit)) else NULL,
+							warm_start_fisher_info = if (warm) private$get_fit_warm_start_fisher(ncol(X_fit)) else NULL
+						)
+					})
 					if (is.null(res)) return(NULL)
 					res$j_treat = j_treat
 					res$beta_hat_T = as.numeric(res$b[j_treat])
@@ -95,8 +95,10 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 		#'   inversion (find the set of \code{delta} not rejected at level
 		#'   \code{alpha} by the likelihood-ratio test); see
 		#'   \code{\link[EDI:InferenceAsympLik]{InferenceAsympLik}} for the shared
-		#'   inversion contract. Falls back to a nonestimable result (\code{NA}
-		#'   bounds) if the underlying root-finding fails.
+		#'   inversion contract. If the underlying root-finding fails, returns
+		#'   \code{NA} bounds and records a likelihood-ratio procedure failure; the
+		#'   Wald estimate, standard error and \code{is_nonestimable()} are kept
+		#'   (unless the Wald fit itself is unusable).
 		#' @param alpha Two-sided miscoverage rate; the returned interval targets
 		#'   \code{1 - alpha} coverage.
 		compute_lik_ratio_confidence_interval = function(alpha = 0.05){
@@ -108,7 +110,7 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 			tryCatch(
 				private$compute_lik_ratio_confidence_interval_impl(alpha),
 				error = function(e){
-					private$cache_nonestimable_se("lik_ratio_confidence_interval_unavailable")
+					edi_record_procedure_failure(self, private, "lik_ratio_confidence_interval_unavailable", stage = "se") # TODO-116 (2026-10-22)
 					ci = c(NA_real_, NA_real_)
 					names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
 					ci
@@ -144,34 +146,35 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 			}
 			TRUE
 		},
+		# v1.0.6-TODO-205: the randomization statistic is the cached point estimate,
+		# the same quantity the reusable worker computes per draw
+		# (compute_bootstrap_worker_estimate -> compute_estimate). This used to refit
+		# on every call with no convergence check, from the warm start the previous
+		# call left behind: the observed statistic drifted by ~1e-7 between calls
+		# (this MLE sits near the mu = 0 bound and converges slowly), and draws whose
+		# warm-started fit stalled returned the warm start itself, i.e. exactly the
+		# observed estimate. Two seeded rand p-values on one object gave 1 vs 0.555
+		# and the slow and reusable-worker paths disagreed.
 		compute_treatment_estimate_during_randomization_inference = function(estimate_only = TRUE){
-			if (is.null(private$best_X_colnames)){
-				private$shared(estimate_only = TRUE)
+			self$compute_estimate(estimate_only = estimate_only)
+		},
+		# v1.0.6-TODO-205: fit_call(TRUE) fits from the stored warm start, fit_call(FALSE)
+		# from a cold start. The warm start (beta and Fisher information) comes from a
+		# fit on other data: on a randomization or bootstrap draw the treatment column or
+		# rows differ, so the warm Fisher information is the wrong curvature for the
+		# first Newton step. The constrained line search then rejects every step and
+		# the kernel returns the start unchanged with converged = FALSE (about 30% of
+		# draws on a 20-subject Bernoulli design). Refit cold when that happens.
+		# v1.0.6-TODO-209: the kernel now restarts cold itself in that case (same
+		# result as this retry, needs the owner's build); the retry stays for warm
+		# fits that fail later, e.g. at the iteration cap.
+		fit_identity_binomial_warm_then_cold = function(fit_call){
+			res = tryCatch(fit_call(TRUE), error = function(e) NULL)
+			if (is.null(res) || !isTRUE(res$converged)) {
+				cold = tryCatch(fit_call(FALSE), error = function(e) NULL)
+				if (!is.null(cold) && (is.null(res) || isTRUE(cold$converged))) res = cold
 			}
-			if (is.null(private$best_X_colnames)){
-				return(self$compute_estimate(estimate_only = estimate_only))
-			}
-			X_cols = private$best_X_colnames
-			X_data = private$get_X()
-			if (length(X_cols) == 0L){
-				X = cbind(1, private$w)
-			} else {
-				X_cov = X_data[, intersect(X_cols, colnames(X_data)), drop = FALSE]
-				X = cbind(1, treatment = private$w, X_cov)
-			}
-			res = tryCatch(
-				fast_identity_binomial_regression_cpp(
-					X = X, y = as.numeric(private$y),
-					warm_start_beta = private$get_fit_warm_start_for_length("beta", ncol(X)),
-					warm_start_fisher_info = private$get_fit_warm_start_fisher(ncol(X))
-				),
-				error = function(e) NULL
-			)
-			if (is.null(res) || !is.finite(res$b[2])){
-				return(NA_real_)
-			}
-			private$set_fit_warm_start(res$b, "beta", fisher = res$fisher_information)
-			as.numeric(res$b[2])
+			res
 		},
 		supports_reusable_bootstrap_worker = function(){
 			TRUE
@@ -228,32 +231,80 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 				X = X_fit, y = y, j = j_treat,
 				full_fit = private$cached_mod,
 				fit_null = function(delta, start = NULL){
-					res = tryCatch(
-						fast_identity_binomial_regression_cpp(
-							X = X_fit, y = y,
-							warm_start_beta = start %||% private$get_fit_warm_start_for_length("beta", ncol(X_fit)),
-							warm_start_fisher_info = private$get_fit_warm_start_fisher(ncol(X_fit)),
-							fixed_idx = j_treat, fixed_values = delta
-						),
-						error = function(e) NULL
-					)
-					if (is.null(res) || !isTRUE(res$converged)) return(NULL)
-					res
+					# TODO-177 (2026-11-07): a start of the wrong length is dropped.
+					if (!is.null(start) && (length(start) != ncol(X_fit) || !all(is.finite(start)))) start = NULL
+					try_fit = function(beta0, fisher0) {
+						res = tryCatch(
+							fast_identity_binomial_regression_cpp(
+								X = X_fit, y = y,
+								warm_start_beta = beta0,
+								warm_start_fisher_info = fisher0,
+								fixed_idx = j_treat, fixed_values = delta
+							),
+							error = function(e) NULL
+						)
+						if (is.null(res) || !isTRUE(res$converged)) NULL else res
+					}
+					# The original call first: identical result whenever it converges.
+					res = try_fit(start %||% private$get_fit_warm_start_for_length("beta", ncol(X_fit)),
+						private$get_fit_warm_start_fisher(ncol(X_fit)))
+					if (!is.null(res)) {
+						# TODO-181 leftover (as for InferenceIncidLogBinomial): a
+						# warm-started fit that is not a Kuhn-Tucker point (a row
+						# held at a bound that the optimum frees) is refitted from a
+						# cold start; the lower negative log-likelihood is kept.
+						kkt = edi_binomial_identity_kkt_terms(X_fit, y, as.numeric(res$b), j_treat)
+						if (isTRUE(kkt$not_kkt)) {
+							cold = try_fit(NULL, NULL)
+							if (!is.null(cold) &&
+							    edi_binomial_identity_neg_loglik(X_fit, y, cold$b) < edi_binomial_identity_neg_loglik(X_fit, y, res$b)) res = cold
+						}
+						return(res)
+					}
+					# TODO-177: the full fit's warm Fisher is used as X'WX on iteration
+					# 0; for the identity link it can be stale enough that every
+					# line-search step is rejected. Retry from the full fit with
+					# beta_T = delta and no warm Fisher, then from a cold start.
+					b_full = as.numeric(private$cached_mod$b)
+					if (length(b_full) == ncol(X_fit) && all(is.finite(b_full))) {
+						b_full[j_treat] = delta
+						res = try_fit(b_full, NULL)
+						if (!is.null(res)) return(res)
+					}
+					res = try_fit(NULL, NULL)
+					if (!is.null(res)) return(res)
+					# The kernel stops after one iteration when its start has a fitted
+					# probability outside [0, 1], even when the null MLE is interior
+					# (a calibration replicate at delta = 0.49: both starts above
+					# had max mu 1.08-1.09, the MLE 0.993). Last start: covariates
+					# at 0, beta_T = delta and the intercept inside the feasible
+					# range, so every fitted probability is in [0, 1].
+					b_safe = edi_binomial_identity_feasible_start(X_fit, y, j_treat, delta)
+					if (is.null(b_safe)) NULL else try_fit(b_safe, NULL)
 				},
 				extract_start = function(fit){
 					as.numeric(fit$b)
 				},
 				observed_information = function(fit){
-					-get_identity_binomial_regression_hessian_cpp(X_fit, y, as.numeric(fit$b))
+					edi_binomial_identity_lik_test_information(X_fit, y, as.numeric(fit$b), j_treat)
 				},
 				fisher_information = function(fit){
-					-get_identity_binomial_regression_hessian_cpp(X_fit, y, as.numeric(fit$b))
+					edi_binomial_identity_lik_test_information(X_fit, y, as.numeric(fit$b), j_treat)
 				},
 				information = function(fit){
-					-get_identity_binomial_regression_hessian_cpp(X_fit, y, as.numeric(fit$b))
+					edi_binomial_identity_lik_test_information(X_fit, y, as.numeric(fit$b), j_treat)
 				},
 				score = function(fit){
-					as.numeric(get_identity_binomial_regression_score_cpp(X_fit, y, as.numeric(fit$b)))
+					# TODO-181 (c), revised 2026-11-08 (owner): at a
+					# null-restricted MLE with a fitted probability at 0 or 1 the
+					# score and information come from the Kuhn-Tucker terms
+					# (edi_binomial_identity_kkt_terms(), the profile score test,
+					# as for InferenceIncidLogBinomial) instead of being NA. They
+					# are NA with a recorded reason only where those terms are
+					# undefined (a y = 1 subject at 0, a y = 0 subject at 1, or
+					# not a Kuhn-Tucker point). Interior fits keep the
+					# finite-difference values.
+					edi_binomial_identity_lik_test_score(X_fit, y, as.numeric(fit$b), j_treat, private)
 				},
 				neg_loglik = function(fit){
 					mu = as.numeric(X_fit %*% as.numeric(fit$b))
@@ -270,26 +321,28 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 					j_treat = which(keep == 2L)
 					warm_start_beta = private$get_fit_warm_start_for_length("beta", ncol(X_fit))
 					warm_fisher = private$get_fit_warm_start_fisher(ncol(X_fit))
+					# v1.0.6-TODO-205: refit cold when the warm-started fit stalls (see
+					# fit_identity_binomial_warm_then_cold), and keep `converged` on the
+					# estimate-only fit so fit_ok rejects a stalled one: dropping it let
+					# a draw's unmoved warm start (the observed estimate) through.
 					if (estimate_only) {
-						res = tryCatch(
+						res = private$fit_identity_binomial_warm_then_cold(function(warm){
 							fast_identity_binomial_regression_cpp(
 								X = X_fit, y = private$y,
-								warm_start_beta = warm_start_beta,
-								warm_start_fisher_info = warm_fisher
-							),
-							error = function(e) NULL
-						)
+								warm_start_beta = if (warm) warm_start_beta else NULL,
+								warm_start_fisher_info = if (warm) warm_fisher else NULL
+							)
+						})
 						if (is.null(res)) return(NULL)
-						list(b = res$b, beta_hat_T = as.numeric(res$b[j_treat]), ssq_b_j = NA_real_, j_treat = j_treat, fisher_information = res$fisher_information)
+						list(b = res$b, beta_hat_T = as.numeric(res$b[j_treat]), ssq_b_j = NA_real_, j_treat = j_treat, fisher_information = res$fisher_information, converged = isTRUE(res$converged))
 					} else {
-						res = tryCatch(
+						res = private$fit_identity_binomial_warm_then_cold(function(warm){
 							fast_identity_binomial_regression_with_var_cpp(
 								X = X_fit, y = private$y, j = j_treat,
-								warm_start_beta = warm_start_beta,
-								warm_start_fisher_info = warm_fisher
-							),
-							error = function(e) NULL
-						)
+								warm_start_beta = if (warm) warm_start_beta else NULL,
+								warm_start_fisher_info = if (warm) warm_fisher else NULL
+							)
+						})
 						if (is.null(res)) return(NULL)
 						res$j_treat = j_treat
 						res$beta_hat_T = as.numeric(res$b[j_treat])
@@ -329,6 +382,7 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 				# SE, not because the point estimate differs from conditional.
 				attempt$fit$X = attempt$X
 				attempt$fit$vcov = if (!is.null(attempt$fit$fisher_information)) tryCatch(solve(attempt$fit$fisher_information), error = function(e) NULL) else NULL
+				edi_warn_binomial_mle_boundary_once(self, private, attempt$X, attempt$fit$b, "identity") # TODO-128: warning only, no numeric change
 			} else {
 				private$cached_values$likelihood_test_context = NULL
 			}
@@ -357,7 +411,18 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 #' nonestimable when the fitted linear predictor produces implausible
 #' coefficients (see \code{private$is_identity_binomial_fit_reasonable()});
 #' this is a real practical limitation of the identity link relative to
-#' logit/probit, not a bug. Validity requires the additive risk-difference
+#' logit/probit, not a bug. When the full-data MLE is on the boundary (some
+#' fitted probability equal to 0 or 1), the object warns once
+#' (\code{edi_binomial_mle_boundary_warning}) that Wald and score standard
+#' errors and intervals may be unreliable. The Wald standard error is the
+#' inverse of the expected (Fisher) information \eqn{X^\top W X},
+#' \eqn{W = \mathrm{diag}\{1 / (\hat\mu_i (1 - \hat\mu_i))\}}, of the
+#' Fisher-scoring fit, as \code{glm()} reports for a non-canonical link; it is
+#' not the observed information, which the score test uses (a documented
+#' exception to the package's observed-information rule for Wald standard
+#' errors). The same standard error is used by every Wald interval and
+#' p-value (\code{compute_asymp_*()} and \code{compute_wald_*()}) and by
+#' \code{InferenceSuite}'s \code{se} column. Validity requires the additive risk-difference
 #' model to be correctly specified over the covariate range actually observed
 #' (an identity-link fit can be well-behaved in-sample yet imply
 #' out-of-range probabilities for other covariate values).
@@ -389,6 +454,26 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 #' while the two point estimates coincide exactly, their standard errors may
 #' differ slightly by construction even though both are asymptotically valid.
 #'
+#' \strong{Small samples.} With unequal allocation (\code{prob_T = 0.2}, about
+#' 10 treated subjects at n = 50), the Wald test rejected a true null 14.4\% of
+#' the time at a nominal 5\% level with covariate adjustment (intervals covered
+#' 85.6\%) and 9.4\% treatment-only. The score, gradient and likelihood-ratio
+#' tests rejected 4.7\% to 5.9\% of the time in the same cells with covariate
+#' adjustment, so prefer them at this sample size. The excess is expected to
+#' shrink as n grows. With so few subjects in one arm, use a larger or more
+#' balanced sample, or a randomization or bootstrap test. Source: the first
+#' calibration campaign (2026-11-09-8c32d060; provisional, 1000 screening
+#' replicates per cell, Monte Carlo standard error about 0.007; measured at n =
+#' 50 only), \url{https://github.com/kapelner/EDI/tree/calibration-results}.
+#'
+#' \strong{Dropped covariates.} When the fit with all covariates fails or does not
+#' pass the fit checks and the hardened refit drops covariates to get a usable
+#' fit, the class raises one warning of class
+#' \code{edi_covariate_dropped_warning} per object (silent inside resampling)
+#' naming the dropped columns and the reason; the reported results are for the
+#' reduced model. Columns dropped only for linear dependence are not warned
+#' about.
+#'
 #' @references McCullagh, P., and Nelder, J. A. (1989). \emph{Generalized
 #'   Linear Models} (2nd ed.). Chapman and Hall/CRC, for the binomial GLM
 #'   family and identity-link risk-difference parameterization.
@@ -405,20 +490,37 @@ IncidenceBinomialIdentityLikelihoodSource = list(
 #'
 #' @examples
 #' \donttest{
-#' seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'incidence')
-#' for (i in 1:10) {
-#'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
+#' set.seed(1)
+#' seq_des = DesignSeqOneByOneBernoulli$new(n = 100, response_type = 'incidence')
+#' for (i in 1:100) {
+#'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rbinom(1, 1, 0.5)))
 #' }
-#' seq_des$add_all_subject_responses(rbinom(10, 1, 0.5))
+#' # true risk 0.3 + 0.2 * w + 0.1 * x1 stays in [0.3, 0.6], well inside (0, 1),
+#' # and a binary covariate keeps every fitted probability inside the four
+#' # treatment-by-x1 cells, so the identity-link MLE stays off the boundary
+#' w = seq_des$get_w()
+#' x1 = seq_des$get_X()[, 1]
+#' seq_des$add_all_subject_responses(rbinom(100, 1, 0.3 + 0.2 * w + 0.1 * x1))
 #' inf = InferenceIncidBinomialIdentityRiskDiff$new(seq_des)
-#' inf$compute_estimate()
+#' inf$compute_estimate()   # true risk difference 0.2
+#' inf$compute_asymp_confidence_interval()
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferenceIncidBinomialIdentityRiskDiff")
 #' @export
 InferenceIncidBinomialIdentityRiskDiff = define_inference_class(
 	classname = "InferenceIncidBinomialIdentityRiskDiff",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "IncidenceBinomialIdentityLikelihood", "MarginalEstimand"),
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"IncidenceBinomialIdentityLikelihood",
+		"MarginalEstimand"
+	),
+	metadata = list(likelihood_tier = "full"),
 	overrides = list(
 		public = c(
 			"compute_estimate", "compute_rand_two_sided_pval",
@@ -547,16 +649,13 @@ InferenceIncidBinomialIdentityRiskDiff = define_inference_class(
 		# Standard error of beta_hat_T under the current estimand. Calls
 		# self$compute_estimate() first so the estimand-aware cache is always
 		# current regardless of call order.
+		# v1.0.6-TODO-220 (2): this is the same SE as the Wald CI / p-value of
+		# compute_asymp_*() (one source of truth): the conditional SE is the
+		# inverse expected information X'WX of the IRLS fit (glm()'s convention,
+		# owner decision 2026-11-19), not the observed information of the
+		# likelihood-test spec, which it used to return (0.5% to 13% apart).
 		get_standard_error = function(){
 			self$compute_estimate(estimate_only = FALSE)
-			if (!identical(self$get_estimand(), "conditional")) {
-				return(private$cached_values$s_beta_hat_T)
-			}
-			private$shared(estimate_only = FALSE)
-			if (isTRUE(private$supports_information_preference())) {
-				se = tryCatch(private$compute_standard_error_from_information_matrix(), error = function(e) NA_real_)
-				if (is.finite(se)) return(se)
-			}
 			private$cached_values$s_beta_hat_T
 		},
 		# Degrees of freedom under the current estimand. Calls
@@ -618,3 +717,87 @@ InferenceIncidBinomialIdentityRiskDiff = define_inference_class(
 		}
 	)
 )
+
+
+# TODO-181 (c) revised 2026-11-08 (owner): score and information for the
+# score / gradient tests of InferenceIncidBinomialIdentityRiskDiff at a
+# null-restricted fit with a fitted probability mu = X b at 0 or 1 (the
+# kernel keeps mu in [1e-8, 1 - 1e-8]). A y = 1 row can only bind at mu = 1
+# (constraint x' b <= 1, outward normal +x) and a y = 0 row only at mu = 0
+# (x' b >= 0, normal -x); a y = 1 row at 0 or a y = 0 row at 1 has
+# log-likelihood -Inf. With the analytic score X'(y / mu - (1 - y) / (1 - mu))
+# and information X' diag(y / mu^2 + (1 - y) / (1 - mu)^2) X, evaluated at the
+# bound itself for the bound rows, the Kuhn-Tucker terms are those of
+# edi_binomial_bound_kkt_core() (see edi_log_binomial_kkt_terms()): the
+# profile score test. Returns NULL when no row is within 1e-4 of a bound (the
+# caller keeps the finite-difference values).
+edi_binomial_identity_kkt_terms = function(X, y, b, j){
+	mu = as.numeric(X %*% b)
+	if (any(!is.finite(mu))) return(NULL)
+	up = mu >= 1 - 1e-4
+	lo = mu <= 1e-4
+	C = which(up | lo)
+	if (!length(C)) return(NULL)
+	undefined = function(why) list(reason = paste0(
+		"the null-restricted MLE is on the boundary of the parameter space (fitted probability 0 or 1) and ",
+		why, "; the score and gradient tests are not computed there (the likelihood-ratio test is)"))
+	y1 = y > 0.5
+	edge = 1e-8 + 1e-6
+	if (any(y1 & mu <= edge)) return(undefined("a subject with y = 1 has fitted probability 0 (log-likelihood -Inf)"))
+	if (any(!y1 & mu >= 1 - edge)) return(undefined("a subject with y = 0 has fitted probability 1 (log-likelihood -Inf)"))
+	mu0 = mu
+	mu0[y1 & up] = 1
+	mu0[!y1 & lo] = 0
+	if (any(y1 & mu0 <= 0) || any(!y1 & mu0 >= 1)) return(undefined("a fitted probability is outside [0, 1]"))
+	r = ifelse(y1, 1 / mu0, -1 / (1 - mu0))
+	w = ifelse(y1, 1 / mu0^2, 1 / (1 - mu0)^2)
+	s = as.numeric(crossprod(X, r))
+	I = unname(crossprod(X, X * w))
+	sgn = ifelse(up[C], 1, -1)
+	edi_binomial_bound_kkt_core(X, b, j, s, I, C, sgn, undefined)
+}
+
+edi_binomial_identity_neg_loglik = function(X, y, b){
+	mu = as.numeric(X %*% as.numeric(b))
+	if (any(!is.finite(mu)) || any(mu < 0 | mu > 1)) return(Inf)
+	-sum(ifelse(y > 0.5, log(mu), log1p(-mu)))
+}
+
+edi_binomial_identity_lik_test_score = function(X, y, b, j, private){
+	s = as.numeric(get_identity_binomial_regression_score_cpp(X, y, b))
+	kkt = edi_binomial_identity_kkt_terms(X, y, b, j)
+	if (is.null(kkt) || (!isTRUE(kkt$boundary) && is.null(kkt$reason) && all(is.finite(s)))) return(s)
+	if (!is.null(kkt$reason)) {
+		edi_note_lik_test_failure(private, "score", kkt$reason)
+		edi_note_lik_test_failure(private, "gradient", kkt$reason)
+		return(rep(NA_real_, length(b)))
+	}
+	kkt$score
+}
+
+edi_binomial_identity_lik_test_information = function(X, y, b, j){
+	info = -get_identity_binomial_regression_hessian_cpp(X, y, b)
+	kkt = edi_binomial_identity_kkt_terms(X, y, b, j)
+	if (is.null(kkt) || (!isTRUE(kkt$boundary) && is.null(kkt$reason) && all(is.finite(info)))) return(info)
+	if (!is.null(kkt$reason)) return(matrix(NA_real_, length(b), length(b)))
+	kkt$info
+}
+
+# A start for the identity-link fit with beta_T = delta that keeps every fitted
+# probability inside [eps, 1 - eps]: the other coefficients at 0 and the
+# intercept at the empirical rate, clamped to the feasible range. NULL when
+# the design has no intercept column or no feasible intercept exists.
+edi_binomial_identity_feasible_start = function(X, y, j, delta, eps = 1e-3){
+	int_col = which(apply(X, 2L, function(col) all(col == 1)))
+	int_col = setdiff(int_col, j)
+	if (!length(int_col)) return(NULL)
+	int_col = int_col[1L]
+	shift = range(delta * X[, j])
+	lo = eps - shift[1L]
+	hi = 1 - eps - shift[2L]
+	if (!is.finite(lo) || !is.finite(hi) || lo > hi) return(NULL)
+	b = numeric(ncol(X))
+	b[j] = delta
+	b[int_col] = min(max(mean(y) - delta * mean(X[, j]), lo), hi)
+	b
+}

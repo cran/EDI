@@ -258,6 +258,8 @@ CoxPartialLikelihoodSource = list(
 #' @concept Cox regression
 #' @concept Cox proportional hazards
 #' @concept proportional hazards regression
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferenceSurvivalCoxPHRegr")
 #' @export
 InferenceSurvivalCoxPHRegr = define_inference_class(
 	classname = "InferenceSurvivalCoxPHRegr",
@@ -290,7 +292,14 @@ InferenceSurvivalCoxPHRegr = define_inference_class(
 	# InferenceSurvivalWeibullRegr template (inference_survival_weibull.R), so
 	# CoxPartialLikelihood's own dependency subtree still resolves/merges last
 	# per this class's pre-existing ordering comment below.
-	components = c("BayesianBootstrap", "ParametricLikelihoodBootstrap", "CoxPartialLikelihood"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"CoxPartialLikelihood"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}. Deliberately pulled from
@@ -362,7 +371,7 @@ InferenceSurvivalCoxPHRegr = define_inference_class(
 				}
 			}
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			switch(
 				private$testing_type,
@@ -392,7 +401,7 @@ InferenceSurvivalCoxPHRegr = define_inference_class(
 				}
 			}
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			switch(
 				private$testing_type,
@@ -453,6 +462,9 @@ InferenceSurvivalCoxPHRegr = define_inference_class(
 		cox_X_fit_cache = NULL,
 		cox_data_cache = NULL,
 		cox_w_cache = NULL,
+		cox_y_cache = NULL,
+		cox_dead_cache = NULL,
+		cox_X_cov_cache = NULL,
 		# Bootstrap replicates icenReg::ic_sp() uses for its covariance
 		# matrix when dispatching on left-/interval-censored data (see
 		# generate_mod_icen below); the semi-parametric NPMLE fit has no
@@ -551,8 +563,12 @@ InferenceSurvivalCoxPHRegr = define_inference_class(
 			if (isTRUE(private$has_general_censoring)) {
 				return(private$generate_mod_icen(estimate_only))
 			}
-			if (is.null(private$cox_X_fit_cache) || is.null(private$cox_data_cache) || !identical(private$w, private$cox_w_cache)) {
-				X_cov = private$get_X()
+			X_cov = private$get_X()
+			if (is.null(private$cox_X_fit_cache) || is.null(private$cox_data_cache) ||
+				!identical(private$w, private$cox_w_cache) ||
+				!identical(private$y, private$cox_y_cache) ||
+				!identical(private$dead, private$cox_dead_cache) ||
+				!identical(X_cov, private$cox_X_cov_cache)) {
 				private$cox_X_fit_cache = if (!is.null(X_cov) && ncol(X_cov) > 0){
 					cbind(treatment = private$w, X_cov)
 				} else {
@@ -566,6 +582,9 @@ InferenceSurvivalCoxPHRegr = define_inference_class(
 				}
 				private$cox_data_cache = build_cox_data_cache_cpp(private$cox_X_fit_cache, private$y, private$dead)
 				private$cox_w_cache = private$w
+				private$cox_y_cache = private$y
+				private$cox_dead_cache = private$dead
+				private$cox_X_cov_cache = X_cov
 			}
 			X_fit = private$cox_X_fit_cache
 
@@ -628,7 +647,7 @@ InferenceSurvivalCoxPHRegr = define_inference_class(
 			}
 			surv_obj = survival::Surv(private$y, private$dead)
 			tryCatch({
-				coxph_mod = suppressWarnings(survival::coxph(surv_obj ~ X_fit))
+				coxph_mod = suppressWarnings(survival::coxph(surv_obj ~ X_fit, ties = "breslow"))
 				if (estimate_only) {
 					coefs = stats::coef(coxph_mod)
 					if (private$cox_coefficients_extreme(coefs)) {
@@ -713,10 +732,28 @@ InferenceSurvivalCoxPHRegr = define_inference_class(
 				"cbind(.icen_L, .icen_R) ~ ", paste(covariate_names, collapse = " + ")
 			))
 			bs_samples = if (isTRUE(estimate_only)) 0L else private$icen_bs_samples
-			fit = tryCatch(
+			# ic_sp()'s covariance is a bootstrap drawn from the session RNG. With an object seed,
+			# draw it under a seed derived from it and restore the session stream afterwards, so
+			# the Wald SE does not depend on the global RNG state (v1.0.6-TODO-313).
+			fit_ic_sp = function() tryCatch(
 				suppressWarnings(icenReg::ic_sp(fmla, data = dat, model = "ph", bs_samples = bs_samples)),
 				error = function(e) NULL
 			)
+			fit = if (bs_samples > 0L && !is.null(private$seed)) {
+				had_seed = exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+				if (had_seed) old_seed = get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+				on.exit({
+					if (had_seed) {
+						assign(".Random.seed", old_seed, envir = .GlobalEnv)
+					} else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+						rm(".Random.seed", envir = .GlobalEnv)
+					}
+				}, add = TRUE)
+				set.seed(seq_design_draw_seed(private$seed, "coxph_icenreg_ic_sp_bootstrap"))
+				fit_ic_sp()
+			} else {
+				fit_ic_sp()
+			}
 			if (is.null(fit)) {
 				private$cached_values$likelihood_test_context = NULL
 				return(na_result)
@@ -787,18 +824,7 @@ InferenceSurvivalCoxPHRegr = define_inference_class(
 			)
 		}
 	),
-	# capabilities = "likelihood_ratio" added 2026-09-19 alongside the
-	# ParametricLikelihoodBootstrap component above: that component's own
-	# registered requirement (EDI_CAPABILITY_REQUIREMENTS' parametric_likelihood_
-	# bootstrap entry, contracts_mixins.R) is capabilities = "likelihood_ratio",
-	# which this class was never explicitly declaring even though
-	# compute_lik_ratio_two_sided_pval()/compute_lik_ratio_confidence_interval()
-	# already work today (private$get_likelihood_test_spec() override present,
-	# likelihood_tier = "partial" satisfies that capability's own tier
-	# requirement) -- this makes an already-real capability explicit, matching
-	# the working InferenceSurvivalWeibullRegr template
-	# (inference_survival_weibull.R), not a new behavior.
-	metadata = list(likelihood_tier = "partial", capabilities = "likelihood_ratio"),
+	metadata = list(likelihood_tier = "partial"),
 	overrides = list(
 		public = c(
 			"compute_estimate",

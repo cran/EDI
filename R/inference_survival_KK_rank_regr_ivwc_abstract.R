@@ -65,7 +65,8 @@ SurvivalKKRankRegrIVWCSource = list(
 		},
 		#' @description Returns the model-specific log-time-ratio treatment estimate; see
 		#'   \code{\link[EDI:Inference]{Inference}}.
-		#' @param estimate_only If TRUE, skip variance component calculations.
+		#' @param estimate_only If TRUE, reuse cached component variances when
+		#' available; calculate them only when necessary to form an IVWC estimate.
 		compute_estimate = function(estimate_only = FALSE){
 			private$shared(estimate_only = estimate_only)
 			private$cached_values$beta_hat_T
@@ -76,7 +77,7 @@ SurvivalKKRankRegrIVWCSource = list(
 		#'   confidence interval is 1 - \code{alpha}. The default is 0.05.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -84,11 +85,13 @@ SurvivalKKRankRegrIVWCSource = list(
 		#' @description Compute the survival rank-regression asymptotic p-value for
 		#'   the treatment effect using the fitted rank-regression estimate and
 		#'   standard error. See \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
-		#' @param delta                                   The null difference to test against. For
-		#'   any treatment effect at all this is set to zero (the default).
+		#' @param delta                                   The null difference to test against.
+		#'   Only zero (the default, testing for any treatment effect at all) is currently
+		#'   supported; a non-zero value raises an error, or returns \code{NA} when
+		#'   assertions are disabled.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared()
 			if (delta == 0){
@@ -108,7 +111,7 @@ SurvivalKKRankRegrIVWCSource = list(
 		# fits build their design matrices via aft_design_candidates() -- but it
 		# is preserved for byte-identical surface with the legacy class.
 		build_design_matrix = function(){
-			X_cov = private$X
+			X_cov = private$get_X()
 			if (is.null(X_cov) || ncol(X_cov) == 0) {
 				X = cbind(`(Intercept)` = 1, treatment = private$w)
 			} else {
@@ -161,7 +164,7 @@ SurvivalKKRankRegrIVWCSource = list(
 			private$cached_values[[cache_name]] = candidates
 			candidates
 		},
-		# Abstract: subclasses return TRUE (multivariate) or FALSE (univariate).
+		# Extracts the term's coefficient from a fitted aftsrr model; NA_real_ if absent.
 		extract_term_estimate = function(mod, term_name = "w"){
 			coefs = tryCatch(stats::coef(mod), error = function(e) NULL)
 			if (is.null(coefs) || is.null(names(coefs)) || !(term_name %in% names(coefs))){
@@ -170,6 +173,14 @@ SurvivalKKRankRegrIVWCSource = list(
 			as.numeric(coefs[[term_name]])
 		},
 		extract_term_se = function(mod, term_name = "w"){
+			# aftsrr's summary rounds its displayed standard errors.  Its ISMB
+			# covariance is the authoritative unrounded component variance.
+			ismb_cov = tryCatch(mod$covmat$ISMB, error = function(e) NULL)
+			if (is.matrix(ismb_cov) && nrow(ismb_cov) == ncol(ismb_cov) &&
+				!is.null(rownames(ismb_cov)) && term_name %in% rownames(ismb_cov)){
+				se_ismb = sqrt(as.numeric(ismb_cov[term_name, term_name]))
+				if (is.finite(se_ismb) && se_ismb > 0) return(se_ismb)
+			}
 			coef_table = tryCatch(summary(mod)$coefficients, error = function(e) NULL)
 			if (is.null(coef_table)){
 				return(NA_real_)
@@ -192,7 +203,6 @@ SurvivalKKRankRegrIVWCSource = list(
 		shared = function(estimate_only = FALSE){
 			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
 			if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
-			if (!is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
 			private$clear_nonestimable_state()
 			KKstats = private$cached_values$KKstats
 			if (is.null(KKstats)) {
@@ -247,19 +257,50 @@ SurvivalKKRankRegrIVWCSource = list(
 			}
 			private$clear_nonestimable_state()
 		},
+		# v1.0.6-TODO-217: the Bayesian-bootstrap replicate. It used to fall through to
+		# the KK compound's generic fallback, a weighted raw mean difference of the
+		# survival times (replicates centred near 2.3 for an estimate of 0.94). Now it
+		# is the same estimator as shared(): both aftsrr fits rerun with the draw's
+		# case weights, each with its own ISMB variance, pooled by inverse variance.
+		compute_weighted_estimate_ivwc = function(w_info, estimate_only = FALSE){
+			row_weights = kk_ivwc_row_weights(w_info, private$n)
+			if (weights_are_effectively_constant(row_weights)) {
+				return(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L])
+			}
+			private$clear_nonestimable_state()
+			if (is.null(private$cached_values$KKstats)) private$compute_basic_match_data()
+			KKstats = private$cached_values$KKstats
+			for (key in c("beta_T_matched", "ssq_beta_T_matched", "beta_T_reservoir", "ssq_beta_T_reservoir")) {
+				private$cached_values[[key]] = NULL
+			}
+			split = split_kk_matched_reservoir_idx(private$m, private$n)
+			if (KKstats$m > 0) {
+				private$aftsrr_for_matched_pairs(estimate_only = FALSE, weights = row_weights[split$matched_idx])
+			}
+			if (KKstats$nRT > 0 && KKstats$nRC > 0) {
+				private$aftsrr_for_reservoir(estimate_only = FALSE, weights = row_weights[split$reservoir_idx])
+			}
+			pooled = kk_ivwc_pool_halves(
+				private$cached_values$beta_T_matched %||% NA_real_, private$cached_values$ssq_beta_T_matched %||% NA_real_,
+				private$cached_values$beta_T_reservoir %||% NA_real_, private$cached_values$ssq_beta_T_reservoir %||% NA_real_
+			)
+			if (!is.finite(pooled$beta) || abs(pooled$beta) > private$max_abs_reasonable_coef) {
+				private$cache_nonestimable_estimate("kk_rank_regr_ivwc_weighted_no_usable_component")
+				return(NA_real_)
+			}
+			private$cached_values$beta_hat_T = pooled$beta
+			private$cached_values$s_beta_hat_T = if (estimate_only) NA_real_ else sqrt(pooled$ssq)
+			pooled$beta
+		},
 		# Copied verbatim from InferenceMLEorKMSummaryTable (the old ladder's
-		# ancestor). Needed because shared() above early-returns whenever
-		# beta_hat_T is already cached -- even from an estimate_only pass that
-		# never computed the SE -- and the Wald component's own
-		# get_standard_error() fallback stop()s on a missing SE, whereas the old
-		# ladder's version (this one) calls shared() and then degrades to
-		# NA_real_, which Wald-impl methods turn into NA CIs/p-values.
+		# ancestor). A later full call recomputes after an estimate-only pass
+		# that has cached only beta_hat_T, so this accessor can recover its SE.
 		get_standard_error = function(){
 			private$shared(estimate_only = FALSE)
 			se = private$cached_values$s_beta_hat_T
 			if (is.null(se) || length(se) != 1L) NA_real_ else se
 		},
-		aftsrr_for_matched_pairs = function(estimate_only = FALSE){
+		aftsrr_for_matched_pairs = function(estimate_only = FALSE, weights = NULL){
 			split = split_kk_matched_reservoir_idx(private$m, private$n)
 			m_vec = split$m_vec
 			i_matched = split$matched_idx
@@ -270,9 +311,16 @@ SurvivalKKRankRegrIVWCSource = list(
 			# Filter strata that have no events (aftsrr needs at least some events)
 			if (sum(dead_m) < 2) return(invisible(NULL))
 			dat = data.frame(y = y_m, dead = dead_m, w = w_m, id = strata_m)
+			# Case weights of a Bayesian-bootstrap replicate (v1.0.6-TODO-217).
+			if (!is.null(weights)) dat$wt__ = as.numeric(weights)
 			formula_str = "survival::Surv(y, dead) ~ w"
+			cached_ssq = private$cached_values$ssq_beta_T_matched
+			need_variance = !estimate_only || is.null(cached_ssq) ||
+				!is.finite(cached_ssq) || cached_ssq <= 0
+			se_method = if (need_variance) "ISMB" else "NULL"
+			bootstrap_reps = if (need_variance) 100L else 0L
 			mod = NULL
-			if (ncol(as.matrix(private$X)) > 0){
+			if (ncol(as.matrix(private$get_X())) > 0){
 				X_m = as.matrix(private$get_X()[i_matched, , drop = FALSE])
 				for (X_candidate in private$aft_design_candidates(w_m, X_m, cache_key = "matched")){
 					dat_try = dat
@@ -280,34 +328,32 @@ SurvivalKKRankRegrIVWCSource = list(
 					X_covs = X_candidate[, colnames(X_candidate) != "w", drop = FALSE]
 					if (ncol(X_covs) > 0){
 						colnames(X_covs) = paste0("x", seq_len(ncol(X_covs)))
-						dat_try = cbind(dat_try[, c("y", "dead", "w", "id")], X_covs)
+						dat_try = cbind(dat_try[, intersect(c("y", "dead", "w", "id", "wt__"), names(dat_try))], X_covs)
 						formula_try = paste(formula_try, "+", paste(colnames(X_covs), collapse = " + "))
 					}
-					se_method = if (estimate_only) "NULL" else "ISMB"
 					mod_try = tryCatch({
-						suppressMessages(aftgee::aftsrr(as.formula(formula_try), id = id, data = dat_try, se = se_method, B = 0))
+						.kk_rank_regr_aftsrr_seeded(private$effective_draw_seed(), "matched", formula_try, dat_try, clustered = TRUE, se = se_method, B = bootstrap_reps)
 					}, error = function(e) NULL)
 					beta_try = private$extract_term_estimate(mod_try, "w")
-					se_try = if (estimate_only) 1 else private$extract_term_se(mod_try, "w")
+					se_try = if (need_variance) private$extract_term_se(mod_try, "w") else 1
 					if (is.finite(beta_try) && abs(beta_try) <= private$max_abs_reasonable_coef &&
-					    (estimate_only || (is.finite(se_try) && se_try > 0 && se_try <= private$max_abs_reasonable_coef))){
+					    (!need_variance || (is.finite(se_try) && se_try > 0 && se_try <= private$max_abs_reasonable_coef))){
 						mod = mod_try
 						break
 					}
 				}
 			} else {
 				mod = tryCatch({
-					se_method = if (estimate_only) "NULL" else "ISMB"
-					suppressMessages(aftgee::aftsrr(as.formula(formula_str), id = id, data = dat, se = se_method, B = 0))
+					.kk_rank_regr_aftsrr_seeded(private$effective_draw_seed(), "matched", formula_str, dat, clustered = TRUE, se = se_method, B = bootstrap_reps)
 				}, error = function(e) NULL)
 			}
 			if (is.null(mod)) return(invisible(NULL))
 			beta = private$extract_term_estimate(mod, "w")
-			se   = if (estimate_only) NA_real_ else private$extract_term_se(mod, "w")
+			se   = if (need_variance) private$extract_term_se(mod, "w") else NA_real_
 			private$cached_values$beta_T_matched     = if (is.finite(beta) && abs(beta) <= private$max_abs_reasonable_coef) beta else NA_real_
-			private$cached_values$ssq_beta_T_matched = if (!estimate_only && is.finite(se) && se > 0 && se <= private$max_abs_reasonable_coef) se^2 else NA_real_
+			if (need_variance) private$cached_values$ssq_beta_T_matched = if (is.finite(se) && se > 0 && se <= private$max_abs_reasonable_coef) se^2 else NA_real_
 		},
-		aftsrr_for_reservoir = function(estimate_only = FALSE){
+		aftsrr_for_reservoir = function(estimate_only = FALSE, weights = NULL){
 			KKstats = private$cached_values$KKstats
 			y_r    = KKstats$y_reservoir
 			w_r    = KKstats$w_reservoir
@@ -315,41 +361,45 @@ SurvivalKKRankRegrIVWCSource = list(
 			X_r    = as.matrix(KKstats$X_reservoir)
 			if (sum(dead_r) < 2) return(invisible(NULL))
 			dat = data.frame(y = y_r, dead = dead_r, w = w_r)
+			if (!is.null(weights)) dat$wt__ = as.numeric(weights)
 			formula_str = "survival::Surv(y, dead) ~ w"
+			cached_ssq = private$cached_values$ssq_beta_T_reservoir
+			need_variance = !estimate_only || is.null(cached_ssq) ||
+				!is.finite(cached_ssq) || cached_ssq <= 0
+			se_method = if (need_variance) "ISMB" else "NULL"
+			bootstrap_reps = if (need_variance) 100L else 0L
 			mod = NULL
-			if (ncol(as.matrix(private$X)) > 0){
+			if (ncol(as.matrix(private$get_X())) > 0){
 				for (X_candidate in private$aft_design_candidates(w_r, X_r, cache_key = "reservoir")){
 					dat_try = dat
 					formula_try = formula_str
 					X_covs = X_candidate[, colnames(X_candidate) != "w", drop = FALSE]
 					if (ncol(X_covs) > 0){
 						colnames(X_covs) = paste0("x", seq_len(ncol(X_covs)))
-						dat_try = cbind(dat_try[, c("y", "dead", "w")], X_covs)
+						dat_try = cbind(dat_try[, intersect(c("y", "dead", "w", "wt__"), names(dat_try))], X_covs)
 						formula_try = paste(formula_try, "+", paste(colnames(X_covs), collapse = " + "))
 					}
-					se_method = if (estimate_only) "NULL" else "ISMB"
 					mod_try = tryCatch({
-						suppressMessages(aftgee::aftsrr(as.formula(formula_try), data = dat_try, se = se_method, B = 0))
+						.kk_rank_regr_aftsrr_seeded(private$effective_draw_seed(), "reservoir", formula_try, dat_try, clustered = FALSE, se = se_method, B = bootstrap_reps)
 					}, error = function(e) NULL)
 					beta_try = private$extract_term_estimate(mod_try, "w")
-					se_try = if (estimate_only) 1 else private$extract_term_se(mod_try, "w")
+					se_try = if (need_variance) private$extract_term_se(mod_try, "w") else 1
 					if (is.finite(beta_try) && abs(beta_try) <= private$max_abs_reasonable_coef &&
-					    (estimate_only || (is.finite(se_try) && se_try > 0 && se_try <= private$max_abs_reasonable_coef))){
+					    (!need_variance || (is.finite(se_try) && se_try > 0 && se_try <= private$max_abs_reasonable_coef))){
 						mod = mod_try
 						break
 					}
 				}
 			} else {
 				mod = tryCatch({
-					se_method = if (estimate_only) "NULL" else "ISMB"
-					suppressMessages(aftgee::aftsrr(as.formula(formula_str), data = dat, se = se_method, B = 0))
+					.kk_rank_regr_aftsrr_seeded(private$effective_draw_seed(), "reservoir", formula_str, dat, clustered = FALSE, se = se_method, B = bootstrap_reps)
 				}, error = function(e) NULL)
 			}
 			if (is.null(mod)) return(invisible(NULL))
 			beta = private$extract_term_estimate(mod, "w")
-			se   = if (estimate_only) NA_real_ else private$extract_term_se(mod, "w")
+			se   = if (need_variance) private$extract_term_se(mod, "w") else NA_real_
 			private$cached_values$beta_T_reservoir     = if (is.finite(beta) && abs(beta) <= private$max_abs_reasonable_coef) beta else NA_real_
-			private$cached_values$ssq_beta_T_reservoir = if (!estimate_only && is.finite(se) && se > 0 && se <= private$max_abs_reasonable_coef) se^2 else NA_real_
+			if (need_variance) private$cached_values$ssq_beta_T_reservoir = if (is.finite(se) && se > 0 && se <= private$max_abs_reasonable_coef) se^2 else NA_real_
 		}
 	)
 )
@@ -377,3 +427,61 @@ KKSurvivalRankRegressionSource = list(
 		}
 	)
 )
+
+# Estimator-internal RNG (TODO-129 / G6 #50, owner decision 2026-10-23).
+# aftgee::aftsrr(se = "ISMB") is a multiplier bootstrap that draws from R's
+# global RNG, so this class's IVWC weights (and hence its estimate, SE,
+# randomization and bootstrap results) used to depend on, and advance, the
+# caller's .Random.seed. Every aftsrr call now runs inside a save /
+# set.seed(<deterministic seed>) / restore block. The seed is derived from the
+# object's seed (TODO-112 rule: inference seed, else design seed; a fixed
+# constant when neither is set), the component ("matched" / "reservoir") and
+# the exact data and formula being fitted. A refit on a randomization or
+# bootstrap replicate therefore gets its own seed that depends only on that
+# replicate's data (i.e. on the draw, never on the worker or core count), and
+# the caller's RNG state is restored afterwards.
+.kk_rank_regr_aftsrr_unseeded_base = 20261023L
+
+.kk_rank_regr_aftsrr_seed = function(base_seed, component, formula_str, dat){
+	base = if (is.null(base_seed)) .kk_rank_regr_aftsrr_unseeded_base else as.integer(base_seed)
+	# v1.0.6-TODO-217: hash the data's values, not its row names. cbind() with a
+	# covariate matrix carries that matrix's row names into `dat`; a bootstrap draw
+	# whose model matrix was rebuilt (e.g. a rare covariate dropped) has character
+	# row names in one path and automatic ones in the other, so the reusable worker
+	# and the slow subset refit drew different ISMB multipliers from identical data
+	# (matched variance 0.144 vs 0.097, estimate off by 0.28). aftsrr() ignores row
+	# names. Automatic row names (every observed-data fit) hash as before.
+	if (is.data.frame(dat)) attr(dat, "row.names") = .set_row_names(nrow(dat))
+	h = digest::digest(list(base, component, formula_str, dat), algo = "xxhash32")
+	# 7 hex digits < 2^28: always a valid positive integer seed
+	strtoi(substr(h, 1L, 7L), base = 16L)
+}
+
+# `clustered = TRUE` passes the data's `id` column as aftsrr's cluster id
+# (written literally so aftsrr's match.call()/model.frame() resolve it in `dat`).
+.kk_rank_regr_aftsrr_seeded = function(base_seed, component, formula_str, dat, clustered, se, B){
+	seed = .kk_rank_regr_aftsrr_seed(base_seed, component, formula_str, dat)
+	had_seed = exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+	old_seed = if (had_seed) get(".Random.seed", envir = .GlobalEnv, inherits = FALSE) else NULL
+	on.exit({
+		if (had_seed) {
+			assign(".Random.seed", old_seed, envir = .GlobalEnv)
+		} else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+			rm(".Random.seed", envir = .GlobalEnv)
+		}
+	}, add = TRUE)
+	set.seed(seed, kind = "Mersenne-Twister", normal.kind = "Inversion", sample.kind = "Rejection")
+	formula_obj = stats::as.formula(formula_str)
+	# A `wt__` column carries Bayesian-bootstrap case weights (v1.0.6-TODO-217).
+	if ("wt__" %in% names(dat)) {
+		if (clustered) {
+			suppressMessages(aftgee::aftsrr(formula_obj, id = id, data = dat, se = se, B = B, weights = wt__))
+		} else {
+			suppressMessages(aftgee::aftsrr(formula_obj, data = dat, se = se, B = B, weights = wt__))
+		}
+	} else if (clustered) {
+		suppressMessages(aftgee::aftsrr(formula_obj, id = id, data = dat, se = se, B = B))
+	} else {
+		suppressMessages(aftgee::aftsrr(formula_obj, data = dat, se = se, B = B))
+	}
+}

@@ -46,7 +46,10 @@
 #' \strong{Solvers and certificates.} \code{solver = "auto"} (default) uses
 #' the exact \code{"ompr"} MILP path (\code{optimum_certificate = "global"},
 #' a certified global optimum) wherever tractable -- always for
-#' \code{"abs_sum_diff"} (pure linear MILP); up to
+#' \code{"abs_sum_diff"} (pure linear MILP, given \code{solver_args$milp_time_limit}
+#' seconds, default 30, with GLPK; if it has not finished by then the better of its
+#' incumbent and an annealing run is returned with a message and certificate
+#' \code{"annealing_converged"}); up to
 #' \code{solver_args$linearization_max_n} (default 20, set by a GLPK
 #' benchmark: the product linearization adds \eqn{n(n-1)/2} auxiliaries and
 #' branch-and-bound cost climbs steeply past \eqn{n \approx 20}) for the
@@ -178,9 +181,13 @@ DesignFixedOptimal = define_design_class(
 		#'   \code{roi_solver} (\code{"glpk"}/\code{"gurobi"}/\code{"cplex"} --
 		#'   a \emph{closed} set; arbitrary ROI plugin names are rejected),
 		#'   \code{linearization_max_n}, \code{max_dinkelbach_iter},
+		#'   \code{milp_time_limit} (seconds for the \code{"abs_sum_diff"} MILP under
+		#'   \code{solver = "auto"} with GLPK, default 30; \code{Inf} for none),
 		#'   \code{n_chains}, \code{max_iter}, \code{initial_temp},
-		#'   \code{cooling_rate}, and (consumed by the BRT replicate path)
-		#'   \code{brt_max_iter}, \code{brt_n_chains}, \code{brt_solver}.
+		#'   \code{cooling_rate}, and the explicit BRT-replay override
+		#'   \code{brt_solver} with its annealing controls \code{brt_max_iter}
+		#'   and \code{brt_n_chains}. Without \code{brt_solver}, BRT replays
+		#'   inherit the observed assignment's ordinary solver profile.
 		#'
 		#'   \strong{Wiring up Gurobi} (\code{roi_solver = "gurobi"}): (1) obtain
 		#'   a Gurobi license (free academic licenses are available) and install
@@ -218,7 +225,12 @@ DesignFixedOptimal = define_design_class(
 		#'   \eqn{1 - w^*} after every solve (only possible at
 		#'   \code{prob_T = 0.5}); see the class documentation.
 		#' @param include_is_missing_as_a_new_feature Flag for missingness indicators.
-		#' @param n Sample size (if fixed).
+		#' @param n The sample size. If \code{NULL} (default), \code{n} is set to
+		#'   \code{nrow(X_all)} when the subjects are added with
+		#'   \code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+		#'   \code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+		#'   (a covariate-free design such as iBCRD or Bernoulli can then assign without
+		#'   \code{X}).
 		#' @param verbose Flag for verbosity.
 		#' @param missingness_method How to handle missing values in covariates.
 		#' @param design_formula A formula object.
@@ -288,7 +300,7 @@ DesignFixedOptimal = define_design_class(
 				stop("solver_args must be a named list.")
 			}
 			known_solver_args = c(
-				"roi_solver", "linearization_max_n", "max_dinkelbach_iter",
+				"roi_solver", "linearization_max_n", "max_dinkelbach_iter", "milp_time_limit",
 				"n_chains", "max_iter", "initial_temp", "cooling_rate",
 				"brt_max_iter", "brt_n_chains", "brt_solver"
 			)
@@ -304,6 +316,12 @@ DesignFixedOptimal = define_design_class(
 				}
 				if (identical(solver_args$brt_solver, "ompr") && identical(objective, "custom")) {
 					stop('objective = "custom" cannot use solver_args$brt_solver = "ompr" (no structure to linearize).')
+				}
+			}
+			if (!is.null(solver_args$milp_time_limit)) {
+				tl = solver_args$milp_time_limit
+				if (!(is.numeric(tl) && length(tl) == 1L && !is.na(tl) && tl > 0)) {
+					stop("solver_args$milp_time_limit must be a single positive number of seconds (Inf for no limit).")
 				}
 			}
 			if (!is.null(solver_args$roi_solver)) {
@@ -350,6 +368,17 @@ DesignFixedOptimal = define_design_class(
 		#'   achieved objective value, mirror-coin outcome
 		#'   (\code{mirror_feasible}/\code{mirror_tied}/\code{mirror_flipped}),
 		#'   elapsed time, and the solver's own detail fields.
+		#'   \code{objective_value} is on the user scale \eqn{M(w)}: for
+		#'   \code{"mahal_dist"} the squared Mahalanobis distance
+		#'   \eqn{(\bar x_T - \bar x_C)^\top S^{-1} (\bar x_T - \bar x_C)} and for
+		#'   \code{"abs_sum_diff"} the sum of absolute standardized mean differences
+		#'   \eqn{\sum_j |\bar x_{T,j} - \bar x_{C,j}| / s_j} (sample covariance and SDs
+		#'   with divisor \eqn{n - 1}; a \code{"mahal_dist"} solve that fell back to
+		#'   \code{"abs_sum_diff"} reports the latter). Other objectives report the
+		#'   solver's value. \code{objective_value_internal} and solver detail fields
+		#'   such as \code{chain_values} are on the solver's internal scale, which for
+		#'   those two objectives is \eqn{M(w)} times \eqn{4 n_T^2 n_C^2 / n^4} and
+		#'   \eqn{2 n_T n_C / n^2} respectively.
 		#' @return A named list, or \code{NULL} if no solve has run yet.
 		get_optimization_diagnostics = function() private$optimization_diagnostics,
 		#' @description Characterization: \code{FALSE} -- given the observed data
@@ -366,14 +395,13 @@ DesignFixedOptimal = define_design_class(
 		#' @description BRT replicate-mode switch (called by the
 		#'   bootstrap-randomization-test machinery ahead of each replayed draw;
 		#'   see \code{Design$prepare_for_resampling_replay()}). Subsequent solves
-		#'   use the per-replicate solver profile: \code{solver_args$brt_solver}
-		#'   (default \code{"annealing"} with the reduced
-		#'   \code{brt_max_iter}/\code{brt_n_chains} schedule -- replicate
-		#'   assignments need to be faithful applications of the mechanism, not
-		#'   individually re-verified to the observed solve's convergence
-		#'   standard; \code{"ompr"} buys exact per-replicate solves at the
-		#'   user's expense). Idempotent; the mirror coin still applies per
-		#'   replicate (the BRT replays the coin-inclusive mechanism).
+		#'   inherit the observed assignment's ordinary solver and budget, so each
+		#'   replay targets the same allocation mechanism. Set
+		#'   \code{solver_args$brt_solver = "annealing"} to opt into the legacy
+		#'   reduced \code{brt_max_iter}/\code{brt_n_chains} replay profile, or
+		#'   \code{"ompr"} to request the MILP path when the objective permits it.
+		#'   Idempotent; the mirror coin still applies per replicate (the BRT
+		#'   replays the coin-inclusive mechanism).
 		#' @return \code{invisible(NULL)}.
 		prepare_for_resampling_replay = function(){
 			private$brt_replicate_mode = TRUE
@@ -443,7 +471,7 @@ DesignFixedOptimal = define_design_class(
 						call. = FALSE
 					)
 				}
-				normalized$xptr = RcppXPtrUtils::cppXPtr(code = normalized$src, depends = "RcppEigen")
+				normalized$xptr = cached_cpp_compile(normalized$src, "cppXPtr", depends = "RcppEigen")
 				private$custom_objective_normalized = normalized
 			}
 			invisible(NULL)
@@ -505,12 +533,11 @@ DesignFixedOptimal = define_design_class(
 			sa = private$solver_args
 			arg_or = function(name, default) if (is.null(sa[[name]])) default else sa[[name]]
 			t0 = proc.time()[["elapsed"]]
-			# BRT replicate profile (TODO-8b): each replicate re-optimizes the
-			# resampled covariates, so the per-solve budget is reduced by default
-			# (brt_solver = "annealing", brt_n_chains = 1, brt_max_iter modest);
-			# brt_solver = "ompr" opts into exact per-replicate solves.
+			# Resampling must target the allocation rule that produced the observed
+			# assignment.  Thus a BRT replay inherits the ordinary solver/profile by
+			# default; the legacy brt_* knobs are an explicit opt-in override only.
 			brt_mode = isTRUE(private$brt_replicate_mode)
-			res = if (brt_mode && !identical(arg_or("brt_solver", "annealing"), "ompr")) {
+			res = if (brt_mode && !is.null(sa$brt_solver) && !identical(arg_or("brt_solver", "annealing"), "ompr")) {
 				out = switch(inputs$kind,
 					quadratic = annealing_solve_quadratic(inputs$Q, n_T,
 						n_chains = arg_or("brt_n_chains", 1L), max_iter = arg_or("brt_max_iter", 2000L),
@@ -527,7 +554,7 @@ DesignFixedOptimal = define_design_class(
 				)
 				out$solver = "annealing"
 				out
-			} else if (identical(private$solver, "auto") || (brt_mode && identical(arg_or("brt_solver", "annealing"), "ompr"))) {
+			} else if (identical(private$solver, "auto") && !(brt_mode && identical(arg_or("brt_solver", "annealing"), "ompr"))) {
 				optimal_solve_auto(
 					kind = inputs$kind, Q = inputs$Q, A = inputs$A, P = inputs$P, H = inputs$H,
 					X = inputs$X, custom_objective = inputs$xptr,
@@ -539,9 +566,10 @@ DesignFixedOptimal = define_design_class(
 					initial_temp = arg_or("initial_temp", NULL),
 					cooling_rate = arg_or("cooling_rate", 0.999),
 					max_dinkelbach_iter = arg_or("max_dinkelbach_iter", 30L),
-					verbose = private$verbose
+					verbose = private$verbose,
+					milp_time_limit = arg_or("milp_time_limit", EDI_OPTIMAL_DEFAULT_MILP_TIME_LIMIT)
 				)
-			} else if (identical(private$solver, "ompr")) {
+			} else if (identical(private$solver, "ompr") || (brt_mode && identical(arg_or("brt_solver", "annealing"), "ompr"))) {
 				roi_solver = arg_or("roi_solver", "glpk")
 				out = switch(inputs$kind,
 					quadratic = milp_solve_quadratic(inputs$Q, n_T, roi_solver = roi_solver, verbose = private$verbose),
@@ -611,7 +639,9 @@ DesignFixedOptimal = define_design_class(
 					mahal_fell_back = isTRUE(inputs$mahal_fell_back),
 					solver = res$solver,
 					optimum_certificate = res$certificate,
-					objective_value = res$objective_value,
+					objective_value = optimal_objective_value_user_scale(res$objective_value, private$objective,
+						inputs$kind, n, n_T),
+					objective_value_internal = res$objective_value,
 					n = n, n_T = n_T,
 					mirror_coin = isTRUE(private$mirror_coin),
 					mirror_feasible = mirror_feasible,
@@ -636,6 +666,7 @@ DesignFixedOptimal = define_design_class(
 				self$assert_all_subjects_arrived()
 			}
 			n = self$get_n()
+			private$ensure_model_matrix_current()
 			if (is.null(private$X) || ncol(private$X) == 0){
 				# No covariates: nothing to optimize -- degenerate to a random
 				# allocation with the exact treated count (matching the sibling
@@ -643,8 +674,20 @@ DesignFixedOptimal = define_design_class(
 				n_T = as.integer(round(n * private$prob_T))
 				return(matrix(sample(c(rep(1, n_T), rep(0, n - n_T))), ncol = 1))
 			}
-			private$covariate_impute_if_necessary_and_then_create_model_matrix()
 			matrix(private$solve_optimal_w(), ncol = 1)
 		}
 	)
 )
+
+# v1.0.6-TODO-297: the solvers minimize f(w) = 4 (Xc'w)' S^-1 (Xc'w) / n^2 ("mahal_dist") or
+# (2/n) sum_j |Xstd_j'w| ("abs_sum_diff"; helper_optimal_milp_solvers.R). With n_T treated,
+# Xc'w = (n_T n_C / n)(xbar_T - xbar_C), so the user-scale M(w) is f * n^4 / (4 n_T^2 n_C^2) and
+# f * n^2 / (2 n_T n_C). Other objectives are returned unchanged.
+optimal_objective_value_user_scale = function(f, objective, kind, n, n_T){
+	if (is.null(f) || length(f) != 1L || !is.finite(f)) return(f)
+	n_C = n - n_T
+	if (n_T <= 0 || n_C <= 0) return(f)
+	if (identical(objective, "mahal_dist") && identical(kind, "quadratic")) return(f * n^4 / (4 * n_T^2 * n_C^2))
+	if (objective %in% c("mahal_dist", "abs_sum_diff") && identical(kind, "l1")) return(f * n^2 / (2 * n_T * n_C))
+	f
+}

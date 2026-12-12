@@ -75,7 +75,69 @@ at \eqn{n = 50} with 3 categories (169 converged fits). Part of the
 small-sample excess comes from the likelihood being multimodal: in a few
 percent of \eqn{n = 50} fits the reported point estimate sits at a local
 optimum whose likelihood is below that of another optimum, which makes the
-LR statistic at the estimate positive rather than zero. For small samples,
+LR statistic at the estimate positive rather than zero. Since 2026-10-08
+the ordinary full-data fit screens deterministic and data-seeded local
+starts and keeps the lowest converged negative log-likelihood. Since EDI
+1.0.5 every fit starts only from deterministic, data-only starts (never
+from a previous fit on the object), and randomization and bootstrap draws
+use exactly the same estimator as the reported estimate, so all results
+are functions of the data (and draws) only, not of the order in which
+methods were called.
+Re-measured with that change (EDI 1.0.5 null study, 400 datasets per
+cell, nominal 5\%): 12.9\% Type-I error at \eqn{n = 100} with 5
+categories (11.5\% even with 41 starts and every fit kept, with
+non-uniform null p-values), so with this many parameters the chi-square(1)
+reference is anti-conservative at that \eqn{n}; about 5-6\% at
+\eqn{n = 50} with 3 categories. In those runs 30-38\% of fits were
+reported non-estimable by the fit-usability check, and in roughly 10-12\%
+of the reported results the rank-deficiency fallback had dropped the
+covariate, leaving a treatment-only model. Both came from the category
+loadings: the ordered-score MLE is often on the boundary (a loading merged
+with a neighboring category), where the information has a flat loading
+direction, and the cold start (at \eqn{\beta = 0}, where the loadings
+carry no information) usually stopped at such a point short of the MLE.
+Since EDI 1.0.5 the full-data fit also starts from the adjacent-category
+fit (all loadings equally spaced, then released), and a covariate-adjusted
+fit whose loadings are on the boundary is accepted, with the treatment
+standard error taken from the information with the flat loading
+directions held at the boundary. Covariates are then dropped only for real
+rank deficiency. In a null study (\eqn{n = 200}, 4 categories, two
+covariates) this kept both covariates in 40 of 40 fits (5 before) with no
+non-estimable fits, and gave 5.8\% Wald Type-I error over 400 datasets.
+With 3 or more response categories, a treatment-only fit (formula
+\code{~ 1}, or every covariate dropped) is always reported non-estimable
+(reason \code{stereotype_treatment_only_fit_not_identified}). With a single
+binary regressor the model is saturated in the \eqn{2 \times K} table and
+the loadings are not identified at \eqn{\beta_T = 0}, so its Wald,
+likelihood-ratio, score and gradient tests are not calibrated (15-21\%
+Type-I error even at \eqn{n = 1000}). Use a covariate-adjusted formula,
+or a class such as \code{InferenceOrdinalPropOddsRegr} for an unadjusted
+analysis.
+
+\strong{Score test at small n.} With a covariate-adjusted formula the
+score test rejects too often in small samples (10\% to 12\% at a nominal
+5\% with n = 50 in the first calibration campaign, 2026-11-09-8c32d060,
+provisional, against up to about 9\% for Wald), because the loadings are
+weakly identified near \eqn{\beta_T = 0} and the null information is
+unreliable. The excess shrinks with n (about 6-7\% at n = 200). Prefer the
+Wald (default) or likelihood-ratio test and intervals at small n.
+
+The delta-constrained null refits behind the likelihood-ratio, score and
+gradient tests and their confidence intervals also start only from
+deterministic starts: the full fit with \eqn{\beta_T = \delta}, a cold
+start, the adjacent-category two-stage start and fixed offsets of the
+loadings, keeping the lowest negative log-likelihood. Before EDI 1.0.5 they
+started from the previous \eqn{\delta}'s refit, so a p-value could depend on
+which values of \eqn{\delta} had been tested earlier on the same object.
+Two limitations remain. At \eqn{\delta = 0} the loadings are not
+identified, so the score statistic there depends on which of the equally
+good loadings the refit returns. And the constrained optimum can switch
+between branches (one per sign of \eqn{\beta_T}) as \eqn{\delta} moves, so
+the score p-value can jump, the score and likelihood-ratio p-values need not
+be monotone in \eqn{\delta}, and the set of accepted \eqn{\delta} need not be
+an interval. The likelihood-ratio confidence interval is the most reliable
+interval for this class.
+For small samples,
 prefer the better-calibrated alternatives on this class:
 \code{compute_lik_ratio_bootstrap_two_sided_pval()} (parametric-bootstrap
 calibration via the class's own null simulation; ~6-7\% Type-I error) and
@@ -83,9 +145,11 @@ the cheaper \code{compute_lik_ratio_bartlett_two_sided_pval()}
 (Monte-Carlo Bartlett correction; ~4\% Type-I error); those two figures
 predate the refit change and were not re-measured. Both are
 roughly 20-40x slower per call than the raw chi-square test (a fresh
-bootstrap/Monte-Carlo refit at every delta candidate), which is why they
-are excluded from this package's own routine comprehensive test suite
-(see \code{comprehensive_slow_paths.R}).
+bootstrap/Monte-Carlo refit at every delta candidate). Of the two, only the
+Bartlett p-value is excluded from this package's own routine comprehensive
+test suite (its \code{bartlett_pval} entry in
+\code{comprehensive_slow_paths.R}); the likelihood-ratio bootstrap p-value
+is not listed there.
 \code{compute_lik_ratio_two_sided_pval()}
 itself is left unchanged (not silently recalibrated) to avoid an
 undocumented behavior change to an existing method's contract.
@@ -94,11 +158,87 @@ non-uniform weighted hook fits a cumulative-logit surrogate rather than the
 stereotype likelihood. It will remain disabled until the native weighted
 stereotype-logit backend described in the package implementation plan lands.
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab subjects \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{jackknife} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{score} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{lik_ratio} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{gradient} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{lik_ratio_bartlett_approx} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{lik_ratio_bartlett_exact} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{param_boot} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{param_boot_direct} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{bootstrap} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977] \cr
+\code{rand_bootstrap} \tab asymptotic \tab unknown \tab subjects \tab other \tab unknown \tab [Davies1977]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with order \emph{unknown}: no rate is known for this class and procedure, so none is
+claimed; the cited works describe the non-standard limit, not a rate. Expect a small-sample
+excess of unquantified size.
+
+Regularity \emph{other}: a non-standard limit or an estimated scale, so the regular-model rate is not established.
+
+The procedure list is by declared capability; an object can still report a procedure
+(for example a Bartlett correction) as unavailable through \code{get_supported_testing_types()}.
+
+Design-specific differences from the table:
+\itemize{
+\item On any design with unequal allocation (\code{prob_T} not 0.5), for \code{wald}, \code{jackknife}, \code{score}, \code{lik_ratio}, \code{gradient}, \code{lik_ratio_bartlett_approx}, \code{lik_ratio_bartlett_exact}, \code{param_boot}, \code{param_boot_direct}, \code{bootstrap}, \code{rand_bootstrap}: the effective n is the size of the smaller arm.
+\item On \code{DesignFixedBlockedCluster}, \code{DesignFixedCluster}, for \code{wald}, \code{jackknife}, \code{score}, \code{lik_ratio}, \code{gradient}, \code{lik_ratio_bartlett_approx}, \code{lik_ratio_bartlett_exact}, \code{param_boot}, \code{param_boot_direct}, \code{bootstrap}, \code{rand_bootstrap}: the effective n is the number of clusters.
+}
+}
+
+\section{Blocking designs}{
+
+On a blocking design
+(\code{\link[EDI:DesignFixedBlocking]{DesignFixedBlocking}} and relatives)
+the regression-type inference classes do \emph{not} add block fixed effects
+(or block-by-treatment interactions) automatically: the model uses only the
+covariate matrix. Whether the blocks enter the regression therefore depends
+on how they were supplied: not at all with \code{m=}; as dummies when the
+blocking column is a factor/character (or few-level integer) covariate; as a
+single linear term when it is numeric. Randomization, bootstrap and
+jackknife inference are block-aware regardless; only the model-based
+(asymptotic, likelihood) path ignores the blocks.
+
+When the proportion treated is the same in every block, the pooled
+treatment estimate of a linear model is unbiased and its model-based SE is
+conservative (it is inflated by the block variation it fails to remove), at a
+cost in power. If the proportion treated differs across blocks (for example
+\code{equal_block_sizes = FALSE} with very small blocks and an extreme
+\code{prob_T}, where per-block rounding changes the allocation, or a
+user-supplied \code{m}), the pooled treated-vs-control comparison is
+confounded by block (Simpson's paradox) and can be biased; then include the
+blocking covariate(s) explicitly as factor covariates. For non-linear models
+(GLM, ordinal, survival) omitting blocks changes the estimand to a
+block-marginal effect. See \code{DesignFixedBlocking}.
+}
+
 \references{
 Anderson, J. A. (1984). "Regression and Ordered Categorical
   Variables." \emph{Journal of the Royal Statistical Society, Series B},
   46(1), 1-30, \doi{10.1111/j.2517-6161.1984.tb01276.x}, for the
   stereotype logit model.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Davies1977] Davies, R. B. (1977). "Hypothesis Testing When a Nuisance Parameter Is Present Only under the Alternative." \emph{Biometrika}, 64(2), 247-254.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \seealso{
 \code{\link[EDI:InferenceOrdinalContRatioRegr]{InferenceOrdinalContRatioRegr}}
@@ -121,6 +261,7 @@ Anderson, J. A. (1984). "Regression and Ordered Categorical
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -130,15 +271,20 @@ Anderson, J. A. (1984). "Regression and Ordered Categorical
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -209,7 +355,8 @@ values. Runs serially. Default \code{FALSE}.}
   na.rm = TRUE,
   show_progress = TRUE,
   permutations = NULL,
-  zero_one_logit_clamp = .Machine$double.eps
+  zero_one_logit_clamp = .Machine$double.eps,
+  alternative = "two.sided"
 )}
     \if{html}{\out{</div>}}
   }
@@ -229,6 +376,18 @@ values. Runs serially. Default \code{FALSE}.}
       \item{\code{permutations}}{Pre-computed permutations.}
       \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
       \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
+      \item{\code{alternative}}{\code{"two.sided"} (default), \code{"greater"} or \code{"less"}; use
+\code{"greater"} for a non-negative, one-tailed-by-construction statistic.
+The observed allocation counts as one of the \eqn{B} finite draws: two-sided is
+\eqn{\min(1, 2(1 + \min(b_{\ge}, b_{\le}))/(1 + B))}{min(1, 2 (1 + min(b_ge, b_le)) / (1 + B))}
+(doubled smaller tail, smallest value \eqn{2/(B + 1)}); \code{"greater"} is
+\eqn{(1 + b_{\ge})/(1 + B)}{(1 + b_ge) / (1 + B)} (smallest \eqn{1/(B + 1)}), where
+\eqn{b_{\ge}}{b_ge} and \eqn{b_{\le}}{b_le} count the draws at least as large / as
+small as the observed statistic. This exact Monte Carlo p-value (Phipson and Smyth
+2010) has size at most \eqn{\alpha} and is never 0; the realized allocation is never
+counted twice (a seeded design's replay of it is skipped, a full enumeration's copy
+removed); see
+\code{InferenceRand$compute_rand_two_sided_pval()}.}
     }
     \if{html}{\out{</div>}}
   }

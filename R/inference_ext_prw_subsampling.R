@@ -44,8 +44,7 @@ InferenceExtPRWSubsampling = list(
 		#' @references Politis, D. N., Romano, J. P., and Wolf, M. (1999).
 		#'   \emph{Subsampling}. Springer.
 		approximate_subsampling_distribution_beta_hat_T_impl = function(B = 501, b = NULL, show_progress = TRUE, debug = FALSE, subsampling_type = NULL, scaling = "sqrt_n", center = "full_estimate"){
-			private$active_resampling_operation = "subsampling"
-			on.exit(private$active_resampling_operation <- NULL, add = TRUE)
+			private$check_bootstrap_replicate_deadline("subsampling distribution setup")
 			if (should_run_asserts()) {
 				private$assert_design_supports_resampling("PRW subsampling inference")
 				private$assert_valid_bootstrap_type(subsampling_type)
@@ -72,6 +71,7 @@ InferenceExtPRWSubsampling = list(
 				cached = private$get_cached_resampling_distribution("subsampling", cache_key)
 				if (!is.null(cached)) return(cached)
 			}
+			private$check_bootstrap_replicate_deadline("subsampling draw generation")
 			if (!is.null(private$seed)) {
 				had_seed = exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
 				if (had_seed) old_seed = get(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
@@ -90,15 +90,23 @@ InferenceExtPRWSubsampling = list(
 				preserve_order = TRUE,
 				size_label = "b"
 			)
-			res = private$compute_resampling_draw_distribution(
-				draws = draws,
-				operation = "subsampling",
-				show_progress = show_progress,
-				debug = debug,
-				cache_key = cache_key
+			# Flag only the replicate loop (v1.0.6-TODO-207), restoring the caller's value
+			# (v1.0.6-TODO-185), so this method's own top-level code is not silenced.
+			prev_resampling_operation = private$active_resampling_operation
+			private$active_resampling_operation = "subsampling"
+			res = tryCatch(
+				private$compute_resampling_draw_distribution(
+					draws = draws,
+					operation = "subsampling",
+					show_progress = show_progress,
+					debug = debug,
+					cache_key = cache_key
+				),
+				finally = private$active_resampling_operation <- prev_resampling_operation
 			)
 			if (isTRUE(debug)) {
-				est = tryCatch(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L], error = function(e) NA_real_)
+				private$check_bootstrap_replicate_deadline("subsampling debug summary")
+				est = tryCatch(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L], error = private$resampling_error_to_na)
 				res$centered_scaled_values = private$resampling_scaling_factor(b, scaling) * (res$values - est)
 				res$full_estimate = est
 				res$b = b
@@ -130,48 +138,23 @@ InferenceExtPRWSubsampling = list(
 		#'   0.7 is a first-pass default; for unstable paths prefer the
 		#'   minimum-volatility selector.
 		#'
-		#' @return A numeric two-sided p-value, or \code{NA_real_} if the path is
-		#'   non-estimable.
-		compute_subsampling_two_sided_pval_impl = function(delta = 0, B = 501, b = NULL, type = "centered", show_progress = TRUE, min_number_usable_samples = 5L, subsampling_type = NULL, scaling = "sqrt_n"){
+		#' @return A numeric two-sided p-value, or \code{NA_real_} if the procedure
+		#'   fails (recorded as a failure of this procedure only; the Wald estimate
+		#'   and standard error are kept).
+		compute_subsampling_two_sided_pval_impl = function(delta = 0, B = 501, b = NULL, type = "centered", show_progress = TRUE, min_number_usable_samples = 5L, subsampling_type = NULL, scaling = "sqrt_n", min_fraction_usable_samples = ratio_resampling_min_fraction_usable){
 			if (should_run_asserts()) {
-				assertNumeric(delta, len = 1)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 				assertCount(B, positive = TRUE)
 				assertCount(min_number_usable_samples, positive = TRUE)
 				assertChoice(type, c("centered"))
 			}
-			if (is.list(b)) {
-				selection = do.call(self$select_optimal_b_subsampling, c(list(
-					B = as.integer(b$B %||% min(as.integer(B), 251L)),
-					alpha = as.numeric(b$alpha %||% 0.05),
-					subsampling_type = subsampling_type,
-					scaling = scaling,
-					show_progress = show_progress
-				), b[setdiff(names(b), c("method", "B", "alpha"))]))
-				b = selection$b_optimal
-				if (!is.finite(b)) {
-					if (isTRUE(private$harden)) private$cache_nonestimable_estimate("subsampling_b_selection_failed")
-					return(NA_real_)
-				}
-			}
-			unit_info = private$get_exchangeable_units(unit = "auto", resampling_type = subsampling_type)
-			b = private$resolve_resampling_size(b, unit_info$n_units, "b")
-			pivot = private$subsampling_centered_pivot(
-				B = B,
-				b = b,
-				unit_info = unit_info,
-				show_progress = show_progress,
-				subsampling_type = subsampling_type,
-				scaling = scaling
-			)
-			if (!isTRUE(pivot$ok)) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate(pivot$reason)
-				return(NA_real_)
-			}
-			if (length(pivot$finite) < as.integer(min_number_usable_samples)) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate("subsampling_too_few_finite_estimates")
-				return(NA_real_)
-			}
-			private$resampling_centered_pval(pivot$centered_scaled, est = pivot$est, delta = delta, n_units = pivot$n_units, scaling = scaling)
+			setup = private$resampling_centered_pivot_for_inference("subsampling", "pval", B = B, size = b, alpha = NULL, show_progress = show_progress,
+				min_number_usable_samples = min_number_usable_samples, resampling_type = subsampling_type, scaling = scaling, min_fraction_usable_samples = min_fraction_usable_samples)
+			if (is.null(setup$pivot)) return(setup$value)
+			pivot = setup$pivot
+			# v1.0.6-TODO-230: ratio estimands (classes with a degenerate-draw rule) use the symmetric p-value.
+			private$resampling_centered_pval(pivot$centered_scaled, est = pivot$est, delta = delta, n_units = pivot$n_units, scaling = scaling,
+				symmetric = !is.null(edi_ratio_resampling_degenerate_rule(self, private)))
 		},
 		#' @description Computes a basic PRW subsampling confidence interval.
 		#'
@@ -197,46 +180,20 @@ InferenceExtPRWSubsampling = list(
 		#'   estimator/design path.
 		#'
 		#' @return A length-2 numeric confidence interval, or
-		#'   \code{c(NA_real_, NA_real_)} if the path is non-estimable.
-		compute_subsampling_confidence_interval_impl = function(alpha = 0.05, B = 501, b = NULL, type = "basic", show_progress = TRUE, min_number_usable_samples = 5L, subsampling_type = NULL, scaling = "sqrt_n"){
+		#'   \code{c(NA_real_, NA_real_)} if the procedure fails (recorded as a
+		#'   failure of this procedure only; the Wald estimate and standard error are
+		#'   kept).
+		compute_subsampling_confidence_interval_impl = function(alpha = 0.05, B = 501, b = NULL, type = "basic", show_progress = TRUE, min_number_usable_samples = 5L, subsampling_type = NULL, scaling = "sqrt_n", min_fraction_usable_samples = ratio_resampling_min_fraction_usable){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 				assertCount(B, positive = TRUE)
 				assertCount(min_number_usable_samples, positive = TRUE)
 				assertChoice(type, c("basic"))
 			}
-			if (is.list(b)) {
-				selection = do.call(self$select_optimal_b_subsampling, c(list(
-					B = as.integer(b$B %||% min(as.integer(B), 251L)),
-					alpha = alpha,
-					subsampling_type = subsampling_type,
-					scaling = scaling,
-					show_progress = show_progress
-				), b[setdiff(names(b), c("method", "B", "alpha"))]))
-				b = selection$b_optimal
-				if (!is.finite(b)) {
-					if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, "subsampling_b_selection_failed", stage = "estimate"))
-					return(c(NA_real_, NA_real_))
-				}
-			}
-			unit_info = private$get_exchangeable_units(unit = "auto", resampling_type = subsampling_type)
-			b = private$resolve_resampling_size(b, unit_info$n_units, "b")
-			pivot = private$subsampling_centered_pivot(
-				B = B,
-				b = b,
-				unit_info = unit_info,
-				show_progress = show_progress,
-				subsampling_type = subsampling_type,
-				scaling = scaling
-			)
-			if (!isTRUE(pivot$ok)) {
-				if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, pivot$reason, stage = "estimate"))
-				return(c(NA_real_, NA_real_))
-			}
-			if (length(pivot$finite) < as.integer(min_number_usable_samples)) {
-				if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, "subsampling_too_few_finite_estimates", stage = "estimate"))
-				return(c(NA_real_, NA_real_))
-			}
+			setup = private$resampling_centered_pivot_for_inference("subsampling", "ci", B = B, size = b, alpha = alpha, show_progress = show_progress,
+				min_number_usable_samples = min_number_usable_samples, resampling_type = subsampling_type, scaling = scaling, min_fraction_usable_samples = min_fraction_usable_samples)
+			if (is.null(setup$pivot)) return(setup$value)
+			pivot = setup$pivot
 			ci = private$resampling_ci_from_centered_distribution(pivot$centered_scaled, alpha = alpha, est = pivot$est, n_units = pivot$n_units, scaling = scaling)
 			if (!all(is.finite(ci[1:2])) || private$bootstrap_confidence_interval_extreme(ci, est = pivot$est)) {
 				if (isTRUE(private$harden)) return(private$missing_bootstrap_ci(alpha, "subsampling_extreme_confidence_interval", stage = "estimate"))
@@ -271,7 +228,7 @@ InferenceExtPRWSubsampling = list(
 		select_optimal_b_subsampling_impl = function(B = 251, alpha = 0.05, b_pow_of_n_grid = seq(0.5, 0.9, by = 0.05), b_grid = NULL, objective = "ci_width", target = "ci", volatility_window = 3L, subsampling_type = NULL, scaling = "sqrt_n", show_progress = TRUE, min_finite_fraction = 0.8){
 			if (should_run_asserts()) {
 				assertCount(B, positive = TRUE)
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 				assertChoice(target, c("ci"))
 			}
 			unit_info = private$get_exchangeable_units(unit = "auto", resampling_type = subsampling_type)
@@ -341,53 +298,74 @@ InferenceExtPRWSubsampling = list(
 		subsampling_cache_key = function(B, b, subsampling_type = NULL, scaling = "sqrt_n", center = "full_estimate"){
 			paste(as.integer(B), as.integer(b), subsampling_type %||% "NULL", private$resampling_scaling_key(scaling), center, sep = "|")
 		},
-		subsampling_centered_pivot = function(B, b, unit_info, show_progress = TRUE, subsampling_type = NULL, scaling = "sqrt_n"){
+		subsampling_centered_pivot = function(B, b, unit_info, show_progress = TRUE, subsampling_type = NULL, scaling = "sqrt_n", min_fraction_usable_samples = ratio_resampling_min_fraction_usable){
+			private$check_bootstrap_replicate_deadline("subsampling centered pivot")
 			cache_key = private$subsampling_cache_key(B = B, b = b, subsampling_type = subsampling_type, scaling = scaling, center = "full_estimate")
-			cached = private$get_cached_centered_resampling_pivot("subsampling", cache_key)
-			if (!is.null(cached)) return(cached)
-			est = tryCatch(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L], error = function(e) NA_real_)
-			if (!is.finite(est)) {
-				return(list(ok = FALSE, reason = "subsampling_original_estimate_unavailable"))
+			pivot = private$get_cached_centered_resampling_pivot("subsampling", cache_key)
+			if (is.null(pivot)) {
+				# Builds the pivot from fresh draws; a failure (ok = FALSE) is returned uncached.
+				pivot = (function(){
+					# Control conditions (timeouts, interrupts) re-throw, as in the m-out-of-n pivot (v1.0.6-TODO-194).
+					est = tryCatch(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L], error = private$resampling_error_to_na)
+					if (!is.finite(est)) {
+						return(list(ok = FALSE, reason = "subsampling_original_estimate_unavailable"))
+					}
+					sub = self$approximate_subsampling_distribution_beta_hat_T(
+						B = B,
+						b = b,
+						show_progress = show_progress,
+						subsampling_type = subsampling_type,
+						scaling = scaling
+					)
+					finite = sub[is.finite(sub)]
+					# Fraction-based failure gate (2026-09-06): see the identical
+					# comment in inference_ext_m_out_of_n_bootstrap.R's
+					# m_out_of_n_bootstrap_centered_pivot() -- same rationale, same
+					# fix, kept consistent across both resampling families. A class with a
+					# degenerate-draw rule uses min_fraction_usable_samples instead
+					# (subsampling_centered_pivot(); v1.0.6-TODO-269).
+					has_ratio_rule = !is.null(edi_ratio_resampling_degenerate_rule(self, private))
+					if (!has_ratio_rule && length(sub) > 0L && length(finite) / length(sub) < 0.5) {
+						return(list(ok = FALSE, reason = "subsampling_high_replicate_failure_rate"))
+					}
+					# Finite-population correction (2026-09-07): unlike m-out-of-n
+					# bootstrap (draws with replacement, no FPC needed), PRW
+					# subsampling draws b units without replacement from the n
+					# exchangeable units. Sampling without replacement shrinks the
+					# variance of the subsample statistic by a factor of
+					# approximately (1 - b/n) relative to the i.i.d./with-replacement
+					# case the sqrt(b)-scaling formula assumes, so the raw centered
+					# pivot is too narrow and Type-I error is inflated (confirmed via
+					# simulation: ~9.75% vs nominal 5% at b/n ~ 0.4). Dividing by
+					# sqrt(1 - b/n) restores the pivot to the with-replacement scale
+					# the shared CI/p-value machinery in
+					# inference_ext_exchangeable_resampling_units.R expects.
+					fpc = 1 / sqrt(max(1 - as.numeric(b) / as.numeric(unit_info$n_units), .Machine$double.eps))
+					pivot = list(
+						ok = TRUE,
+						reason = NA_character_,
+						est = est,
+						finite = finite,
+						centered_scaled = fpc * private$resampling_scaling_factor(b, scaling) * (finite - est),
+						b = as.integer(b),
+						n_units = unit_info$n_units,
+						scaling = scaling,
+						n_draws = length(sub),
+						n_degenerate = sum(is.nan(sub))
+					)
+					pivot
+				})()
+				if (!isTRUE(pivot$ok)) return(pivot)
+				private$set_cached_centered_resampling_pivot("subsampling", cache_key, pivot)
 			}
-			sub = self$approximate_subsampling_distribution_beta_hat_T(
-				B = B,
-				b = b,
-				show_progress = show_progress,
-				subsampling_type = subsampling_type,
-				scaling = scaling
-			)
-			finite = sub[is.finite(sub)]
-			# Fraction-based failure gate (2026-09-06): see the identical
-			# comment in inference_ext_m_out_of_n_bootstrap.R's
-			# m_out_of_n_bootstrap_centered_pivot() -- same rationale, same
-			# fix, kept consistent across both resampling families.
-			if (length(sub) > 0L && length(finite) / length(sub) < 0.5) {
-				return(list(ok = FALSE, reason = "subsampling_high_replicate_failure_rate"))
-			}
-			# Finite-population correction (2026-09-07): unlike m-out-of-n
-			# bootstrap (draws with replacement, no FPC needed), PRW
-			# subsampling draws b units without replacement from the n
-			# exchangeable units. Sampling without replacement shrinks the
-			# variance of the subsample statistic by a factor of
-			# approximately (1 - b/n) relative to the i.i.d./with-replacement
-			# case the sqrt(b)-scaling formula assumes, so the raw centered
-			# pivot is too narrow and Type-I error is inflated (confirmed via
-			# simulation: ~9.75% vs nominal 5% at b/n ~ 0.4). Dividing by
-			# sqrt(1 - b/n) restores the pivot to the with-replacement scale
-			# the shared CI/p-value machinery in
-			# inference_ext_exchangeable_resampling_units.R expects.
-			fpc = 1 / sqrt(max(1 - as.numeric(b) / as.numeric(unit_info$n_units), .Machine$double.eps))
-			pivot = list(
-				ok = TRUE,
-				reason = NA_character_,
-				est = est,
-				finite = finite,
-				centered_scaled = fpc * private$resampling_scaling_factor(b, scaling) * (finite - est),
-				b = as.integer(b),
-				n_units = unit_info$n_units,
-				scaling = scaling
-			)
-			private$set_cached_centered_resampling_pivot("subsampling", cache_key, pivot)
+			# v1.0.6-TODO-230 / 269: a ratio estimand with degenerate (NaN) or failed (NA) draws needs
+			# min_fraction_usable_samples of the B subsamples to be usable. Checked after the cache so a
+			# pivot built under one cap is judged under the cap of each call.
+			too_few_usable = edi_ratio_resampling_usable_fraction_failure(self, private, "subsampling",
+				n_total = pivot$n_draws %||% length(pivot$finite), n_usable = length(pivot$finite),
+				n_degenerate = pivot$n_degenerate %||% 0L, min_fraction = min_fraction_usable_samples)
+			if (!is.null(too_few_usable)) return(too_few_usable)
+			pivot
 		},
 		subsampling_sample_indices = function(b, subsampling_type = NULL){
 			unit_info = private$get_exchangeable_units(unit = "auto", resampling_type = subsampling_type)
@@ -407,9 +385,10 @@ InferenceExtPRWSubsampling = list(
 			private$estimate_bootstrap_worker(worker_state)
 		},
 		evaluate_subsampling_size = function(b, B, alpha, subsampling_type = NULL, scaling = "sqrt_n", show_progress = FALSE){
+			private$check_bootstrap_replicate_deadline("subsampling b selection")
 			unit_info = private$get_exchangeable_units(unit = "auto", resampling_type = subsampling_type)
 			b = private$resolve_resampling_size(b, unit_info$n_units, "b")
-			est = tryCatch(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L], error = function(e) NA_real_)
+			est = tryCatch(as.numeric(self$compute_estimate(estimate_only = TRUE))[1L], error = private$resampling_error_to_na)
 			if (!is.finite(est)) {
 				return(list(status = "nonestimable", dominant_failure_reason = "subsampling_original_estimate_unavailable", finite_fraction = 0, n_finite = 0L))
 			}

@@ -8,6 +8,23 @@
 #' left- or interval-censored data, this class dispatches instead to
 #' \code{interval::ictest(..., scores = "logrank1")} (Sun's-scores interval-censored
 #' generalization of the log-rank test) for both the point estimate and testing.
+#' The Bayesian bootstrap
+#' (\code{$compute_bayesian_bootstrap_confidence_interval()},
+#' \code{$compute_bayesian_bootstrap_two_sided_pval()} and
+#' \code{$approximate_bayesian_bootstrap_distribution_beta_hat_T()}) stops
+#' with an error on left- or interval-censored data, because \code{interval::ictest()} takes no case weights; use the
+#' nonparametric bootstrap there instead. On right-censored data it is
+#' unaffected.
+#'
+#' \strong{Small samples.} With unequal allocation (\code{prob_T = 0.2}, about
+#' 10 treated subjects at n = 50), the Wald test and interval for the
+#' martingale-residual difference rejected a true null 7.1\% of the time at a
+#' nominal 5\% level (intervals covered 92.9\%), with or without covariates. The
+#' excess is expected to shrink as n grows. With so few subjects in one arm, use
+#' a larger or more balanced sample, or a randomization test. Source: the first
+#' calibration campaign (2026-11-09-8c32d060; provisional, 1000 screening
+#' replicates per cell, Monte Carlo standard error about 0.007; measured at n =
+#' 50 only), \url{https://github.com/kapelner/EDI/tree/calibration-results}.
 #'
 #' @references Mantel, N. (1966). "Evaluation of survival data and two new
 #'   rank order statistics arising in its consideration." \emph{Cancer
@@ -25,6 +42,7 @@
 #'   left-/interval-censored path.
 #' @concept log-rank test
 #' @concept survival analysis
+#' @eval rd_small_sample_section("InferenceSurvivalLogRank")
 #' @export
 #' @examples
 #' set.seed(1)
@@ -54,11 +72,22 @@
 #'   verbose = FALSE
 #' )
 #' infer
+#' # the interval-censored path uses the interval package (Suggests)
+#' if (requireNamespace("interval", quietly = TRUE)) {
+#'   infer$compute_estimate()
+#'   infer$compute_asymp_log_rank_two_sided_pval_for_treatment_effect()
+#' }
 #'
 InferenceSurvivalLogRank = define_inference_class(
 	classname = "InferenceSurvivalLogRank",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -112,15 +141,19 @@ InferenceSurvivalLogRank = define_inference_class(
 		},
 		#' @description Computes a (1 - alpha)-level confidence interval based on the asymptotic
 		#' normality of the martingale-residual mean-difference estimate.
-		#' Falls back to bootstrap if the estimated standard error is unavailable.
+		#' When the estimated standard error is unavailable the interval is \code{NA},
+		#' with the reason recorded and an \code{edi_wald_unavailable_warning}; no
+		#' bootstrap interval is substituted (v1.0.6-TODO-380; call
+		#' \code{compute_bootstrap_confidence_interval()} for one).
 		#' @param alpha Significance level.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$compute_shared()
 			if (!is.finite(private$cached_values$s_beta_hat_T) || private$cached_values$s_beta_hat_T <= 0){
-				return(self$compute_bootstrap_confidence_interval(alpha = alpha))
+				# v1.0.6-TODO-380: was a bootstrap fallback; a Wald request gets Wald or NA.
+				return(edi_wald_unavailable_na(self, private, alpha = alpha))
 			}
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
 		},
@@ -131,17 +164,23 @@ InferenceSurvivalLogRank = define_inference_class(
 		#' @return  The approximate frequentist p-value
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$invert_ci_to_find_two_sided_pval_for_treatment_effect(delta = delta)
 		},
 		#' @description Computes the standard two-sided log-rank p-value for a zero treatment effect.
 		#'   Under left-/interval-censored data, this is \code{interval::ictest()}'s
 		#'   own p-value (TODO-7) rather than a re-derived chi-squared statistic.
+		#'   When the log-rank null variance (or the interval-censored p-value) is
+		#'   unavailable the p-value is \code{NA}, with the reason recorded under
+		#'   \code{procedure_failure_reason$rank_test} and an
+		#'   \code{edi_rank_test_unavailable_warning}; no bootstrap p-value is
+		#'   substituted (v1.0.6-TODO-417; call \code{compute_bootstrap_two_sided_pval()}
+		#'   for one).
 		#' @param delta Null treatment effect to test against. Only \code{0} is supported.
 		compute_asymp_log_rank_two_sided_pval_for_treatment_effect = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$compute_shared()
 			if (should_run_asserts()) {
@@ -149,13 +188,15 @@ InferenceSurvivalLogRank = define_inference_class(
 					stop("Testing non-zero delta is not yet implemented for InferenceSurvivalLogRank.")
 				}
 			}
+			# v1.0.6-TODO-417 (DECISION-v1.0.6-TODO-380d): both branches used to fall back
+			# to the bootstrap p-value; the asymptotic rank test is that test or NA.
 			if (isTRUE(private$has_general_censoring)) {
 				pv = private$cached_values$icen_pval
-				if (!is.finite(pv)) return(self$compute_bootstrap_two_sided_pval(delta = delta, na.rm = TRUE))
+				if (!is.finite(pv)) return(edi_rank_test_unavailable_na(self, private))
 				return(pv)
 			}
 			if (!is.finite(private$cached_values$logrank_var) || private$cached_values$logrank_var <= 0){
-				return(self$compute_bootstrap_two_sided_pval(delta = delta, na.rm = TRUE))
+				return(edi_rank_test_unavailable_na(self, private))
 			}
 			chisq_stat = private$cached_values$logrank_score ^ 2 / private$cached_values$logrank_var
 			stats::pchisq(chisq_stat, df = 1, lower.tail = FALSE)
@@ -193,37 +234,8 @@ InferenceSurvivalLogRank = define_inference_class(
 			)
 		},
 		weighted_logrank_mean_difference = function(row_weights){
-			keep = is.finite(private$y) & is.finite(private$dead) & is.finite(row_weights) & row_weights > 0
-			if (!any(keep)) return(NA_real_)
-			y = private$y[keep]
-			dead = private$dead[keep]
-			w = private$w[keep]
-			row_weights = as.numeric(row_weights[keep])
-			surv_obj = survival::Surv(y, dead)
-			cox_null = tryCatch(
-				# method = "breslow" to match fast_logrank_stats_cpp()'s cumulative hazard
-				# convention (d_all / risk_all per tied-time group, i.e. Nelson-Aalen);
-				# coxph()'s default "efron" tie-handling gives a genuinely different
-				# martingale residual under tied event times even for this null model
-				# (same fix as InferenceSurvivalGehanWilcox's weighted_peto_prentice_mean_difference()).
-				survival::coxph(surv_obj ~ 1, weights = row_weights, method = "breslow"),
-				error = function(e) NULL
-			)
-			if (is.null(cox_null)) return(NA_real_)
-			M = tryCatch(
-				as.numeric(stats::residuals(cox_null, type = "martingale")),
-				error = function(e) NULL
-			)
-			if (is.null(M) || length(M) != length(y) || !all(is.finite(M))) return(NA_real_)
-			idx_t = w == 1
-			idx_c = w == 0
-			if (!any(idx_t) || !any(idx_c)) return(NA_real_)
-			wt_t = row_weights[idx_t]
-			wt_c = row_weights[idx_c]
-			if (sum(wt_t) <= 0 || sum(wt_c) <= 0) return(NA_real_)
-			mean_t = sum(wt_t * M[idx_t]) / sum(wt_t)
-			mean_c = sum(wt_c * M[idx_c]) / sum(wt_c)
-			as.numeric(mean_t - mean_c)
+			# Shared with InferenceSurvivalGehanWilcox (v1.0.6-TODO-193).
+			survival_null_martingale_mean_difference(private$y, private$dead, private$w, row_weights, peto_prentice = FALSE)
 		},
 		# interval::ictest() dispatch for left-/interval-censored data (TODO-7,
 		# interval_censored_survival_response.md). Sun's-scores log-rank test
@@ -235,61 +247,20 @@ InferenceSurvivalLogRank = define_inference_class(
 		# empirically against a live ictest() call mixing all three shapes
 		# before writing this dispatch (same check TODO-6 did for icenReg).
 		compute_shared_icen = function(estimate_only = FALSE){
-			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
-			if (!is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			assert_interval_installed(class(self)[1L])
-			L = ifelse(is.na(private$y), private$y_L, private$y)
-			R = ifelse(is.na(private$y), private$y_R, private$y)
-			fit = tryCatch(
-				suppressWarnings(interval::ictest(L, R, private$w, scores = "logrank1")),
-				error = function(e) NULL
-			)
-			if (is.null(fit)) {
-				private$cached_values$beta_hat_T = NA_real_
-				if (estimate_only) return(invisible(NULL))
-				private$cached_values$s_beta_hat_T = NA_real_
-				private$cached_values$logrank_score = NA_real_
-				private$cached_values$logrank_var = NA_real_
-				private$cached_values$icen_pval = NA_real_
-				return(invisible(NULL))
-			}
-			beta_hat = as.numeric(fit$estimate)
-			private$cached_values$beta_hat_T = beta_hat
-			if (estimate_only) return(invisible(NULL))
-			z_stat = as.numeric(fit$statistic)
-			private$cached_values$s_beta_hat_T = if (is.finite(z_stat) && z_stat != 0) abs(beta_hat / z_stat) else NA_real_
-			private$cached_values$logrank_score = z_stat
-			private$cached_values$logrank_var = 1
-			private$cached_values$icen_pval = as.numeric(fit$p.value)
+			survival_ictest_compute_shared(private, class(self)[1L], estimate_only,
+				scores = "logrank1", score_key = "logrank_score", var_key = "logrank_var")
 		},
 		compute_shared = function(estimate_only = FALSE){
 			if (isTRUE(private$has_general_censoring)) {
 				return(private$compute_shared_icen(estimate_only = estimate_only))
 			}
-			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
-			if (!is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			logrank_stats = tryCatch(
-				fast_logrank_stats_cpp(
+			survival_fast_stats_compute_shared(private, estimate_only,
+				stats_fn = function() fast_logrank_stats_cpp(
 					w = as.integer(private$w),
 					y = as.numeric(private$y),
 					dead = as.integer(private$dead)
 				),
-				error = function(e) NULL
-			)
-			if (is.null(logrank_stats)){
-				private$cached_values$beta_hat_T = NA_real_
-			if (estimate_only) return(invisible(NULL))
-				private$cached_values$s_beta_hat_T = NA_real_
-				private$cached_values$logrank_score = NA_real_
-				private$cached_values$logrank_var = NA_real_
-				return(invisible(NULL))
-			}
-			private$cached_values$beta_hat_T = as.numeric(logrank_stats$beta_hat)
-			private$cached_values$s_beta_hat_T = as.numeric(logrank_stats$se_beta_hat)
-			private$cached_values$logrank_score = as.numeric(logrank_stats$score)
-			private$cached_values$logrank_var = as.numeric(logrank_stats$var_score)
+				score_key = "logrank_score", var_key = "logrank_var")
 		}
 	),
 	overrides = list(
@@ -307,3 +278,139 @@ InferenceSurvivalLogRank = define_inference_class(
 	),
 	metadata = list(likelihood_tier = "none")
 )
+
+# interval::ictest() turns a two-level group into character and orders the
+# groups by first appearance (unique()), so its two-sample estimate and Z are
+# "mean score of the arm that appears first minus the other arm". Which arm
+# comes first depends on row order, so on a bootstrap or randomization draw it
+# is random (v1.0.6-TODO-117). This returns +1 when the treatment arm came
+# first and -1 when control did, so multiplying fit$estimate and
+# fit$statistic by it gives treatment minus control. NA if the fit does not
+# name exactly the two arms 0/1.
+#' @keywords internal
+#' @noRd
+ictest_treatment_minus_control_sign = function(fit) {
+	g = names(fit$U)
+	if (length(g) != 2L) return(NA_real_)
+	g = ifelse(g == "TRUE", "1", ifelse(g == "FALSE", "0", g))
+	if (identical(g, c("1", "0"))) return(1)
+	if (identical(g, c("0", "1"))) return(-1)
+	NA_real_
+}
+
+# Shared by InferenceSurvivalLogRank and InferenceSurvivalGehanWilcox
+# (v1.0.6-TODO-193, code-duplication audit dup-47b3c5848e6a): the two classes
+# differ only in the ictest() score, the fused C++ kernel and the Peto-Prentice
+# weights, so a fix here (e.g. the v1.0.6-TODO-117/121 arm-sign fixes) lands in
+# both.
+
+# Weighted difference in mean null-model martingale residuals (treatment minus
+# control), the Bayesian-bootstrap re-estimate. coxph(method = "breslow") matches
+# the fused C++ kernels' cumulative hazard convention (d_all / risk_all per tied
+# time group, i.e. Nelson-Aalen); coxph()'s default "efron" tie handling gives a
+# genuinely different martingale residual under tied event times even for this
+# null model. peto_prentice = TRUE multiplies each residual by the overall KM
+# survival just before its time (the Gehan-Wilcoxon / rho = 1 weights).
+#' @keywords internal
+#' @noRd
+survival_null_martingale_mean_difference = function(y, dead, w, row_weights, peto_prentice = FALSE) {
+	keep = is.finite(y) & is.finite(dead) & is.finite(row_weights) & row_weights > 0
+	if (!any(keep)) return(NA_real_)
+	y = y[keep]
+	dead = dead[keep]
+	w = w[keep]
+	row_weights = as.numeric(row_weights[keep])
+	surv_obj = survival::Surv(y, dead)
+	cox_null = tryCatch(
+		survival::coxph(surv_obj ~ 1, weights = row_weights, method = "breslow"),
+		error = function(e) NULL
+	)
+	if (is.null(cox_null)) return(NA_real_)
+	M = tryCatch(
+		as.numeric(stats::residuals(cox_null, type = "martingale")),
+		error = function(e) NULL
+	)
+	if (is.null(M) || length(M) != length(y) || !all(is.finite(M))) return(NA_real_)
+	if (peto_prentice) {
+		km_all = tryCatch(
+			survival::survfit(surv_obj ~ 1, weights = row_weights),
+			error = function(e) NULL
+		)
+		if (is.null(km_all)) return(NA_real_)
+		idx = findInterval(y, km_all$time, left.open = TRUE)
+		peto_weights = c(1.0, km_all$surv)[idx + 1L]
+		M = peto_weights * M
+	}
+	idx_t = w == 1
+	idx_c = w == 0
+	if (!any(idx_t) || !any(idx_c)) return(NA_real_)
+	wt_t = row_weights[idx_t]
+	wt_c = row_weights[idx_c]
+	if (sum(wt_t) <= 0 || sum(wt_c) <= 0) return(NA_real_)
+	mean_t = sum(wt_t * M[idx_t]) / sum(wt_t)
+	mean_c = sum(wt_c * M[idx_c]) / sum(wt_c)
+	as.numeric(mean_t - mean_c)
+}
+
+# compute_shared_icen() body: interval::ictest() with the given scores on
+# left-/interval-censored data, cached into private$cached_values under the
+# class's score/variance keys. Exact rows (private$y non-NA) become a zero-width
+# [y, y] interval; censored rows use y_L/y_R directly (right-censored y_R = Inf
+# and left-censored y_L = 0 both fit the (L, R) shape ictest() expects).
+#' @keywords internal
+#' @noRd
+survival_ictest_compute_shared = function(private, class_name, estimate_only, scores, score_key, var_key) {
+	if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
+	if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
+	assert_interval_installed(class_name)
+	L = ifelse(is.na(private$y), private$y_L, private$y)
+	R = ifelse(is.na(private$y), private$y_R, private$y)
+	fit = tryCatch(
+		suppressWarnings(interval::ictest(L, R, private$w, scores = scores)),
+		error = function(e) NULL
+	)
+	if (is.null(fit)) {
+		private$cached_values$beta_hat_T = NA_real_
+		if (estimate_only) return(invisible(NULL))
+		private$cached_values$s_beta_hat_T = NA_real_
+		private$cached_values[[score_key]] = NA_real_
+		private$cached_values[[var_key]] = NA_real_
+		private$cached_values$icen_pval = NA_real_
+		return(invisible(NULL))
+	}
+	# ictest()'s estimate and Z are "first group minus second group", where the
+	# first group is whichever arm appears first in the data, not a fixed arm
+	# (v1.0.6-TODO-117, v1.0.6-TODO-121). Orient both as treatment minus control.
+	arm_sign = ictest_treatment_minus_control_sign(fit)
+	beta_hat = arm_sign * as.numeric(fit$estimate)
+	private$cached_values$beta_hat_T = beta_hat
+	if (estimate_only) return(invisible(NULL))
+	z_stat = arm_sign * as.numeric(fit$statistic)
+	private$cached_values$s_beta_hat_T = if (is.finite(z_stat) && z_stat != 0) abs(beta_hat / z_stat) else NA_real_
+	private$cached_values[[score_key]] = z_stat
+	private$cached_values[[var_key]] = 1
+	private$cached_values$icen_pval = as.numeric(fit$p.value)
+}
+
+# compute_shared() right-censored body: one fused C++ sweep (stats_fn() returns
+# beta_hat, se_beta_hat, score and var_score) cached into private$cached_values.
+#' @keywords internal
+#' @noRd
+survival_fast_stats_compute_shared = function(private, estimate_only, stats_fn, score_key, var_key) {
+	if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
+	if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
+	if (!is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
+	stats = tryCatch(stats_fn(), error = function(e) NULL)
+	if (is.null(stats)) {
+		private$cached_values$beta_hat_T = NA_real_
+		if (estimate_only) return(invisible(NULL))
+		private$cached_values$s_beta_hat_T = NA_real_
+		private$cached_values[[score_key]] = NA_real_
+		private$cached_values[[var_key]] = NA_real_
+		return(invisible(NULL))
+	}
+	private$cached_values$beta_hat_T = as.numeric(stats$beta_hat)
+	private$cached_values$s_beta_hat_T = as.numeric(stats$se_beta_hat)
+	private$cached_values[[score_key]] = as.numeric(stats$score)
+	private$cached_values[[var_key]] = as.numeric(stats$var_score)
+}

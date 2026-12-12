@@ -20,11 +20,19 @@ Fits the joint bivariate log-normal event/censoring
   \code{\link[EDI:InferenceSurvivalDepCensTransformRegr]{InferenceSurvivalDepCensTransformRegr}}
   for the model form.
 
-Recomputes the treatment estimate under subject/block-level
-  Bayesian-bootstrap weights, using \code{weighted_cox_bootstrap_surrogate_fit()}
-  — a fast weighted Cox-model surrogate fit — as an approximation to the
-  weighted joint dependent-censoring likelihood, rather than a full
-  weighted refit of the joint bivariate model.
+Reports the Bayesian-bootstrap weighted re-estimate as
+  unavailable for this model. The joint dependent-censoring likelihood
+  takes no observation weights, and the weighted Cox fit formerly used in
+  its place estimates a log hazard ratio under independent censoring, a
+  different quantity from this class's log time ratio (v1.0.6-TODO-326).
+
+Reports the Bayesian-bootstrap two-sided p-value as
+  unavailable for this model (see
+  \code{compute_estimate_with_bootstrap_weights()}).
+
+Reports the Bayesian-bootstrap confidence interval as
+  unavailable for this model (see
+  \code{compute_estimate_with_bootstrap_weights()}).
 
 Reports jackknife bias correction as unavailable for this
   model; leave-one-out bias correction is unstable for the
@@ -44,13 +52,16 @@ Reports randomization inference as unavailable for this
 
 Reports randomization confidence interval as unavailable for this model.
 
-Bootstrap confidence interval, validated for this model.
+Bootstrap confidence interval with numerical validation only;
+  finite bootstrap endpoints are never replaced by a Wald interval.
 
-Basic bootstrap confidence interval, validated for this model.
+Basic bootstrap confidence interval with numerical validation only.
 
-BCa bootstrap confidence interval, validated for this model.
+BCa bootstrap confidence interval with numerical validation only.
 
-Studentized bootstrap confidence interval, validated for this model.
+Studentized bootstrap interface. The dependent-censoring
+  fit has no replicate standard-error estimator, so this returns the
+  numerically validated basic-bootstrap interval.
 
 Reports the randomization distribution as unavailable for this model.
 
@@ -65,10 +76,17 @@ Two-sided Wald test of \eqn{H_0: \beta_T = \code{delta}} for
   for the shared Wald contract. Fits the model first if not already
   cached.
 
-Computes a score two-sided p-value, falling back to the asymptotic test when unavailable.
+Computes a score two-sided p-value. Returns \code{NA} when
+  the score test fails, or when it is implausibly small next to the Wald
+  p-value (score below 0.01 while Wald is above 0.05); that case is
+  recorded as a score procedure failure, and the Wald estimate, standard
+  error and \code{is_nonestimable()} are kept.
 
-Computes a likelihood-ratio confidence interval, reporting
-  unstable inversion failures as explicitly non-estimable.
+Computes a likelihood-ratio confidence interval. If the
+  inversion fails or is unstable, returns \code{NA} bounds and records a
+  likelihood-ratio procedure failure; the Wald estimate, standard error
+  and \code{is_nonestimable()} are kept (unless the Wald fit itself is
+  unusable).
 }
 \details{
 Source list for the dependent-censoring transformation survival component.

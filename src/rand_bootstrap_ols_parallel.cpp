@@ -43,19 +43,14 @@ NumericVector compute_rand_bootstrap_ols_parallel_cpp(
 	double* res_ptr = results_vec.data();
 	const bool use_parallel = should_parallelize_replicates(nsim, n * p * p, num_cores);
 
-	const bool has_noise = noise_mat.isNotNull();
+	// An empty (0-length) matrix, e.g. matrix(0, 0, 0), is Nullable::isNotNull() == TRUE
+	// but has no data: treat it as absent so noise_ptr[b * n + i] is never read OOB.
 	NumericMatrix noise_m;
-	const double* noise_ptr = nullptr;
-	if (has_noise) {
-		noise_m = NumericMatrix(noise_mat);
-		noise_ptr = noise_m.begin();
-	}
+	if (noise_mat.isNotNull()) noise_m = NumericMatrix(noise_mat);
+	const bool has_noise = noise_m.size() > 0;
+	const double* noise_ptr = has_noise ? noise_m.begin() : nullptr;
 
-#ifdef _OPENMP
-	if (use_parallel) omp_set_num_threads(num_cores);
-#endif
-
-#pragma omp parallel for schedule(static) if(use_parallel)
+#pragma omp parallel for schedule(static) if(use_parallel) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
 	for (int b = 0; b < nsim; ++b) {
 		const int* i_col = i_ptr + (size_t)b * n;
 		const int* w_col = w_ptr + (size_t)b * n;

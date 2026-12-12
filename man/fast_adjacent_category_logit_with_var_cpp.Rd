@@ -2,7 +2,7 @@
 % Please edit documentation in R/RcppExports.R
 \name{fast_adjacent_category_logit_with_var_cpp}
 \alias{fast_adjacent_category_logit_with_var_cpp}
-\title{Fast Adjacent-Category Logit with Variance (C++)}
+\title{Fast Adjacent-Category Logit Regression with Variance, Direct MLE (C++ Backend)}
 \usage{
 fast_adjacent_category_logit_with_var_cpp(
   X,
@@ -19,18 +19,15 @@ fast_adjacent_category_logit_with_var_cpp(
 )
 }
 \arguments{
-\item{X}{A numeric matrix of predictors.}
+\item{X}{A numeric matrix of predictors, \eqn{n \times p}, with \strong{no}
+intercept column (the model's cut-specific intercepts \eqn{\alpha_k} serve that
+role).}
 
-\item{y}{A numeric vector of responses (categorical).}
+\item{y}{A numeric vector of length \eqn{n} giving each subject's ordinal
+category; need not be pre-coded \code{1:K} (see Details for the rank-based
+remapping).}
 
-\item{maxit}{Maximum number of iterations.
-Fast Adjacent-Category Logit Regression with Variance, Direct MLE (C++ Backend)
-
-Fits the same adjacent-category logit model as
-\code{\link{fast_adjacent_category_logit_cpp}} (see that page for the model,
-category-coding/remapping, parameter layout, and optimizer contract, all shared
-unchanged here) and additionally computes the observed-information-based
-variance-covariance matrix of the fitted parameters.}
+\item{maxit}{Maximum number of optimizer iterations.}
 
 \item{tol}{Convergence tolerance.}
 
@@ -62,12 +59,18 @@ A list with all the components of
   \code{params}, \code{neg_loglik}, \code{converged}), plus \code{ssq_b_1}
   (equivalently \code{ssq_b_j}, the variance of the first covariate's
   coefficient), \code{vcov} (the full parameter variance-covariance matrix, or
-  \code{NULL} if not converged), and \code{fisher_information} (the full observed
+  \code{NULL} if not converged), \code{fisher_information} (the full observed
   information matrix at the fitted parameters, over all parameters regardless of
-  \code{fixed_idx}).
+  \code{fixed_idx}), and the optimizer diagnostics \code{num_iter},
+  \code{hit_iteration_cap}, \code{gradient_norm} and
+  \code{min_eigenvalue_information}.
 }
 \description{
-Adjacent-category logit model fitting with full variance-covariance matrix.
+Fits the same adjacent-category logit model as
+\code{\link{fast_adjacent_category_logit_cpp}} (see that page for the model,
+category-coding/remapping, parameter layout, and optimizer contract, all shared
+unchanged here) and additionally computes the observed-information-based
+variance-covariance matrix of the fitted parameters.
 }
 \details{
 \strong{Variance computation.} The observed Fisher information (the Hessian of the
@@ -90,8 +93,10 @@ than failing cleanly. \code{vcov} is only populated when \code{converged} is
 coefficient on the \strong{first} column of \code{X} — by the package's usual
 convention, the treatment-effect column — extracted directly from the free-parameter
 covariance block rather than requiring the caller to index into the full
-\code{vcov} matrix; it is \code{NA} if that coefficient was fixed
-(via \code{fixed_idx}) or if its estimated variance is non-finite or non-positive.
+\code{vcov} matrix; it is \code{NA} if \code{X} has no columns, if that
+coefficient was fixed (via \code{fixed_idx}), if the free-parameter covariance
+block is not all finite, or if its estimated variance is non-finite or
+non-positive.
 }
 \seealso{
 \code{\link{fast_adjacent_category_logit_cpp}} for the estimate-only

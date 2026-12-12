@@ -7,18 +7,97 @@
 Fits a non-parametric treatment-effect estimator for censored survival
 responses: the difference in \strong{restricted mean survival time} (RMST)
 between the treated and control arms, \eqn{\hat\mu_T(\tau) - \hat\mu_C(\tau)},
-where each arm's RMST is the area under its Kaplan-Meier survival curve up to
-a truncation horizon \eqn{\tau} (\eqn{\hat\mu(\tau) = \int_0^\tau \hat S(t)\,dt}),
-computed by trapezoidal integration of the step-function KM curve. The
+where both arms use the same truncation horizon \eqn{\tau}. By default
+\eqn{\tau} is the smaller of the two arms' maximum follow-up times; it can
+be fixed by the user (e.g. \code{tau = 36} for "RMST at 36 months") via the
+\code{tau} constructor argument. The horizon is set once, from the observed
+data (or the user's \code{tau}), and then held fixed in every randomization,
+randomization-bootstrap, bootstrap and jackknife draw; it is not recomputed
+from each draw's arms. A horizon recomputed per draw would depend on the
+assignment, so the null distribution would compare RMSTs over different
+horizons than the observed statistic and the randomization test could lose
+almost all its power. Prespecifying \code{tau} in the trial protocol (for
+example the planned follow-up) is still recommended: the default horizon is
+itself data-dependent. Each RMST is the area under its
+Kaplan-Meier survival curve up to that horizon
+(\eqn{\hat\mu(\tau) = \int_0^\tau \hat S(t)\,dt}),
+computed by exact integration of the step-function KM curve (a sum of rectangles). The
 standard error of the difference comes from the Greenwood-type variance of
 each arm's RMST, combined across the two (independent) arms via
 \code{get_restricted_mean_se_diff()}. When that standard error is
-unavailable or non-finite, \code{$compute_asymp_confidence_interval()} falls
-back to a nonparametric bootstrap interval rather than returning \code{NA}.
+unavailable or non-finite, \code{$compute_asymp_confidence_interval()} and
+\code{$compute_asymp_two_sided_pval()} return \code{NA}, with the reason
+recorded and an \code{edi_wald_unavailable_warning}; before EDI 1.0.6 they
+fell back to a nonparametric bootstrap (v1.0.6-TODO-380). On left- or
+interval-censored data, which have no analytic standard error, they return
+the nonparametric bootstrap interval and p-value.
 Randomization confidence intervals are not supported (the RMST-difference
 units are not commensurate with the randomization CI bisection algorithm's
-transformed-scale null search).
+transformed-scale null search). Randomization-bootstrap confidence intervals
+(every type) are refused for the same reason: they invert a log-time shift,
+so their bounds are for a log-time ratio. The randomization and
+randomization-bootstrap p-values at \eqn{\delta = 0} remain available.
+
+\strong{The standard error assumes independent arms.} The Greenwood-type
+variance treats the two arms as independent samples, which is correct for
+Bernoulli assignment and complete randomization (\code{DesignSeqOneByOneBernoulli},
+\code{DesignFixedBernoulli}, \code{DesignFixediBCRD},
+\code{DesignSeqOneByOneiBCRD}).
+Under every other design (blocking, stratified permuted blocks, matching,
+KK pairs, rerandomization, covariate-adaptive and other balancing designs) it
+ignores the balance the design enforces and is \strong{conservative}: Wald
+intervals over-cover and Wald p-values are too large. Randomization tests and
+bootstrap intervals that resample according to the design do not share this
+issue. Design-aware variances are planned.
+
+\strong{Left- or interval-censored data.} The survival curve then comes from
+a Turnbull NPMLE (\code{interval::icfit()}) rather than Kaplan-Meier. Exact
+events are folded in as degenerate intervals \eqn{[y, y]} (they are not
+dropped), right-censored subjects are \eqn{[y_L, \infty)}, and any row that
+cannot be used is excluded with a warning. Both arms are integrated to one
+shared horizon \eqn{\tau}: the user's \code{tau}, or by default the smaller
+of the two arms' largest finite observed endpoints. Within a Turnbull
+interval the curve is not identified; it is taken to step down at the
+interval's left endpoint. An arm with no events before \eqn{\tau} has RMST
+equal to \eqn{\tau}. The Bayesian bootstrap
+(\code{$compute_bayesian_bootstrap_confidence_interval()},
+\code{$compute_bayesian_bootstrap_two_sided_pval()} and
+\code{$approximate_bayesian_bootstrap_distribution_beta_hat_T()}) stops
+with an error on left- or interval-censored data, because \code{icfit()} has no weights argument; use the
+nonparametric bootstrap there instead. On right-censored data it is
+unaffected.
 }
+\section{Small-sample behaviour}{
+
+How fast the size (and coverage) error of each procedure is expected to vanish as the
+effective sample size \eqn{n_{eff}}{n_eff} grows, from EDI's convergence-rate registry
+(\code{inference_convergence_expectation()}). \emph{Exact} procedures are valid at every
+n by construction; the others are asymptotic, so a small-sample excess is expected, and
+its constant is not given by an order. The table is the expectation for a balanced
+complete-randomization design; it is not a measured size. Reference keys are explained
+under References.
+
+\tabular{lllllll}{\strong{Procedure} \tab \strong{Regime} \tab \strong{Error order} \tab \strong{Effective n} \tab \strong{Regularity} \tab \strong{Basis} \tab \strong{References} \cr
+\code{rand} \tab finite sample \tab exact \tab subjects \tab regular \tab theory \tab [Fisher1935], [LehmannRomano2005] \cr
+\code{wald} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{jackknife} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [ShaoTu1995] \cr
+\code{bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992] \cr
+\code{bayes_boot} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Rubin1981], [Lo1987] \cr
+\code{rand_bootstrap} \tab asymptotic \tab \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} \tab subjects \tab regular \tab assumed default \tab [Hall1992], [Kallus2018]}
+
+The point estimate's bias is of order \eqn{O(n_{eff}^{-1})}{O(n_eff^-1)} (assumed default: [CoxSnell1968]).
+
+Rows with basis \emph{assumed default}: the order shown is the procedure's rate in a
+regular parametric model, and the cited works establish it for that case only. EDI has not
+derived it for this class.
+
+Design-specific differences from the table:
+\itemize{
+\item On any design with unequal allocation (\code{prob_T} not 0.5), for \code{wald}, \code{jackknife}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the size of the smaller arm.
+\item On \code{DesignFixedBlockedCluster}, \code{DesignFixedCluster}, for \code{wald}, \code{jackknife}, \code{bootstrap}, \code{bayes_boot}, \code{rand_bootstrap}: the effective n is the number of clusters.
+}
+}
+
 \examples{
 \donttest{
 seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'survival')
@@ -40,6 +119,22 @@ Royston, P., and Parmar, M. K. B. (2013). "Restricted mean
   \emph{Journal of the American Statistical Association}, 53(282),
   457-481, \doi{10.2307/2281868}, for the underlying survival curve
   estimator each arm's RMST is integrated from.
+
+[Fisher1935] Fisher, R. A. (1935). \emph{The Design of Experiments}. Oliver and Boyd.
+
+[LehmannRomano2005] Lehmann, E. L., and Romano, J. P. (2005). \emph{Testing Statistical Hypotheses} (3rd ed.). Springer.
+
+[Hall1992] Hall, P. (1992). \emph{The Bootstrap and Edgeworth Expansion}. Springer.
+
+[ShaoTu1995] Shao, J., and Tu, D. (1995). \emph{The Jackknife and Bootstrap}. Springer.
+
+[Rubin1981] Rubin, D. B. (1981). "The Bayesian Bootstrap." \emph{The Annals of Statistics}, 9(1), 130-134.
+
+[Lo1987] Lo, A. Y. (1987). "A Large Sample Study of the Bayesian Bootstrap." \emph{The Annals of Statistics}, 15(1), 360-375.
+
+[Kallus2018] Kallus, N. (2018). "Optimal a priori balance in the design of controlled experiments." \emph{Journal of the Royal Statistical Society: Series B}, 80(1), 85-112. Section 5 ("Algorithms for inference"), Algorithm 4.
+
+[CoxSnell1968] Cox, D. R., and Snell, E. J. (1968). "A General Definition of Residuals." \emph{Journal of the Royal Statistical Society: Series B}, 30(2), 248-265 (discussion 265-275).
 }
 \concept{RMST}
 \concept{restricted mean survival time}
@@ -61,20 +156,26 @@ Royston, P., and Parmar, M. K. B. (2013). "Restricted mean
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -97,7 +198,8 @@ Royston, P., and Parmar, M. K. B. (2013). "Restricted mean
   des_obj,
   model_formula = NULL,
   verbose = FALSE,
-  smart_cold_start_default = NULL
+  smart_cold_start_default = NULL,
+  tau = NULL
 )}
     \if{html}{\out{</div>}}
   }
@@ -111,6 +213,19 @@ reused. If a formula is provided, a new design matrix is constructed from the
 design's imputed covariates.}
       \item{\code{verbose}}{If TRUE, print additional information.}
       \item{\code{smart_cold_start_default}}{Whether to use smart cold start values by default.}
+      \item{\code{tau}}{Optional user-chosen restriction horizon \eqn{\tau} (a single finite
+positive number, on the response's time scale). If \code{NULL} (default) the
+shared horizon is the smaller of the two arms' maximum follow-up times in the
+observed data. Users may prespecify \code{tau} (recommended, e.g. the protocol's
+planned follow-up); a prespecified horizon does not depend on the data at all.
+If given, \eqn{\tau} must not exceed that smaller maximum (the KM curve is not
+identified past an arm's last observation). Either way, the point estimate, Greenwood
+standard error, Bayesian/nonparametric bootstrap, jackknife, randomization and
+randomization-bootstrap paths all use this same \eqn{\tau}, fixed at construction
+and never recomputed from a draw's arms. In a resample whose smaller arm maximum
+falls below \eqn{\tau}, the smaller maximum is used for that resample. For
+left-/interval-censored data the Turnbull step function is integrated exactly up
+to \eqn{\tau}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -170,8 +285,11 @@ design's imputed covariates.}
   Computes a \eqn{1-\alpha} level Wald confidence interval for
   the RMST-difference treatment effect \eqn{\hat\mu_T(\tau) -
   \hat\mu_C(\tau)}, using its Greenwood-based standard error (see class
-  documentation). Falls back to a nonparametric bootstrap interval if
-  that standard error is unavailable or non-finite.
+  documentation). \code{NA} (reason recorded, with an
+  \code{edi_wald_unavailable_warning}) if that standard error is
+  unavailable or non-finite; no bootstrap is substituted
+  (v1.0.6-TODO-380). On left- or interval-censored data, which have no
+  analytic standard error, the nonparametric bootstrap interval.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceSurvivalRestrictedMeanDiff$compute_asymp_confidence_interval(
@@ -200,8 +318,10 @@ interval is 1 - \code{alpha}. The default is 0.05.}
   \mu_T(\tau) - \mu_C(\tau) = 0} (only \code{delta = 0} is currently
   supported; a non-zero null raises an error), using the RMST-difference
   estimate and its Greenwood-based standard error — see class
-  documentation. Falls back to a nonparametric bootstrap p-value if that
-  standard error is unavailable.
+  documentation. \code{NA} (reason recorded, with an
+  \code{edi_wald_unavailable_warning}) if that standard error is
+  unavailable (v1.0.6-TODO-380); the nonparametric bootstrap p-value on
+  left- or interval-censored data.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{InferenceSurvivalRestrictedMeanDiff$compute_asymp_two_sided_pval(delta = 0)}

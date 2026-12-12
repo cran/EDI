@@ -11,6 +11,9 @@ vignette: >
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
 ```
 
+This cookbook is part of EDI (Experimental Design and Inference), an R package for
+randomized experimental designs with inference matched to the design and response type.
+
 One complete, runnable script: design a two-arm experiment with a
 continuous outcome, assign treatment, record responses, and run every
 matched inference procedure. Every chunk executes when the vignette is
@@ -31,14 +34,12 @@ The pattern is always the same four steps:
 
 ## Setup and a simulated population
 
-EDI is not on CRAN yet, so `install.packages("EDI")` fails — install the
-prebuilt binaries from R-universe instead (fallback: straight from GitHub;
-the R package is the `R/EDI` subdirectory). Not evaluated here: the
+EDI is on [CRAN](https://CRAN.R-project.org/package=EDI). Not evaluated here: the
 vignette builds inside an already-installed package.
 
 ```{r install, eval = FALSE, purl = FALSE}
-install.packages("EDI", repos = c("https://kapelner.r-universe.dev", "https://cloud.r-project.org"))
-# or: remotes::install_github("kapelner/EDI", subdir = "R/EDI")
+install.packages("EDI")
+# or the development version: remotes::install_github("kapelner/EDI", subdir = "R/EDI")
 ```
 
 ```{r setup}
@@ -99,11 +100,15 @@ inf$compute_rand_two_sided_pval(r = 200, show_progress = FALSE)
 ```
 
 Bootstrap intervals resample subjects (the design's own resampling
-structure — rows here; matched pairs for matched designs):
+structure — rows here; matched pairs for matched designs). The default
+interval type is BCa, which needs about B = 501 draws or more: with fewer, its
+adjusted tails fall on the edge of the bootstrap sample and the interval is
+`NA` with a warning. B = 501 takes well under a second here; if you need a
+small B, pass `type = "percentile"` instead.
 
 ```{r ols-boot}
 inf$set_seed(1)
-inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 200, show_progress = FALSE)
+inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 501, show_progress = FALSE)
 ```
 
 ## Everything at once: `InferenceSuite`
@@ -148,15 +153,15 @@ for (i in seq_len(n)) {
 }
 ```
 
-The matched inference class for this design, `InferenceContinKKOLSIVWC`,
-combines a within-pair estimate with the reservoir's estimate (inverse-
-variance weighted). Note the nonparametric bootstrap is **not** offered on
+The matched inference class for this design, `InferenceContinKKOLSOneLik`,
+fits one stacked OLS regression over the matched-pair differences and the
+reservoir subjects, so both contribute to a single likelihood. Note the nonparametric bootstrap is **not** offered on
 sequential designs whose assignment depends on earlier subjects (row
 resampling would not replicate the design); the randomization test, which
 replays the design's actual mechanism, is the right tool here.
 
 ```{r seq-inference}
-inf_seq = InferenceContinKKOLSIVWC$new(des_seq, verbose = FALSE)
+inf_seq = InferenceContinKKOLSOneLik$new(des_seq, verbose = FALSE)
 inf_seq$num_cores = 1L
 inf_seq$compute_estimate()
 inf_seq$compute_asymp_confidence_interval(alpha = 0.05)
@@ -171,5 +176,6 @@ inf_seq$compute_rand_two_sided_pval(r = 200, show_progress = FALSE)
 - How the estimates were validated: `vignette("validation-evidence")`.
 - Seeds, RNG streams, and parallel reproducibility:
   `vignette("reproducibility")`.
-- Power and operating characteristics for a planned design:
-  `SimulationFramework` (see its reference page's `\donttest{}` example).
+- Power and sample size for a planned design:
+  [Planning a Study](https://kapelner.github.io/EDI/articles/planning-a-study.html)
+  and `SimulationFramework`.

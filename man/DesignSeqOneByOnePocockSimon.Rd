@@ -27,10 +27,10 @@ distance or matched-pair structure.
 
 \strong{Level bookkeeping.} \code{private$ensure_factor_metadata()} maintains a
 mapping from each observed level of each \code{strata_cols} column to a row index
-in \code{private$counts} (an (total levels across all covariates) x 2 matrix of
+in \code{private$counts} (a (total levels across all covariates) x 2 matrix of
 running treated/control counts), growing both the level map and \code{counts} as
 new levels are encountered; missing values are treated as their own level
-(\code{"NA"}).
+(distinct from a literal category named \code{"NA"}).
 
 \strong{Non-resampling bootstrap.} \code{draw_bootstrap_indices()} always performs a
 plain i.i.d. nonparametric bootstrap over subjects (\code{sample_int_replace_cpp()}),
@@ -46,7 +46,7 @@ seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = factor(1, level
 Pocock, S. J., and Simon, R. (1975). "Sequential treatment assignment
   with balancing for prognostic factors in the controlled clinical trial."
   \emph{Biometrics}, 31(1), 103-115, \doi{10.2307/2529712}. See also
-  \href{https://en.wikipedia.org/wiki/Minimisation_(clinical_trials)}{minimisation
+  \href{https://en.wikipedia.org/wiki/Minimisation_(clinical_trials)}{minimization
   (clinical trials)} for orientation.
 }
 \section{Super classes}{
@@ -64,6 +64,7 @@ Pocock, S. J., and Simon, R. (1975). "Sequential treatment assignment
 <ul>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject'><code>DesignSeqOneByOne$add_one_subject()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-add_one_subject_to_experiment_and_assign'><code>DesignSeqOneByOne$add_one_subject_to_experiment_and_assign()</code></a></li>
+  <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-draw_ws_according_to_design'><code>DesignSeqOneByOne$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/DesignSeqOneByOne.html#method-DesignSeqOneByOne-print_current_subject_assignment'><code>DesignSeqOneByOne$print_current_subject_assignment()</code></a></li>
 </ul>
 </details>
@@ -79,7 +80,6 @@ Pocock, S. J., and Simon, R. (1975). "Sequential treatment assignment
   <li><a href='../../EDI/html/Design.html#method-Design-assert_fixed_sample'><code>Design$assert_fixed_sample()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-capabilities'><code>Design$capabilities()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-check_experiment_completed'><code>Design$check_experiment_completed()</code></a></li>
-  <li><a href='../../EDI/html/Design.html#method-Design-draw_ws_according_to_design'><code>Design$draw_ws_according_to_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-duplicate'><code>Design$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X'><code>Design$get_X()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-get_X_imp'><code>Design$get_X_imp()</code></a></li>
@@ -128,6 +128,8 @@ Pocock, S. J., and Simon, R. (1975). "Sequential treatment assignment
   Initialize a Pocock and Simon (1975) minimization sequential
   experimental design (see class documentation for the exact imbalance
   criterion and assignment rule).
+  There is no \code{prob_T} argument: allocation is always 1:1
+  (\code{prob_T = 0.5}) because the imbalance score targets equal arms.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{DesignSeqOneByOnePocockSimon$new(
@@ -135,7 +137,6 @@ Pocock, S. J., and Simon, R. (1975). "Sequential treatment assignment
   weights = NULL,
   p_best = 0.8,
   response_type,
-  prob_T = 0.5,
   include_is_missing_as_a_new_feature = TRUE,
   n = NULL,
   verbose = FALSE,
@@ -160,8 +161,6 @@ assigned with probability \code{1 - p_best}. Defaults to 0.8 (an 80/20
 biased coin favoring the balancing arm, rather than a fully deterministic
 minimization rule).}
       \item{\code{response_type}}{The data type of response values.}
-      \item{\code{prob_T}}{The probability of the treatment assignment used only when
-the two arms' imbalance is exactly tied (see class documentation).}
       \item{\code{include_is_missing_as_a_new_feature}}{Flag for missingness indicators.}
       \item{\code{n}}{The sample size.}
       \item{\code{verbose}}{Flag for verbosity.}

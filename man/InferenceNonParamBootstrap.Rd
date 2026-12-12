@@ -61,6 +61,23 @@ This implements the same minimum-volatility idea used in PTE's
   scan admissible intermediate sizes and choose a stable region of the
   target statistic rather than assuming one exponent is uniformly optimal.
 }
+\section{Minimum B for BCa confidence intervals}{
+
+\code{type = "bca"} needs a large enough B. The BCa-adjusted tail probabilities
+must stay more than two order statistics from the ends of the bootstrap
+distribution; with the default two-sided \code{alpha = 0.05} and B of about 100
+the nominal tail holds only about 2.5 order statistics, so the interval is
+frequently \code{NA} (reason \code{"bootstrap_bca_adjustment_on_boundary"}, reported once per
+object per type by an \code{edi_bootstrap_bca_boundary_warning}). Use B of 501
+or more for \code{"bca"}, or \code{type = "percentile"} for small B. The same
+guidance applies to \code{compute_bayesian_bootstrap_confidence_interval(type = "bca")}.
+This small-B guard is deliberate: it is not relaxed, and EDI does not silently
+substitute a percentile interval. When it trips the interval is returned as
+\code{c(NA, NA)} (with the warning above) and counts as an invalid interval;
+EDI's coverage calibration fails a CI method that returns an invalid interval
+in more than 5\% of attempts, which BCa at small B can exceed.
+}
+
 \section{Design-specific validity caveats for the nonparametric bootstrap}{
 
 Nonparametric bootstrap methods are not supported for \code{DesignSeqOneByOne}
@@ -169,7 +186,7 @@ Politis, D. N., Romano, J. P., and Wolf, M. (1999).
 }
 \keyword{internal}
 \section{Super classes}{
-\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{InferenceNonParamBootstrap}
+\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceResamplingCore]{InferenceResamplingCore}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{InferenceNonParamBootstrap}
 }
 \section{Methods}{
 \subsection{Public methods}{
@@ -206,6 +223,7 @@ Politis, D. N., Romano, J. P., and Wolf, M. (1999).
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -215,15 +233,20 @@ Politis, D. N., Romano, J. P., and Wolf, M. (1999).
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -319,7 +342,8 @@ distribution and converts back to the full-sample scale using
   show_progress = TRUE,
   min_number_usable_samples = 5L,
   bootstrap_type = NULL,
-  scaling = "sqrt_n"
+  scaling = "sqrt_n",
+  min_fraction_usable_samples = 0.8
 )}
     \if{html}{\out{</div>}}
   }
@@ -339,12 +363,28 @@ displayed.}
 estimates required after filtering. Default 5.}
       \item{\code{bootstrap_type}}{Optional empirical-resampling scheme.}
       \item{\code{scaling}}{Scaling sequence for centered m-out-of-n pivots.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B}
+resamples that must be usable, for a ratio estimand
+(\code{InferenceIncidLogRegr}, \code{InferenceIncidKKGEE},
+\code{InferenceIncidModifiedPoisson}, \code{InferenceIncidLogBinomial},
+\code{InferenceCountPoisson}). A draw is unusable when it is degenerate (a
+treatment arm with no events; on the logit scale also only events; for a
+count a zero total; or a separated logistic fit) or its fit fails. Below this
+fraction the method returns \code{NA} with reason
+\code{"m_out_of_n_too_few_usable_draws_fraction"} and one
+\code{edi_procedure_na_warning}; otherwise it uses the usable draws only.
+Default 0.8 (v1.0.6-TODO-230): degenerate draws concentrate in the data sets
+with an extreme estimate, so a stricter cap returns \code{NA} on many data
+sets a test should reject. Lower it (down to 0) to keep more data sets, raise
+it to return \code{NA} sooner. Other classes ignore it and keep their fixed
+rule (at least half of the resamples finite).}
     }
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    A numeric two-sided p-value, or \code{NA_real_} if the path is
-  non-estimable.
+    A numeric two-sided p-value, or \code{NA_real_} if the procedure
+  fails (recorded as a failure of this procedure only; the Wald estimate
+  and standard error are kept).
   }
 }
 
@@ -363,7 +403,8 @@ estimates required after filtering. Default 5.}
   show_progress = TRUE,
   min_number_usable_samples = 5L,
   bootstrap_type = NULL,
-  scaling = "sqrt_n"
+  scaling = "sqrt_n",
+  min_fraction_usable_samples = 0.8
 )}
     \if{html}{\out{</div>}}
   }
@@ -384,12 +425,29 @@ displayed.}
 estimates required after filtering. Default 5.}
       \item{\code{bootstrap_type}}{Optional empirical-resampling scheme.}
       \item{\code{scaling}}{Scaling sequence for centered m-out-of-n pivots.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B}
+resamples that must be usable, for a ratio estimand
+(\code{InferenceIncidLogRegr}, \code{InferenceIncidKKGEE},
+\code{InferenceIncidModifiedPoisson}, \code{InferenceIncidLogBinomial},
+\code{InferenceCountPoisson}). A draw is unusable when it is degenerate (a
+treatment arm with no events; on the logit scale also only events; for a
+count a zero total; or a separated logistic fit) or its fit fails. Below this
+fraction the method returns \code{NA} with reason
+\code{"m_out_of_n_too_few_usable_draws_fraction"} and one
+\code{edi_procedure_na_warning}; otherwise it uses the usable draws only.
+Default 0.8 (v1.0.6-TODO-230): degenerate draws concentrate in the data sets
+with an extreme estimate, so a stricter cap returns \code{NA} on many data
+sets a test should reject. Lower it (down to 0) to keep more data sets, raise
+it to return \code{NA} sooner. Other classes ignore it and keep their fixed
+rule (at least half of the resamples finite).}
     }
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
     A length-2 numeric confidence interval, or
-  \code{c(NA_real_, NA_real_)} if the path is non-estimable.
+  \code{c(NA_real_, NA_real_)} if the procedure fails (recorded as a
+  failure of this procedure only; the Wald estimate and standard error are
+  kept).
   }
 }
 
@@ -506,7 +564,8 @@ distribution and converts back to the full-sample scale using
   show_progress = TRUE,
   min_number_usable_samples = 5L,
   subsampling_type = NULL,
-  scaling = "sqrt_n"
+  scaling = "sqrt_n",
+  min_fraction_usable_samples = 0.8
 )}
     \if{html}{\out{</div>}}
   }
@@ -526,12 +585,28 @@ displayed.}
 estimates required after filtering. Default 5.}
       \item{\code{subsampling_type}}{Optional empirical-resampling scheme.}
       \item{\code{scaling}}{Scaling sequence for centered subsampling pivots.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B}
+subsamples that must be usable, for a ratio estimand
+(\code{InferenceIncidLogRegr}, \code{InferenceIncidKKGEE},
+\code{InferenceIncidModifiedPoisson}, \code{InferenceIncidLogBinomial},
+\code{InferenceCountPoisson}). A draw is unusable when it is degenerate (a
+treatment arm with no events; on the logit scale also only events; for a
+count a zero total; or a separated logistic fit) or its fit fails. Below this
+fraction the method returns \code{NA} with reason
+\code{"subsampling_too_few_usable_draws_fraction"} and one
+\code{edi_procedure_na_warning}; otherwise it uses the usable draws only.
+Default 0.8 (v1.0.6-TODO-230): degenerate draws concentrate in the data sets
+with an extreme estimate, so a stricter cap returns \code{NA} on many data
+sets a test should reject. Lower it (down to 0) to keep more data sets, raise
+it to return \code{NA} sooner. Other classes ignore it and keep their fixed
+rule (at least half of the subsamples finite).}
     }
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    A numeric two-sided p-value, or \code{NA_real_} if the path is
-  non-estimable.
+    A numeric two-sided p-value, or \code{NA_real_} if the procedure
+  fails (recorded as a failure of this procedure only; the Wald estimate
+  and standard error are kept).
   }
 }
 
@@ -550,7 +625,8 @@ estimates required after filtering. Default 5.}
   show_progress = TRUE,
   min_number_usable_samples = 5L,
   subsampling_type = NULL,
-  scaling = "sqrt_n"
+  scaling = "sqrt_n",
+  min_fraction_usable_samples = 0.8
 )}
     \if{html}{\out{</div>}}
   }
@@ -571,12 +647,29 @@ displayed.}
 estimates required after filtering. Default 5.}
       \item{\code{subsampling_type}}{Optional empirical-resampling scheme.}
       \item{\code{scaling}}{Scaling sequence for centered subsampling pivots.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B}
+subsamples that must be usable, for a ratio estimand
+(\code{InferenceIncidLogRegr}, \code{InferenceIncidKKGEE},
+\code{InferenceIncidModifiedPoisson}, \code{InferenceIncidLogBinomial},
+\code{InferenceCountPoisson}). A draw is unusable when it is degenerate (a
+treatment arm with no events; on the logit scale also only events; for a
+count a zero total; or a separated logistic fit) or its fit fails. Below this
+fraction the method returns \code{NA} with reason
+\code{"subsampling_too_few_usable_draws_fraction"} and one
+\code{edi_procedure_na_warning}; otherwise it uses the usable draws only.
+Default 0.8 (v1.0.6-TODO-230): degenerate draws concentrate in the data sets
+with an extreme estimate, so a stricter cap returns \code{NA} on many data
+sets a test should reject. Lower it (down to 0) to keep more data sets, raise
+it to return \code{NA} sooner. Other classes ignore it and keep their fixed
+rule (at least half of the subsamples finite).}
     }
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
     A length-2 numeric confidence interval, or
-  \code{c(NA_real_, NA_real_)} if the path is non-estimable.
+  \code{c(NA_real_, NA_real_)} if the procedure fails (recorded as a
+  failure of this procedure only; the Wald estimate and standard error are
+  kept).
   }
 }
 
@@ -714,8 +807,10 @@ values. Runs serially. Default \code{FALSE}.}
     as \code{"within_blocks"}.}
   \item{\code{"within_blocks"}}{Only legal for blocking-style designs that support
     block-aware bootstrap resampling:
-    \code{DesignFixedBlocking}, \code{DesignFixedOptimalBlocks},
-    \code{DesignSeqOneByOneSPBR}, and \code{DesignFixedBlockedCluster}.
+    \code{DesignFixedBlocking}, \code{DesignFixedOptimalBlocks}, and
+    \code{DesignFixedBlockedCluster}. (\code{DesignSeqOneByOneSPBR} is a
+    \code{DesignSeqOneByOne} subclass, so the nonparametric bootstrap is not
+    supported on it at all; see the class documentation.)
     Resamples observational units within each observed block/stratum. For blocked
     cluster designs this means resampling clusters within strata.}
   \item{\code{"resample_blocks"}}{Only legal for the same blocking-style designs as
@@ -752,7 +847,8 @@ Any non-\code{NULL} value is rejected for designs outside that blocking family.}
   type = NULL,
   na.rm = FALSE,
   show_progress = TRUE,
-  min_number_usable_samples = 5L
+  min_number_usable_samples = 5L,
+  min_fraction_usable_samples = 0.95
 )}
     \if{html}{\out{</div>}}
   }
@@ -762,7 +858,7 @@ Any non-\code{NULL} value is rejected for designs outside that blocking family.}
       \item{\code{delta}}{Null hypothesis value. Default 0.}
       \item{\code{B}}{Number of bootstrap samples. Default 501.}
       \item{\code{type}}{Bootstrap p-value type. Supported values are
-\code{"percentile"} (default), \code{"symmetric"}, \code{"studentized"},
+\code{"percentile"}, \code{"symmetric"}, \code{"studentized"},
 \code{"bootstrap-t"}, and \code{"bca"}.
 \code{"percentile"}: shifts the bootstrap distribution to be centred at
 \code{delta} and counts the two-tail proportion (Hall 1992).
@@ -787,11 +883,39 @@ standard error, giving O(n^\{-1\}) error versus O(n^\{-1/2\}) for the percentile
 method (Hall 1992; Davidson & MacKinnon 1999).
 \code{"bca"}: bias-corrected and accelerated p-value via closed-form CI
 inversion using the jackknife acceleration and bias-correction constants;
-second-order accurate (Efron 1987; Efron & Tibshirani 1993).}
-      \item{\code{na.rm}}{Remove non-finite bootstrap replicates. Default FALSE.}
+second-order accurate (Efron 1987; Efron & Tibshirani 1993). When \code{delta}
+lies outside every BCa interval (outside the range of the bootstrap draws, or past
+the acceleration's turning point) the p-value is the floor \eqn{2/B} that the other
+types also report, not \code{NA}. It is \code{NA} only when the BCa adjustment
+itself is degenerate: on the order-statistic boundary (one
+\code{edi_bootstrap_bca_boundary_warning} per object) or with an unstable bias
+correction or acceleration (one \code{edi_bootstrap_bca_unstable_warning} per
+object); use \code{type = "percentile"} then. It is also \code{NA} when the jackknife
+behind the acceleration (automatic unit: blocks, clusters, matched sets or subjects)
+has fewer than 5 deletion units (reason
+\code{"bootstrap_bca_jackknife_too_few_deletion_units"}, the same minimum as
+\code{compute_jackknife_std_error()}) or fewer than 2 finite replicates (reason
+\code{"bootstrap_bca_jackknife_unavailable"}), with one
+\code{edi_procedure_na_warning}.}
+      \item{\code{na.rm}}{Remove non-finite bootstrap replicates. Default FALSE, in which case a
+single non-finite replicate makes the p-value \code{NA} (with a once-per-object warning of class
+\code{edi_bootstrap_nonfinite_na_warning} saying how many replicates were non-finite). The
+confidence-interval method always drops non-finite replicates, so it can be finite
+when this p-value is \code{NA}; \code{na.rm = TRUE} drops them here too, subject to
+\code{min_number_usable_samples} and \code{min_fraction_usable_samples}.}
       \item{\code{show_progress}}{A flag indicating whether a progress bar should be displayed.}
       \item{\code{min_number_usable_samples}}{Minimum number of finite bootstrap samples
 required after filtering. Default 5. Must be less than or equal to \code{B}.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that must
+be finite when \code{na.rm = TRUE} (for the studentized types: a finite estimate and a
+positive finite standard error). A number in \eqn{[0, 1]}; default \code{0.95}, which
+mirrors the 5\% cap on invalid intervals that EDI's coverage calibration applies to
+confidence intervals. Below it the p-value is \code{NA} with the recorded reason
+\code{"bootstrap_too_few_valid_replicates_fraction"} and one
+\code{edi_procedure_na_warning} (silent inside an outer resampling operation), so a
+p-value is never formed from the few resamples on which the estimator happened to
+work. \code{0} turns the check off; \code{1} requires every replicate. Ignored when
+\code{na.rm = FALSE}, which already returns \code{NA} on any non-finite replicate.}
     }
     \if{html}{\out{</div>}}
   }
@@ -823,7 +947,8 @@ required after filtering. Default 5. Must be less than or equal to \code{B}.}
   \subsection{Arguments}{
     \if{html}{\out{<div class="arguments">}}
     \describe{
-      \item{\code{alpha}}{The confidence level 1 - \code{alpha}. Default 0.05.}
+      \item{\code{alpha}}{The significance level; the interval has confidence level
+1 - \code{alpha}. Default 0.05.}
       \item{\code{B}}{Number of bootstrap samples. Default 501.}
       \item{\code{type}}{Bootstrap CI type. Supported values are
 \code{"percentile"}, \code{"basic"}, \code{"studentized"},
@@ -839,7 +964,25 @@ possibly skewed bootstrap distribution --- strictly worse than \code{"percentile
 \code{"basic"} for shape-adaptivity, and strictly worse than
 \code{"symmetric-percentile-t"} for accuracy, since studentizing (not the
 absolute-value pooling) is what buys the \eqn{O(n^\{-1\})} improvement.
-\code{"symmetric-percentile-t"} is the CI-worthy symmetric variant.}
+\code{"symmetric-percentile-t"} is the CI-worthy symmetric variant.
+\strong{Minimum B for \code{"bca"}:} the BCa adjusted tail probabilities must stay
+more than two order statistics (2/(B + 1)) inside the sample range, so at small B
+the interval is \code{NA} (reason \code{"bootstrap_bca_adjustment_on_boundary"}, with
+one \code{edi_bootstrap_bca_boundary_warning} per object). B of about 501 or more is
+recommended for \code{"bca"}; at B of about 100 it is NA for many datasets. Use
+\code{type = "percentile"} when a small B is needed. The BCa interval is also
+\code{NA} when the bias correction or acceleration is unstable (\eqn{|z_0| > 2.5},
+i.e. the estimate lies in the far tail of the bootstrap draws, \eqn{|a| > 1}, either
+not finite, or a (near) zero BCa denominator; reason
+\code{"bootstrap_bca_unstable_bias_or_acceleration"}), with one
+\code{edi_bootstrap_bca_unstable_warning} per object; a larger B does not help there,
+use \code{type = "percentile"}. \strong{Minimum units for \code{"bca"}:} the
+acceleration comes from the jackknife on the design's automatic unit (blocks,
+clusters, matched sets or subjects); with fewer than 5 deletion units (the same
+minimum as \code{compute_jackknife_std_error()}) the interval is \code{NA} (reason
+\code{"bootstrap_bca_jackknife_too_few_deletion_units"}; with fewer than 2 finite
+replicates, \code{"bootstrap_bca_jackknife_unavailable"}) with one
+\code{edi_procedure_na_warning}. Each such \code{NA} raises only that one warning.}
       \item{\code{na.rm}}{Remove non-finite bootstrap replicates.
 Default TRUE. Non-finite replicates are always removed internally.}
       \item{\code{show_progress}}{Show progress bar.}

@@ -7,7 +7,7 @@
 // Parameter vector: [beta_cond(p_cond), beta_zi(p_zi), log_theta]
 //   mu  = exp(eta_cond),  pi = sigmoid(eta_zi),  theta = exp(log_theta)
 //
-// Analytic gradient; analytic Hessian.
+// Analytic gradient; numerical Hessian (numerical_hessian).
 
 #ifdef EDI_CORE_ONLY
 #include "_helper_functions_core.h"
@@ -681,6 +681,7 @@ LikelihoodFitResult fast_zinb_internal(const Eigen::Ref<const Eigen::MatrixXd>& 
                                        std::optional<Eigen::MatrixXd> warm_start_fisher_info = std::nullopt) {
     ZeroInflatedNegBin obj(y_vec, Xc, Xz);
     int n_par = Xc.cols() + Xz.cols() + 1;
+    require_square_matrix(warm_start_fisher_info, n_par, "warm_start_fisher_info");
     Eigen::VectorXd par = Eigen::VectorXd::Zero(n_par);
 
     if (warm_start_params.has_value()) {
@@ -756,9 +757,59 @@ LikelihoodFitResult fast_zinb_internal(const Eigen::Ref<const Eigen::MatrixXd>& 
     return fit;
 }
 
+// TODO-4 ZINB note (release_v1_0_5.md, 2026-10-22): when the free information
+// block is exactly singular because the zero-inflation block is unidentified
+// (e.g. zi intercept and zi treatment columns exactly collinear: zi only in one
+// arm), invert_free_information() correctly rejects it, but the COUNT-model
+// standard errors are still estimable and equal pscl's. This returns the
+// symmetric pseudo-inverse of the information (eigenvalues with
+// |lambda| <= rel_tol * max|lambda| dropped) with every row/column of a
+// coordinate that loads on the dropped (null) eigenvectors set to NaN: a
+// coordinate e_i orthogonal to the null space is an estimable function, so its
+// covariance is the same under any generalized inverse, whereas the
+// pseudo-inverse would otherwise return a finite but meaningless (min-norm)
+// variance for a genuinely non-identified coordinate (e.g. a duplicated
+// column). `null_load_tol` is on the squared loading sum_k u_k[i]^2.
+static inline Eigen::MatrixXd identified_pseudo_inverse_free_information(
+        const Eigen::MatrixXd& info,
+        double rel_tol = 1e-10,
+        double null_load_tol = 1e-6) {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    if (info.rows() != info.cols() || info.rows() == 0 || !info.allFinite()) {
+        return Eigen::MatrixXd::Constant(info.rows(), info.cols(), nan);
+    }
+    const int m = static_cast<int>(info.rows());
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(0.5 * (info + info.transpose()));
+    if (es.info() != Eigen::Success) {
+        return Eigen::MatrixXd::Constant(m, m, nan);
+    }
+    const Eigen::VectorXd evals = es.eigenvalues();
+    const double max_abs = evals.cwiseAbs().maxCoeff();
+    if (!(max_abs > 0.0)) return Eigen::MatrixXd::Constant(m, m, nan);
+    Eigen::VectorXd inv_evals = Eigen::VectorXd::Zero(m);
+    Eigen::VectorXd null_load = Eigen::VectorXd::Zero(m);
+    for (int k = 0; k < m; ++k) {
+        if (std::abs(evals[k]) > rel_tol * max_abs) {
+            inv_evals[k] = 1.0 / evals[k];
+        } else {
+            null_load += es.eigenvectors().col(k).cwiseAbs2();
+        }
+    }
+    Eigen::MatrixXd pinv = es.eigenvectors() * inv_evals.asDiagonal() * es.eigenvectors().transpose();
+    pinv = (0.5 * (pinv + pinv.transpose())).eval();
+    for (int i = 0; i < m; ++i) {
+        if (null_load[i] > null_load_tol) {
+            pinv.row(i).setConstant(nan);
+            pinv.col(i).setConstant(nan);
+        }
+    }
+    return pinv;
+}
+
 // Portable (EDI_CORE_ONLY-safe) sibling of fast_zinb_cpp below: fits via
 // fast_zinb_internal, then always takes the extra
-// ZeroInflatedNegBin::hessian(params) call, inverted into vcov, returning
+// ZeroInflatedNegBin::hessian(params) call, guarded against a singular or
+// non-finite free block and inverted into vcov, returning
 // edi::ResultMap directly instead of going through
 // make_uniform_likelihood_fit_result's Rcpp::List (that helper lives in the
 // Rcpp-only _helper_functions.h), so a separate Python binding translation
@@ -795,12 +846,17 @@ edi::ResultMap fast_zinb_with_var_internal(const Eigen::Ref<const Eigen::MatrixX
     information_spec = zinb_zi_information_spec(
         information_spec, (int)Xc.cols(), (int)Xz.cols(), fit.zero_inflation_at_boundary);
     Eigen::MatrixXd H_free = subset_matrix(hess, information_spec.free_idx, information_spec.free_idx);
-    Eigen::MatrixXd cov_free = H_free.inverse();
+    bool information_invertible = false;
+    Eigen::MatrixXd cov_free = invert_free_information(H_free, information_invertible);
+    // information_invertible stays FALSE (the guard is correct); only the
+    // identified (estimable) coordinates get a finite covariance.
+    if (!information_invertible) cov_free = identified_pseudo_inverse_free_information(H_free);
     Eigen::MatrixXd vcov = expand_free_covariance(n_par, information_spec, cov_free, true);
 
-    return edi::ResultMap()
-        .set("params", fit.params)
+    edi::ResultMap out;
+    out.set("params", fit.params)
         .set("vcov", vcov)
+        .set("information_invertible", information_invertible)
         .set("converged", fit.converged)
         .set("neg_ll", fit.value)
         .set("fisher_information", hess)
@@ -811,6 +867,18 @@ edi::ResultMap fast_zinb_with_var_internal(const Eigen::Ref<const Eigen::MatrixX
             .set("dispersion_at_poisson_boundary", fit.dispersion_at_poisson_boundary)
             .set("zero_inflation_at_boundary", fit.zero_inflation_at_boundary)
             .set("reduced_model", fit.reduced_model);
+    // Same labels, same branches as the R-facing fast_zinb_cpp() below, so a
+    // caller of either binding reads the returned covariance the same way.
+    // Left unset when the information block is invertible away from a
+    // boundary, which is the ordinary observed-information covariance.
+    if (!information_invertible) {
+        out.set("covariance_type", std::string("pseudo_inverse_identified_coordinates"));
+    } else if (fit.dispersion_at_poisson_boundary || fit.zero_inflation_at_boundary) {
+        out.set("covariance_type", std::string(fit.zero_inflation_at_boundary
+            ? "observed_conditional_on_zero_inflation_boundary"
+            : "observed_conditional_on_poisson_boundary"));
+    }
+    return out;
 }
 
 #ifndef EDI_CORE_ONLY
@@ -828,7 +896,10 @@ edi::ResultMap fast_zinb_with_var_internal(const Eigen::Ref<const Eigen::MatrixX
 //' @param smart_cold_start Logical. If TRUE, use a heuristic initial guess.
 //' @param warm_start_fisher_info Optional initial Fisher Information matrix.
 //' @param estimate_only Logical. If TRUE, skip variance computation and return only coefficients.
-//' @return A list containing coefficients and convergence status.
+//' @return A list containing coefficients, convergence status, and, when
+//'   \code{estimate_only = FALSE}, \code{information_invertible}. A singular or
+//'   non-finite free information block sets that field to \code{FALSE} and
+//'   returns a \code{NaN} free-parameter covariance block.
 //' @export
 //' @keywords internal
 // [[Rcpp::export]]
@@ -895,17 +966,30 @@ List fast_zinb_cpp(const Eigen::Map<Eigen::MatrixXd>& X, const Eigen::Map<Eigen:
     // likelihood_score(obj, params) already negates the raw grad the L-BFGS objective fills
     // (gradient of neg_loglik) to return the true (+loglik) score -- do not negate again here.
     Rcpp::List out = make_uniform_likelihood_fit_result(fit.params, fit.value, fit.converged, score, hess, false);
-    if (fit.dispersion_at_poisson_boundary || fit.zero_inflation_at_boundary) {
-        FixedParamSpec fixed_spec = make_fixed_param_spec(
-            p_cond + p_zi + 1,
-            nullable_to_optional<Eigen::VectorXi>(fixed_idx),
-            nullable_to_optional<Eigen::VectorXd>(fixed_values));
-        FixedParamSpec information_spec = negbin_information_spec(
-            fixed_spec, p_cond + p_zi, fit.dispersion_at_poisson_boundary);
-        information_spec = zinb_zi_information_spec(
-            information_spec, p_cond, p_zi, fit.zero_inflation_at_boundary);
-        Eigen::MatrixXd information_free = subset_matrix(
-            hess, information_spec.free_idx, information_spec.free_idx);
+    FixedParamSpec fixed_spec = make_fixed_param_spec(
+        p_cond + p_zi + 1,
+        nullable_to_optional<Eigen::VectorXi>(fixed_idx),
+        nullable_to_optional<Eigen::VectorXd>(fixed_values));
+    FixedParamSpec information_spec = negbin_information_spec(
+        fixed_spec, p_cond + p_zi, fit.dispersion_at_poisson_boundary);
+    information_spec = zinb_zi_information_spec(
+        information_spec, p_cond, p_zi, fit.zero_inflation_at_boundary);
+    Eigen::MatrixXd information_free = subset_matrix(
+        hess, information_spec.free_idx, information_spec.free_idx);
+    bool information_invertible = false;
+    Eigen::MatrixXd guarded_covariance = invert_free_information(
+        information_free, information_invertible);
+    if (!information_invertible) {
+        // Singular block: keep information_invertible = FALSE but return the
+        // pseudo-inverse covariance for identified coordinates (NaN elsewhere).
+        guarded_covariance = identified_pseudo_inverse_free_information(information_free);
+        out["vcov"] = expand_free_covariance(
+            p_cond + p_zi + 1, information_spec, guarded_covariance, true);
+        out["covariance_type"] = "pseudo_inverse_identified_coordinates";
+    } else if (fit.dispersion_at_poisson_boundary || fit.zero_inflation_at_boundary) {
+        // Keep the existing covariance calculation on accepted fits. The
+        // helper above is deliberately only the accept/reject gate here, so
+        // this R-facing path remains numerically unchanged when invertible.
         out["vcov"] = expand_free_covariance(
             p_cond + p_zi + 1, information_spec,
             covariance_from_information(information_free), true);
@@ -913,6 +997,7 @@ List fast_zinb_cpp(const Eigen::Map<Eigen::MatrixXd>& X, const Eigen::Map<Eigen:
             ? "observed_conditional_on_zero_inflation_boundary"
             : "observed_conditional_on_poisson_boundary";
     }
+    out["information_invertible"] = information_invertible;
     out["dispersion_at_poisson_boundary"] = fit.dispersion_at_poisson_boundary;
     out["zero_inflation_at_boundary"] = fit.zero_inflation_at_boundary;
     out["reduced_model"] = fit.reduced_model;

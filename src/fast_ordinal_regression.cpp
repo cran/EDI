@@ -8,6 +8,8 @@
 #include <RcppEigen.h>
 #endif
 #include "ordinal_fixed_link_helpers.h"
+#include "fast_ordinal_regression_internal.h"
+#include "ordinal_scale_guard.h"
 #include <algorithm>
 #include <vector>
 #include <optional>
@@ -138,16 +140,16 @@ Eigen::MatrixXd get_ordinal_regression_hessian_cpp(const Rcpp::NumericMatrix& X,
 edi::ResultMap fast_ordinal_regression_internal(
     const Eigen::Ref<const Eigen::MatrixXd>& X,
     const Eigen::Ref<const Eigen::VectorXd>& y,
-    std::optional<Eigen::VectorXd> weights = std::nullopt,
-    std::optional<Eigen::VectorXd> warm_start_params = std::nullopt,
-    bool smart_cold_start = true,
-    int maxit = 100,
-    double tol = 1e-6,
-    std::optional<Eigen::VectorXi> fixed_idx = std::nullopt,
-    std::optional<Eigen::VectorXd> fixed_values = std::nullopt,
-    std::string optimization_alg = "lbfgs",
-    std::optional<Eigen::MatrixXd> warm_start_fisher_info = std::nullopt,
-    bool estimate_only = false
+    std::optional<Eigen::VectorXd> weights,
+    std::optional<Eigen::VectorXd> warm_start_params,
+    bool smart_cold_start,
+    int maxit,
+    double tol,
+    std::optional<Eigen::VectorXi> fixed_idx,
+    std::optional<Eigen::VectorXd> fixed_values,
+    std::string optimization_alg,
+    std::optional<Eigen::MatrixXd> warm_start_fisher_info,
+    bool estimate_only
 ) {
     if (weights.has_value() && weights->size() != X.rows())
         throw std::invalid_argument("weights must have length equal to nrow(X)");
@@ -159,6 +161,8 @@ edi::ResultMap fast_ordinal_regression_internal(
     int K = (int)OrdinalRegression::init_levels(y).size();
     int n_alpha = K - 1;
     int n_params = n_alpha + p;
+
+    require_square_matrix(warm_start_fisher_info, n_params, "warm_start_fisher_info");
 
     VectorXd params(n_params);
     FixedParamSpec fixed_spec = make_fixed_param_spec(n_params, fixed_idx, fixed_values);
@@ -197,6 +201,8 @@ edi::ResultMap fast_ordinal_regression_internal(
 
     LikelihoodFitResult fit = optimize_fixed_likelihood(model, params, fixed_spec, maxit, tol, optimization_alg, "lbfgs", 0, h_ptr);
     params = fit.params;
+    if (fit.converged && ordinal_covariates_badly_scaled(X) &&
+        !ordinal_newton_decrement_ok(model, fit.params, fixed_spec, tol)) fit.converged = false;
 
     if (estimate_only) {
         return edi::ResultMap()
@@ -225,7 +231,6 @@ edi::ResultMap fast_ordinal_regression_internal(
         .set("gradient_norm", fit.gradient_norm)
         .set("min_eigenvalue_information", fit.min_eigenvalue_information)
         .set("observed_information", H)
-        .set("fisher_information", H)
         .set("information", H)
         .set("information_type", std::string("observed"));
 
@@ -247,7 +252,7 @@ edi::ResultMap fast_ordinal_regression_internal(
 }
 
 #ifndef EDI_CORE_ONLY
-// Simple solver using Newton-Raphson as we have a small number of parameters (usually)
+// Simple solver using L-BFGS by default (optimization_alg) as we have a small number of parameters (usually)
 //' Fast Cumulative Ordinal Regression with a Logit Link, i.e. Proportional-Odds
 //' Regression (C++)
 //'
@@ -286,7 +291,7 @@ edi::ResultMap fast_ordinal_regression_internal(
 //' (default \code{"lbfgs"}) for up to \code{maxit} iterations or until the
 //' parameter/gradient change falls below \code{tol}.
 //'
-//' @param X A numeric matrix of predictors (no intercept column needed; see Details).
+//' @param X A numeric matrix of predictors (no intercept column needed; see the description).
 //' @param y A numeric vector of ordinal responses; only the rank order of distinct
 //'   values matters, not their numeric coding.
 //' @param warm_start_params Optional starting values for \eqn{[\alpha, \beta]}. If provided, \code{smart_cold_start} is ignored.
@@ -304,10 +309,10 @@ edi::ResultMap fast_ordinal_regression_internal(
 //'
 //' @return A list with components \code{b} (the \eqn{\beta} coefficients), \code{alpha}
 //'   (the \eqn{K-1} category thresholds), \code{params} (the concatenated
-//'   \eqn{[\alpha, \beta]} vector), \code{n_params}, \code{converged}, and \code{iterations};
+//'   \eqn{[\alpha, \beta]} vector), \code{n_params}, \code{converged}, and \code{num_iter};
 //'   when \code{estimate_only = FALSE} (the default), additionally \code{neg_loglik},
-//'   \code{observed_information}/\code{fisher_information}/\code{information} (all the same
-//'   observed-information matrix), \code{information_type} (always \code{"observed"}),
+//'   \code{observed_information}/\code{information} (both the same
+//'   observed-information matrix; no expected-information field is returned), \code{information_type} (always \code{"observed"}),
 //'   \code{ssq_b_j} (the variance of \code{b[1]}, i.e. the coefficient on \code{X}'s first
 //'   column — conventionally the treatment effect, since \code{X} carries no separate
 //'   intercept column here), and \code{vcov} (the full parameter covariance matrix) — the
@@ -368,11 +373,13 @@ List fast_ordinal_regression_cpp(const Rcpp::NumericMatrix& X, const Rcpp::Numer
 //' @param warm_start_fisher_info Optional initial curvature (Fisher/observed information) matrix.
 //'
 //' @return A list with components \code{b}, \code{alpha}, \code{params}, \code{n_params},
-//'   \code{converged}, \code{iterations}, \code{neg_loglik},
-//'   \code{observed_information}/\code{fisher_information}/\code{information} (all the same
-//'   observed-information matrix), \code{information_type} (\code{"observed"}),
-//'   \code{ssq_b_j} (the variance of \code{b[1]}), and \code{vcov} — the latter two are
-//'   \code{NA}/omitted if the free-parameter information matrix is not invertible.
+//'   \code{converged}, \code{num_iter}, \code{hit_iteration_cap}, \code{gradient_norm},
+//'   \code{min_eigenvalue_information}, \code{neg_loglik},
+//'   \code{observed_information}/\code{information} (both the same
+//'   observed-information matrix; no expected-information field is returned), \code{information_type} (\code{"observed"}),
+//'   \code{ssq_b_j} (the variance of \code{b[1]}), and \code{vcov} — if the
+//'   free-parameter information matrix is not invertible, \code{ssq_b_j} is \code{NaN}
+//'   and \code{vcov} is \code{NULL}.
 //' @seealso \code{\link{fast_ordinal_regression_cpp}} for the unweighted variant and the
 //'   full model documentation.
 //' @export
@@ -430,9 +437,9 @@ List fast_ordinal_regression_weighted_cpp(const Rcpp::NumericMatrix& X, const Rc
 //' @param warm_start_fisher_info Optional initial curvature (Fisher/observed information) matrix.
 //'
 //' @return A list with components \code{b}, \code{alpha}, \code{params}, \code{n_params},
-//'   \code{converged}, \code{iterations}, \code{neg_loglik},
-//'   \code{observed_information}/\code{fisher_information}/\code{information} (all the same
-//'   observed-information matrix), \code{information_type} (\code{"observed"}),
+//'   \code{converged}, \code{num_iter}, \code{neg_loglik},
+//'   \code{observed_information}/\code{information} (both the same
+//'   observed-information matrix; no expected-information field is returned), \code{information_type} (\code{"observed"}),
 //'   \code{ssq_b_j} (the variance of \code{b[1]}, i.e. the coefficient on \code{X}'s first
 //'   column — conventionally the treatment effect), and \code{vcov} — the latter two are
 //'   \code{NA}/omitted if the free-parameter information matrix is not invertible.
@@ -854,8 +861,9 @@ List expand_continuation_ratio_data_cpp(const Rcpp::IntegerVector& y, const Rcpp
 //' @return A list with components \code{y} (stacked 0/1 binary outcome), \code{w}
 //'   (stacked covariate, passed through unchanged), and \code{strata} (stacked
 //'   combined stratum-by-cut ID); all three are integer vectors of the same,
-//'   generally-longer-than-\eqn{n} length (each subject contributes 0, 1, or 2
-//'   stacked rows depending on their observed category).
+//'   generally-longer-than-\eqn{n} length (for \code{K >= 2}, each subject with
+//'   \code{y} in \code{1:K} contributes 1 stacked row at an extreme level and 2
+//'   otherwise; an out-of-range \code{y} contributes none).
 //' @seealso \code{expand_continuation_ratio_data_cpp()} for the analogous expansion
 //'   used by continuation-ratio ordinal models.
 //'   \href{https://en.wikipedia.org/wiki/Ordinal_regression}{Ordinal regression} for

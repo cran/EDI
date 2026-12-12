@@ -1,10 +1,26 @@
 # Internal environment for the EDI package to store global state
 edi_env = new.env(parent = emptyenv())
 
+# Cached once during package load.  The fallback keeps source-only/test
+# contexts working when .onLoad() has not run yet.
+edi_package_version = function(){
+  if (is.null(edi_env$package_version)) {
+    edi_env$package_version = as.character(utils::packageVersion("EDI"))
+  }
+  edi_env$package_version
+}
+
 # .wgt__ is a data.table/formula column name used via non-standard evaluation
 # (e.g. `weights = .wgt__` inside a formula-fitting call), not a real object;
 # R CMD check's static analysis can't see that, so it must be declared here.
-utils::globalVariables(".wgt__")
+# .cluster__ is the same pattern: weighted_weibull_bootstrap_surrogate_fit()
+# passes `cluster = .cluster__` to survival::survreg(), which resolves that
+# bare symbol against its own `data = dat` argument (dat$.cluster__) via NSE.
+# `id` is the same pattern: .kk_rank_regr_aftsrr_seeded() passes `id = id` to
+# aftgee::aftsrr(), which resolves it as the cluster column dat$id.
+# `wt__` likewise: the Bayesian-bootstrap case-weight column passed as `weights = wt__`
+# (v1.0.6-TODO-217), resolved by aftgee::aftsrr() against `data = dat`.
+utils::globalVariables(c(".wgt__", ".cluster__", "id", "wt__"))
 
 # `i`, `j`, `tvar`, `y`, `w` are ompr MILP modeling-DSL symbols used via NSE
 # inside `ompr::add_variable()`/`ompr::add_constraint()`/`ompr::sum_expr()`
@@ -275,7 +291,69 @@ kk_pair_and_reservoir_bootstrap_weights = function(private_env, row_weights) {
   )
 }
 
-weighted_cox_bootstrap_surrogate_fit = function(time, dead, X, row_weights, strata = NULL, cluster = NULL, warm_start_beta = NULL) {
+# v1.0.6-TODO-217: helpers for the weighted (Bayesian-bootstrap) replicate of a KK
+# inverse-variance-weighted compound (IVWC) estimator. A replicate must be the same
+# estimator as compute_estimate() (v1.0.6-TODO-132 rule): refit each half under the
+# draw's weights, take each half's variance from that weighted fit, and pool them
+# with the same inverse-variance rule and the same one-half fallbacks.
+kk_ivwc_pool_halves = function(beta_m, ssq_m, beta_r, ssq_r) {
+  m_ok = length(beta_m) == 1L && length(ssq_m) == 1L && is.finite(beta_m) && is.finite(ssq_m) && ssq_m > 0
+  r_ok = length(beta_r) == 1L && length(ssq_r) == 1L && is.finite(beta_r) && is.finite(ssq_r) && ssq_r > 0
+  if (m_ok && r_ok) {
+    w_star = ssq_r / (ssq_r + ssq_m)
+    return(list(beta = w_star * beta_m + (1 - w_star) * beta_r, ssq = ssq_m * ssq_r / (ssq_m + ssq_r)))
+  }
+  if (m_ok) return(list(beta = beta_m, ssq = ssq_m))
+  if (r_ok) return(list(beta = beta_r, ssq = ssq_r))
+  list(beta = NA_real_, ssq = NA_real_)
+}
+
+# Weighted Cox fit of one KK half over a ladder of design-matrix candidates (treatment
+# first). Returns list(beta, ssq) for the first usable candidate, else NULL. `strata`
+# gives a stratified fit (pair strata); `cluster` gives the robust (Lin-Wei / LWA)
+# variance. The weighted partial likelihood is survival::coxph(weights = ) with
+# ties = "breslow", the same tie rule as the unweighted C++ fitter
+# (fast_coxph_regression.cpp: each tied set shares one risk-set denominator).
+# v1.0.6-TODO-271: this used coxph()'s default Efron ties before, so on tied data
+# the replicates fit a different partial likelihood from the estimate.
+kk_ivwc_weighted_cox_half = function(time, dead, X_candidates, row_weights, strata = NULL, cluster = NULL, max_abs = 1e4) {
+  if (!length(time) || sum(dead[is.finite(row_weights) & row_weights > 0]) == 0) return(NULL)
+  for (X_fit in X_candidates) {
+    X_fit = as.matrix(X_fit)
+    colnames(X_fit)[1L] = "treatment"
+    fit = tryCatch(
+      weighted_cox_bootstrap_surrogate_fit(time, dead, X_fit, row_weights, strata = strata, cluster = cluster),
+      error = function(e) NULL
+    )
+    if (is.null(fit)) next
+    j = match("treatment", names(fit$coefficients))
+    # coxph() switches to the robust variance whenever case weights are not all
+    # integers; the unclustered halves of these classes use the model-based
+    # (information) variance, so read naive.var for them.
+    V = if (is.null(cluster) && !is.null(fit$fit$naive.var)) fit$fit$naive.var else fit$fit$var
+    v = tryCatch(as.numeric(V[j, j]), error = function(e) NA_real_)
+    beta = as.numeric(fit$beta_hat)
+    if (!is.finite(beta) || abs(beta) > max_abs) next
+    if (length(v) != 1L || !is.finite(v) || v <= 0 || sqrt(v) > max_abs) next
+    return(list(beta = beta, ssq = v))
+  }
+  NULL
+}
+
+# Row weights of the current Bayesian-bootstrap draw, carried in w_info by the KK
+# compound dispatchers (they also need pair- and reservoir-level summaries).
+kk_ivwc_row_weights = function(w_info, n) {
+  rw = w_info$row_weights
+  if (is.null(rw) || length(rw) != n) stop("KK IVWC weighted refit: row weights are missing.", call. = FALSE)
+  as.numeric(rw)
+}
+
+# `ties` defaults to "breslow", the rule of every EDI Cox point estimate (C++
+# fitter and the pinned R fallbacks), so a weighted replicate fits the same
+# partial likelihood as the estimate it resamples (v1.0.6-TODO-271). The
+# package-wide ties choice is v1.1.0-TODO-61.
+weighted_cox_bootstrap_surrogate_fit = function(time, dead, X, row_weights, strata = NULL, cluster = NULL, warm_start_beta = NULL, ties = "breslow") {
+  ties = match.arg(ties, c("breslow", "efron"))
   X = as.matrix(X)
   row_weights = as.numeric(row_weights)
   ok = is.finite(time) & is.finite(dead) & is.finite(row_weights) & row_weights > 0
@@ -311,7 +389,8 @@ weighted_cox_bootstrap_surrogate_fit = function(time, dead, X, row_weights, stra
     args = list(
       formula = stats::as.formula(paste0("survival::Surv(.time__, .dead__) ~ ", paste(rhs_terms, collapse = " + "))),
       data = dat,
-      weights = dat$.wgt__
+      weights = dat$.wgt__,
+      ties = ties
     )
     if (!is.null(init)) args$init = init
     tryCatch(
@@ -319,7 +398,36 @@ weighted_cox_bootstrap_surrogate_fit = function(time, dead, X, row_weights, stra
       error = function(e) NULL
     )
   }
-  fit = tryCatch(
+  # Interim fast path (bayesian_bootstrap_performance.md TODO-6.1): for the
+  # unstratified, unclustered fit call survival::coxph.fit() directly on the
+  # prebuilt matrix. This skips the per-draw formula/model-frame build and the
+  # unused concordance computation; it is the same partial likelihood (same
+  # `ties`) with the same default control as survival::coxph(). Any error,
+  # missing or non-finite treatment coefficient falls through to the original
+  # formula path below.
+  fit = NULL
+  if (is.null(strata) && is.null(cluster)) {
+    fit = tryCatch(
+      suppressWarnings(survival::coxph.fit(
+        x = X_fit,
+        y = survival::Surv(as.numeric(time[ok]), as.numeric(dead[ok])),
+        strata = NULL, offset = NULL,
+        init = if (is.null(cox_init)) rep(0, ncol(X_fit)) else cox_init,
+        control = survival::coxph.control(),
+        weights = as.numeric(row_weights[ok]),
+        method = ties,
+        rownames = NULL
+      )),
+      error = function(e) NULL
+    )
+    fast_coef = if (is.null(fit)) NULL else fit$coefficients
+    if (is.null(fast_coef) || is.null(names(fast_coef)) ||
+        !("treatment" %in% names(fast_coef)) ||
+        !is.finite(fast_coef[["treatment"]])) {
+      fit = NULL
+    }
+  }
+  if (is.null(fit)) fit = tryCatch(
     fit_cox(cox_init),
     error = function(e) NULL
   )
@@ -358,13 +466,25 @@ weighted_weibull_bootstrap_surrogate_fit = function(time, dead, X, row_weights, 
   fit_survreg = function(init = NULL) {
     tryCatch(
       suppressWarnings(
-        survival::survreg(
-          stats::as.formula(paste0("survival::Surv(.time__, .dead__) ~ ", paste(rhs_terms, collapse = " + "))),
-          data = dat,
-          weights = .wgt__,
-          dist = "weibull",
-          init = init
-        )
+        if (is.null(cluster)) {
+          survival::survreg(
+            stats::as.formula(paste0("survival::Surv(.time__, .dead__) ~ ", paste(rhs_terms, collapse = " + "))),
+            data = dat,
+            weights = .wgt__,
+            dist = "weibull",
+            init = init
+          )
+        } else {
+          survival::survreg(
+            stats::as.formula(paste0("survival::Surv(.time__, .dead__) ~ ", paste(rhs_terms, collapse = " + "))),
+            data = dat,
+            weights = .wgt__,
+            dist = "weibull",
+            init = init,
+            robust = TRUE,
+            cluster = .cluster__
+          )
+        }
       ),
       error = function(e) NULL
     )
@@ -376,7 +496,14 @@ weighted_weibull_bootstrap_surrogate_fit = function(time, dead, X, row_weights, 
   coef_vec = tryCatch(stats::coef(fit), error = function(e) NULL)
   beta_hat = if (!is.null(coef_vec) && ("treatment" %in% names(coef_vec))) as.numeric(coef_vec[["treatment"]]) else NA_real_
   if (!is.finite(beta_hat)) return(NULL)
-  list(beta_hat = beta_hat, coefficients = coef_vec, fit = fit)
+  vcov_mat = tryCatch(stats::vcov(fit), error = function(e) NULL)
+  se = if (!is.null(vcov_mat) && "treatment" %in% rownames(vcov_mat)) {
+    sqrt(as.numeric(vcov_mat["treatment", "treatment"]))
+  } else {
+    NA_real_
+  }
+  if (!is.finite(se) || se <= 0) se = NA_real_
+  list(beta_hat = beta_hat, se = se, coefficients = coef_vec, fit = fit)
 }
 
 # Creates a fork cluster and caps OMP/BLAS threads on each worker to 1.
@@ -453,7 +580,7 @@ make_configured_fork_cluster = function(n_cores) {
 # hangs forever inside a C-level condition-variable wait. Reproduced with
 # mirai 2.7.2 / nanonext 1.10.1 by no-op'ing mirai:::launch_daemon and
 # calling daemons(2); see CI runs 33437466317/33476039617/33521614693 and
-# .github/scripts/test-hang-watchdog.sh, whose gdb captures showed exactly
+# scripts/test-hang-watchdog.sh, whose gdb captures showed exactly
 # this state (main thread futex-parked, zero daemon processes alive).
 # The URL form skips that wait entirely: set up the listener
 # (non-blocking), launch the daemons fire-and-forget, then poll the
@@ -461,6 +588,7 @@ make_configured_fork_cluster = function(n_cores) {
 # half-time, and error out loudly rather than ever hang.
 start_mirai_daemons_bounded = function(n, total_timeout_secs = 90) {
   n = as.integer(n)
+  edi_env$mirai_pool_target = NULL
   # dispatcher = FALSE deliberately: the mirai 2.x dispatcher is a
   # background thread in the host process, and every interaction with it
   # (compartment setup, status() queries, daemons(0) teardown) is a
@@ -481,7 +609,10 @@ start_mirai_daemons_bounded = function(n, total_timeout_secs = 90) {
       s = mirai::status()
       if (is.numeric(s$connections) && length(s$connections) == 1L) as.integer(s$connections) else 0L
     }, error = function(e) 0L)
-    if (conns >= n) return(invisible(NULL))
+    if (conns >= n) {
+      edi_env$mirai_pool_target = n
+      return(invisible(NULL))
+    }
     now = as.numeric(Sys.time())
     if (now > deadline) {
       if (conns >= 1L) {
@@ -490,6 +621,7 @@ start_mirai_daemons_bounded = function(n, total_timeout_secs = 90) {
         # than fail a run that can finish.
         warning("only ", conns, " of ", n, " mirai daemon(s) connected within ",
                 total_timeout_secs, "s; continuing with reduced parallelism")
+        edi_env$mirai_pool_target = n
         return(invisible(NULL))
       }
       tryCatch(mirai::daemons(0), error = function(e) invisible(NULL))
@@ -524,6 +656,7 @@ mirai_daemons_alive = function() {
 # launch time). Returns the resolved values on success; NULL if any task
 # fails to settle before the deadline (daemon death or timeout).
 settle_mirai_tasks = function(tasks, timeout_secs = 60) {
+  if (inherits(tasks, "mirai")) tasks = list(tasks)
   if (length(tasks) == 0L) return(list())
   deadline = as.numeric(Sys.time()) + timeout_secs
   repeat {
@@ -533,6 +666,176 @@ settle_mirai_tasks = function(tasks, timeout_secs = 60) {
     if (!mirai_daemons_alive() || as.numeric(Sys.time()) > deadline) return(NULL)
     Sys.sleep(0.1)
   }
+}
+
+# Seconds run_mirai_window() waits between finished chunks. Chunks of one batch
+# start together and can finish together, so long gaps are normal in a big
+# batch; the default only has to bound a hang, not detect it quickly. The
+# EDI_MIRAI_STALL_TIMEOUT_SECS environment variable is the fallback when the
+# option is unset, so CI can set it for the child R processes of R CMD check
+# (tests, examples, vignettes), where no options() call reaches.
+mirai_stall_timeout_secs = function() {
+  opt = getOption("EDI.mirai_stall_timeout_secs")
+  if (!is.null(opt)) return(opt)
+  env = suppressWarnings(as.numeric(Sys.getenv("EDI_MIRAI_STALL_TIMEOUT_SECS", "")))
+  if (length(env) == 1L && !is.na(env) && env > 0) return(env)
+  21600
+}
+
+# TRUE once stall_secs have passed since last_progress. Every loop polling mirai
+# tasks needs this as well as a liveness check: a wedged daemon stays connected,
+# so mirai_daemons_alive() alone never ends the wait.
+mirai_tasks_stalled = function(last_progress, stall_secs = mirai_stall_timeout_secs()) {
+  as.numeric(Sys.time()) - last_progress > stall_secs
+}
+
+# Fails a stalled poll. The pool goes down with the error, or the next call
+# would reuse the wedged daemon and stall again.
+stop_stalled_mirai_pool = function(stall_secs = mirai_stall_timeout_secs()) {
+  tryCatch(mirai::daemons(0), error = function(e) invisible(NULL))
+  edi_env$mirai_pool_target = NULL
+  stop(
+    "mirai tasks made no progress for ", stall_secs, "s, so the pool was ",
+    "stopped. A daemon may be wedged. If single tasks really run this long, ",
+    "raise options(EDI.mirai_stall_timeout_secs = <seconds>)."
+  )
+}
+
+# The one polling loop for mirai tasks. Runs submit(i) for i in seq_len(n) with
+# at most `window` in flight and calls on_ready(i, task) as each resolves, then
+# after_ready() once per poll that finished anything. Returns 0L when all are
+# done, or how many were still in flight if every daemon died; a stall raises
+# through stop_stalled_mirai_pool(). Whatever is in flight on any exit is
+# stopped, including when on_ready() itself raises.
+poll_mirai_tasks = function(n, submit, window, on_ready, after_ready = NULL,
+                            stall_secs = mirai_stall_timeout_secs(),
+                            poll_secs = 0.01, liveness_every_secs = 0) {
+  in_flight = list()
+  on.exit(invisible(lapply(in_flight, function(task) try(mirai::stop_mirai(task), silent = TRUE))), add = TRUE)
+  next_i = 1L
+  last_progress = as.numeric(Sys.time())
+  last_liveness_check = last_progress
+  repeat {
+    while (length(in_flight) < window && next_i <= n) {
+      in_flight[[as.character(next_i)]] = submit(next_i)
+      next_i = next_i + 1L
+    }
+    if (length(in_flight) == 0L) return(0L)
+    ready = names(in_flight)[!vapply(in_flight, mirai::unresolved, logical(1L))]
+    if (length(ready) == 0L) {
+      now = as.numeric(Sys.time())
+      if (now - last_liveness_check >= liveness_every_secs) {
+        last_liveness_check = now
+        if (!mirai_daemons_alive()) return(length(in_flight))
+      }
+      if (mirai_tasks_stalled(last_progress, stall_secs)) stop_stalled_mirai_pool(stall_secs)
+      Sys.sleep(poll_secs)
+      next
+    }
+    last_progress = as.numeric(Sys.time())
+    for (nm in ready) {
+      task = in_flight[[nm]]
+      in_flight[[nm]] = NULL
+      on_ready(as.integer(nm), task)
+    }
+    if (!is.null(after_ready)) after_ready()
+  }
+}
+
+# Run submit(chunk, i) for every chunk with at most `window` tasks in flight,
+# which caps concurrency without resizing the shared pool. Returns the values
+# in chunk order, or NULL if every daemon has died. There is deliberately no
+# overall timeout: a long batch on healthy daemons is not a failure. A task
+# whose daemon dies resolves at once to an errorValue while other daemons live
+# on, so that value has to stop here rather than be returned as a result. A
+# daemon that stays connected but never answers is caught only by stall_secs,
+# which restarts whenever a chunk finishes.
+run_mirai_window = function(chunks, submit, window, stall_secs = mirai_stall_timeout_secs()) {
+  n = length(chunks)
+  if (n == 0L) return(list())
+  collected = new.env(parent = emptyenv())
+  collected$results = vector("list", n)
+  tasks_left = poll_mirai_tasks(
+    n = n,
+    submit = function(i) submit(chunks[[i]], i),
+    window = window,
+    on_ready = function(i, task) collected$results[i] = list(task[]),
+    stall_secs = stall_secs
+  )
+  if (tasks_left > 0L) return(NULL)
+  results = collected$results
+  failed = which(vapply(results, mirai::is_error_value, logical(1L)))
+  if (length(failed) > 0L) {
+    stop(
+      "mirai chunk ", failed[1L], " of ", n, " failed (worker error or lost daemon): ",
+      paste(as.character(results[[failed[1L]]]), collapse = " ")
+    )
+  }
+  results
+}
+
+# Make the mirai pool usable for n workers: one silent relaunch, then a loud
+# failure, and never an unbounded wait. Reuses a pool of exactly n, and also a
+# short pool that start_mirai_daemons_bounded() accepted for this same n: that
+# launcher deliberately keeps a degraded pool, so tearing it down here would
+# repeat the launch wait on every call without gaining a daemon. A pool of any
+# other size is an intentional resize (SimulationFramework$run() sizes the pool
+# to its num_cores and restores the previous size on exit). always_configure re-sends the worker
+# settings and waits for them even when the pool is reused.
+ensure_mirai_daemons = function(n, always_configure = FALSE) {
+  n = as.integer(n)
+  for (attempt in 1:2) {
+    s = tryCatch(mirai::status(), error = function(e) list(connections = 0L))
+    n_running = if (is.numeric(s$connections) && length(s$connections) == 1L) as.integer(s$connections) else 0L
+    degraded_for_n = n_running >= 1L && n_running < n && identical(edi_env$mirai_pool_target, n)
+    reusable = n_running == n || degraded_for_n
+    if (reusable && !always_configure) return(invisible(NULL))
+    if (!reusable) {
+      if (n_running > 0L || attempt > 1L) tryCatch(mirai::daemons(0), error = function(e) invisible(NULL))
+      # Bounded launcher -- never the blocking mirai::daemons(<numeric>) form
+      # (see start_mirai_daemons_bounded). On attempt 1 a launch failure feeds
+      # the retry below instead of erroring out.
+      if (attempt == 1L) {
+        launch_err = tryCatch({ start_mirai_daemons_bounded(n); NULL }, error = function(e) e)
+        if (!is.null(launch_err)) next
+      } else {
+        start_mirai_daemons_bounded(n)
+      }
+    }
+    # Each daemon inherits OMP_NUM_THREADS=N from the parent; cap them at 1 so
+    # N daemons don't each spawn N OMP threads. everywhere() in mirai 2.x is
+    # asynchronous, so settle it before any real task is submitted;
+    # collect_mirai() must not be used here because it blocks with no timeout.
+    setup_tasks = tryCatch(
+      mirai::everywhere({
+        # Runs in the worker process only (not the user's session); these settings
+        # are meant to persist there for the worker's lifetime.
+        Sys.setenv(
+          OMP_NUM_THREADS        = 1L,
+          MKL_NUM_THREADS        = 1L,
+          OPENBLAS_NUM_THREADS   = 1L,
+          GOTO_NUM_THREADS       = 1L,
+          VECLIB_MAXIMUM_THREADS = 1L,
+          NUMEXPR_NUM_THREADS    = 1L
+        )
+        options(mc.cores = 1L)
+        if (requireNamespace("data.table", quietly = TRUE)) data.table::setDTthreads(1L)
+        if (requireNamespace("fixest", quietly = TRUE)) suppressWarnings(try(fixest::setFixest_nthreads(1L), silent = TRUE))
+        invisible(NULL)
+      }),
+      error = function(e) NULL
+    )
+    if (!is.null(settle_mirai_tasks(setup_tasks)) && mirai_daemons_alive()) return(invisible(NULL))
+    # Failed launch: tear down before retrying (or erroring out).
+    tryCatch(mirai::daemons(0), error = function(e) invisible(NULL))
+    edi_env$mirai_pool_target = NULL
+  }
+  stop(
+    "mirai daemons failed to start (twice): daemon processes died or never ",
+    "connected within 60s. Cannot use num_cores > 1 on the mirai backend; ",
+    "rerun serially (num_cores = 1) or investigate the daemon launch failure ",
+    "(e.g. system load, R_LIBS visibility for workers)."
+  )
 }
 
 #' Set the number of cores for parallelization
@@ -555,8 +858,32 @@ settle_mirai_tasks = function(tasks, timeout_secs = 60) {
 #' non-KK survival procedures, and bootstrap for incidence procedures. Do not
 #' expect a universal "more cores is faster" rule.
 #'
+#' On the \code{mirai} backend, inference stops the workers and fails with an
+#' error if no chunk of work finishes for six hours, and so does
+#' \code{SimulationFramework}, so a worker that has stopped responding cannot
+#' hang the session forever. Change that limit, in seconds,
+#' with \code{options(EDI.mirai_stall_timeout_secs = )}, or, when the option is
+#' unset, with the \code{EDI_MIRAI_STALL_TIMEOUT_SECS} environment variable.
+#'
 #' If you want to change the default policy, use
 #' \code{set_parallel_dispatch_policy()}.
+#'
+#' \strong{Which design draws use the workers.} \code{set_num_cores()} always
+#' parallelizes the downstream statistic (randomization/bootstrap loops in
+#' Inference objects) where the dispatcher allows it, but only some designs
+#' parallelize the \emph{null assignment draws} themselves. Draws that run in
+#' native OpenMP kernels use the cores:
+#' \code{DesignFixedGreedy}, \code{DesignFixedMatchingGreedyPairSwitching},
+#' \code{DesignFixedBinaryMatch}, \code{DesignFixedRerandomization} (balanced,
+#' even-\code{n} rejection sampler) and the optimal-design searches
+#' (\code{DesignFixedGreedyDOptimal}, \code{DesignFixedOptimal}). Draws made in
+#' vectorized R in the main process do not: \code{DesignFixedBlocking},
+#' \code{DesignFixedOptimalBlocks}, \code{DesignFixedCluster} and
+#' \code{DesignFixedBlockedCluster} generate all \code{r} assignments in one
+#' batched pass whose result depends only on the seed, so extra cores neither
+#' speed up nor change those draws. The no-covariate fallbacks of the matching,
+#' greedy and rerandomization designs (plain complete randomization) are also
+#' serial R.
 #' 
 #' @param num_cores Integer number of worker processes to make available.
 #' @param force_mirai If \code{TRUE}, forces the use of the \code{mirai} package
@@ -649,6 +976,7 @@ unset_num_cores = function() {
       tryCatch(mirai::daemons(0), error = function(e) invisible(NULL)) # Stop daemons
     }
     edi_env$global_mirai_num_cores = NULL
+    edi_env$mirai_pool_target = NULL
   }
   
   # Reset package threads to 1
@@ -798,6 +1126,10 @@ get_bootstrap_dispatch_policy = function() {
       "^InferencePropFractionalLogit$" = "percentile",
 	      "^InferenceCountHurdleNegBin$" = "percentile",
       "^InferenceContinRobustRegr$" = "percentile",
+      # Median / quantile estimands: the bootstrap distribution sits on a few observed
+      # values, so z0 is noise and BCa hits its boundary guard (KMDiff 54% NA at B=151).
+      "^InferenceSurvivalKMDiff$" = "percentile",
+      "^Inference(Contin|Prop)(KK)?QuantileRegr(OneLik|IVWC)?$" = "percentile",
       "^InferenceCustom(Asymp|Rand|Boot)$" = "percentile"
     ),
     design_class_overrides = list(
@@ -830,21 +1162,24 @@ edi_env$bootstrap_dispatch_policy_config = get_bootstrap_dispatch_policy()
 #'   practice — e.g. plain-vanilla generalized linear models with a canonical or
 #'   near-canonical link (Poisson, quasi-Poisson, robust Poisson, various incidence
 #'   models) default to \code{"irls"}, most non-canonical-link and ordinal/survival
-#'   models default to \code{"lbfgs"}, and stratified Cox PH and most matched
-#'   (\code{KK*GLMM}-adjacent) models default to \code{"newton_raphson"}.
+#'   models default to \code{"lbfgs"}, and stratified Cox PH and
+#'   \code{InferenceCountKKGLMM} default to \code{"newton_raphson"}; the other
+#'   \code{KK*GLMM}, KK hurdle-Poisson and KK conditional Poisson/logit classes
+#'   use \code{"lbfgs"}.
+#'
+#'   Which algorithm converges fastest/most reliably per family is partly a
+#'   hardware fact (relative cost of Hessian solves vs. L-BFGS iterations
+#'   depends on BLAS and cache), so these defaults, computed on the
+#'   maintainer's machine, are not necessarily optimal on yours. Run
+#'   \code{\link{tune_EDI_for_this_machine}} to re-measure this axis on your
+#'   own machine — it will only switch a family's algorithm when the
+#'   candidate converges on every benchmark replicate, never trading speed
+#'   for a convergence failure.
 #' @return A named list with components \code{default_alg} (the fallback
 #'   algorithm, \code{"newton_raphson"} in the built-in policy) and
 #'   \code{inference_class_overrides} (a named character vector: regular-expression
 #'   pattern names to algorithm-name values, matched against the inference class
 #'   name).
-#' Which algorithm converges fastest/most reliably per family is partly a
-#' hardware fact (relative cost of Hessian solves vs. L-BFGS iterations
-#' depends on BLAS and cache), so these defaults, computed on the
-#' maintainer's machine, are not necessarily optimal on yours. Run
-#' \code{\link{tune_EDI_for_this_machine}} to re-measure this axis on your
-#' own machine — it will only switch a family's algorithm when the
-#' candidate converges on every benchmark replicate, never trading speed
-#' for a convergence failure.
 #'
 #' @seealso \code{\link{get_bootstrap_dispatch_policy}} and
 #'   \code{\link{get_cold_start_dispatch_policy}} for the analogous policies
@@ -910,17 +1245,18 @@ edi_env$optimization_dispatch_policy_config = get_optimization_dispatch_policy()
 #'   \code{\link{get_bootstrap_dispatch_policy}}, there is no separate
 #'   design-class-scoped override table here — only a single flat pattern list.
 #'
+#'   These \code{TRUE}/\code{FALSE} defaults are empirical performance
+#'   judgments computed on the maintainer's machine, not correctness facts —
+#'   the same heuristic can be net-positive or net-negative depending on
+#'   your hardware's core count, cache sizes, and BLAS backend. Run
+#'   \code{\link{tune_EDI_for_this_machine}} to re-measure this axis on your
+#'   own machine and persist any better setting it finds.
+#'
 #' @return A named list with \code{default} (logical, the fallback when no
 #'   override pattern matches; \code{TRUE} in the built-in policy) and
 #'   \code{inference_class_overrides} (a named logical vector: regular-expression
 #'   pattern names to \code{TRUE}/\code{FALSE} values, matched against the
 #'   inference class name).
-#' These \code{TRUE}/\code{FALSE} defaults are empirical performance
-#' judgments computed on the maintainer's machine, not correctness facts —
-#' the same heuristic can be net-positive or net-negative depending on
-#' your hardware's core count, cache sizes, and BLAS backend. Run
-#' \code{\link{tune_EDI_for_this_machine}} to re-measure this axis on your
-#' own machine and persist any better setting it finds.
 #'
 #' @seealso \code{\link{get_bootstrap_dispatch_policy}} and
 #'   \code{\link{get_optimization_dispatch_policy}} for the analogous policies
@@ -1576,6 +1912,9 @@ edi_optimization_dispatch_policy = function(inference_class) {
 }
 # Internal helper
 set_package_threads = function(num_cores) {
+	# This sets the package-wide OpenMP/BLAS maximum. Design$set_num_cores()
+	# additionally controls R-level workers; native OpenMP kernels scope their
+	# team size to this maximum and must not overwrite it globally.
   # Ensure it's an integer
   num_cores = as.integer(num_cores)
   # Skip all expensive syscalls if threads are already set to this value.
@@ -1628,9 +1967,22 @@ set_package_threads = function(num_cores) {
   # Direct C++ control for OpenMP and Eigen (more robust than env vars after startup)
   try(set_omp_num_threads_cpp(num_cores), silent = TRUE)
   .edi_spt_step("after set_omp_num_threads_cpp")
-  # BLAS and OpenMP control via RhpcBLASctl (now a required dependency)
+  # BLAS and OpenMP control via RhpcBLASctl (now a required dependency).
+  # Pin BLAS to 1 thread and skip redundant setter calls once already at 1:
+  # EDI's parallelism lives in its fork/mirai worker pools and OpenMP C++
+  # kernels, while small-p R matrix ops do not benefit from multi-threaded BLAS.
+  # On OpenBLAS-pthreads, fork() (parallel::makeForkCluster()) shuts down the
+  # BLAS thread pool via pthread_atfork; calling blas_set_num_threads() afterward
+  # (even with 1L) re-initializes the full nproc-sized OpenBLAS thread pool,
+  # whose worker threads busy-spin for ~100-150ms (burning several CPU seconds
+  # in the parent process and tripping CRAN's CPU/elapsed > 2.5x check on
+  # subsequent examples). Keeping BLAS at 1L and skipping no-op setter calls
+  # avoids both worker oversubscription and post-fork OpenBLAS thread respawn.
   try({
-    RhpcBLASctl::blas_set_num_threads(num_cores)
+    cur_blas = tryCatch(as.integer(RhpcBLASctl::blas_get_num_procs()), error = function(e) NA_integer_)
+    if (!identical(cur_blas, 1L)) {
+      RhpcBLASctl::blas_set_num_threads(1L)
+    }
     .edi_spt_step("after RhpcBLASctl::blas_set_num_threads")
     RhpcBLASctl::omp_set_num_threads(num_cores)
     .edi_spt_step("after RhpcBLASctl::omp_set_num_threads")

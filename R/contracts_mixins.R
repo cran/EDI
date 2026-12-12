@@ -149,17 +149,14 @@ capability_requires = list(
 		likelihood_tier = c("quasi", "partial", "full"),
 		private_methods = "get_likelihood_test_spec"
 	),
-	likelihood_ratio = list(
-		likelihood_tier = c("partial", "full"),
-		private_methods = "get_likelihood_test_spec"
-	),
-	estimating_equation_likelihood_ratio = list(
-		likelihood_tier = "quasi",
-		private_methods = "get_likelihood_test_spec"
-	),
+	# 2026-11-18: one word for likelihood testing. The former `likelihood_ratio`
+	# (partial/full) and `estimating_equation_likelihood_ratio` (quasi) capabilities were
+	# declared by hand on classes but never reached the registry (whose word is
+	# `likelihood_tests`) and gated the same two methods; which kind of likelihood a
+	# class's tests use is what `likelihood_tier` records.
 	parametric_likelihood_bootstrap = list(
 		likelihood_tier = c("partial", "full"),
-		capabilities = "likelihood_ratio",
+		capabilities = "likelihood_tests",
 		private_methods = c("get_likelihood_test_spec", "simulate_under_lik_null")
 	),
 	bayesian_bootstrap = list(
@@ -255,14 +252,6 @@ public_methods_for_capability = list(
 		"compute_lik_ratio_bartlett_exact_two_sided_pval",
 		"compute_lik_ratio_bartlett_exact_confidence_interval"
 	),
-	likelihood_ratio = c(
-		"compute_lik_ratio_two_sided_pval",
-		"compute_lik_ratio_confidence_interval"
-	),
-	estimating_equation_likelihood_ratio = c(
-		"compute_lik_ratio_two_sided_pval",
-		"compute_lik_ratio_confidence_interval"
-	),
 	parametric_likelihood_bootstrap = c(
 		"compute_lik_ratio_bootstrap_two_sided_pval",
 		"compute_lik_ratio_bootstrap_confidence_interval",
@@ -306,11 +295,26 @@ public_methods_for_capability = list(
 )
 
 EDI_COMPONENT_SPECS = list(
+	# v1.0.5 TODO-97 (2026-10-22, Option A): shared resampling helpers that
+	# RandomizationTest, NonparametricBootstrap, Jackknife and BayesianBootstrap
+	# all call, moved unchanged out of those sources so every `dependencies`
+	# entry below is an edge the component's code actually calls and the
+	# component graph is acyclic. It depends on nothing and calls only package
+	# functions, root state, and its own methods.
+	ResamplingCore = list(
+		status = "active",
+		source_name = "InferenceResamplingCore",
+		file = "inference_all_abstract_resampling_core.R",
+		dependencies = character(),
+		owns_state = "bootstrap_extreme_estimate_threshold",
+		allowed_likelihood_tiers = EDI_COMPONENT_ALLOWED_LIKELIHOOD_TIERS,
+		declare_body_references_optional = TRUE
+	),
 	RandomizationTest = list(
 		status = "active",
 		source_name = "InferenceRand",
 		file = "inference_all_abstract_rand.R",
-		dependencies = character(),
+		dependencies = "ResamplingCore",
 		owns_state = "randomization_mc_control",
 		provides_capabilities = "randomization_test",
 		allowed_likelihood_tiers = EDI_COMPONENT_ALLOWED_LIKELIHOOD_TIERS,
@@ -330,11 +334,12 @@ EDI_COMPONENT_SPECS = list(
 		load_policy = "lazy",
 		source_name = "InferenceNonParamBootstrap",
 		file = "inference_all_abstract_non_param_boot.R",
-		dependencies = "RandomizationCI",
+		# Was "RandomizationCI" (the legacy ladder parent), which it never calls.
+		dependencies = "ResamplingCore",
 		owns_state = c(
 			"boot_distr_cache", "jack_distr_cache",
-			"bootstrap_extreme_estimate_threshold",
 			"bootstrap_extreme_ci_width_threshold",
+			"bootstrap_extreme_ci_width_spread_multiple", "bootstrap_extreme_link_scale_max_abs",
 			"bootstrap_pval_types", "bootstrap_ci_types"
 		),
 		provides_public_methods = c(
@@ -354,7 +359,7 @@ EDI_COMPONENT_SPECS = list(
 			"get_supported_bootstrap_ci_types"
 		),
 		provides_private_methods = c(
-			"bca_ci_core", "bca_pval_core", "resolve_resampling_unit",
+			"bca_midrank_cdf", "bca_ci_core", "bca_pval_core", "resolve_resampling_unit",
 			"get_exchangeable_units", "get_resampling_cluster_ids",
 			"get_resampling_strata_ids", "get_resampling_block_ids",
 			"resampling_effective_p", "resolve_resampling_size",
@@ -363,6 +368,7 @@ EDI_COMPONENT_SPECS = list(
 			"compute_resampling_draw_distribution",
 			"get_cached_centered_resampling_pivot",
 			"set_cached_centered_resampling_pivot",
+			"select_resampling_size_from_spec", "resampling_centered_pivot_for_inference",
 			"resampling_ci_from_centered_distribution", "resampling_centered_pval",
 			"resampling_scaling_factor", "select_optimal_resample_size",
 			"approximate_m_out_of_n_bootstrap_distribution_beta_hat_T_impl",
@@ -385,8 +391,10 @@ EDI_COMPONENT_SPECS = list(
 			"mark_jackknife_nonestimable_if_block_unsupported",
 			"missing_bootstrap_ci", "check_bootstrap_replicate_deadline",
 			"is_resampling_control_condition", "resampling_error_to_na",
-			"bootstrap_estimates_extreme", "bootstrap_confidence_interval_extreme",
-			"supports_reusable_bootstrap_worker", "create_bootstrap_worker_state",
+			"bootstrap_outcome_scale", "bootstrap_confidence_interval_extreme",
+			"bootstrap_estimand_on_link_scale", "bootstrap_link_scale_ci_plausible",
+			"bootstrap_estimand_is_raw_ratio", "bootstrap_ci_estimates_extreme",
+			"supports_reusable_bootstrap_worker",
 			"validate_bootstrap_worker_state", "create_reusable_bootstrap_worker",
 			"load_bootstrap_draw_into_worker", "load_non_param_bootstrap_draw_into_worker",
 			"estimate_bootstrap_worker", "create_design_backed_bootstrap_worker_state",
@@ -399,16 +407,18 @@ EDI_COMPONENT_SPECS = list(
 			"compute_jackknife_distribution_with_reused_workers",
 			"bootstrap_sample_indices", "renumber_match_ids",
 			"get_cluster_jackknife_ids", "build_jackknife_deletion_draws",
+			"jackknife_stratified_layout", "jackknife_replicate_strata",
 			"bootstrap_subset_inference", "bootstrap_replication_stats",
 			"approximate_bootstrap_statistics_beta_hat_T",
+			"finalize_bootstrap_statistics_matrix",
 			"approximate_jackknife_distribution_beta_hat_T_private",
 			"ci_from_boot_distribution", "studentized_interval_scale_unstable",
 			"studentized_bootstrap_pivots", "ci_studentized",
 			"ci_symmetric_studentized", "ci_bca", "ci_calibrated_bootstrap",
 			"ci_smoothed_bootstrap", "infer_original_se", "pval_bca",
 			"boot_distr_cache", "jack_distr_cache",
-			"bootstrap_extreme_estimate_threshold",
 			"bootstrap_extreme_ci_width_threshold",
+			"bootstrap_extreme_ci_width_spread_multiple", "bootstrap_extreme_link_scale_max_abs",
 			"bootstrap_pval_types", "bootstrap_ci_types"
 		),
 		provides_capabilities = "nonparametric_bootstrap",
@@ -420,7 +430,9 @@ EDI_COMPONENT_SPECS = list(
 		load_policy = "lazy",
 		source_name = "InferenceRandBootstrap",
 		file = "inference_all_abstract_rand_bootstrap.R",
-		dependencies = "NonparametricBootstrap",
+		# It calls RandomizationTest helpers directly (the shift/sequential-MC
+		# and randomization-worker paths), so that edge is now declared.
+		dependencies = c("NonparametricBootstrap", "RandomizationTest"),
 		owns_state = c("rand_boot_draws_counter", "brt_mc_control", "rand_bootstrap_pval_types"),
 		provides_public_methods = c(
 			"approximate_rand_bootstrap_distribution_beta_hat_T",
@@ -438,7 +450,7 @@ EDI_COMPONENT_SPECS = list(
 			"compute_brt_null_statistics_with_reused_workers",
 			"compute_brt_null_statistics_with_se", "compute_two_sided_brt_pval_studentized",
 			"run_rand_bootstrap_iteration", "rand_boot_draws_counter", "brt_mc_control",
-			"rand_bootstrap_pval_types"
+			"rand_bootstrap_pval_types", "rand_bootstrap_null_censoring_bounds"
 		),
 		provides_capabilities = "randomization_bootstrap",
 		allowed_likelihood_tiers = EDI_COMPONENT_ALLOWED_LIKELIHOOD_TIERS,
@@ -482,7 +494,9 @@ EDI_COMPONENT_SPECS = list(
 		load_policy = "lazy",
 		source_name = "InferenceBayesianBootstrap",
 		file = "inference_all_abstract_bayesian_bootstrap.R",
-		dependencies = "RandomizationBootstrapCI",
+		# Was "RandomizationBootstrapCI" (the legacy ladder parent), which it
+		# never calls; it calls NonparametricBootstrap's CI/worker helpers.
+		dependencies = "NonparametricBootstrap",
 		owns_state = c(
 			"current_bayesian_bootstrap_context",
 			"current_bayesian_bootstrap_subject_or_block_weights",
@@ -499,6 +513,7 @@ EDI_COMPONENT_SPECS = list(
 		provides_private_methods = c(
 			"supports_bayesian_bootstrap", "bayesian_bootstrap_cache_key",
 			"build_bayesian_bootstrap_context", "bayesian_bootstrap_sample_weights",
+			"bayesian_bootstrap_sample_weight_draws",
 			"expand_subject_or_block_weights_to_row_weights",
 			"load_bayesian_bootstrap_weights_into_worker",
 			"load_bayesian_bootstrap_draw_into_worker",
@@ -519,7 +534,9 @@ EDI_COMPONENT_SPECS = list(
 		status = "active",
 		source_name = "InferenceJackknife",
 		file = "inference_all_abstract_jackknife.R",
-		dependencies = character(),
+		# One-way edge: approximate_jackknife_distribution_beta_hat_T_private()
+		# and the jackknife-unit helpers are NonparametricBootstrap's.
+		dependencies = "NonparametricBootstrap",
 		provides_capabilities = "jackknife",
 		allowed_likelihood_tiers = EDI_COMPONENT_ALLOWED_LIKELIHOOD_TIERS,
 		declare_body_references_optional = TRUE
@@ -528,7 +545,9 @@ EDI_COMPONENT_SPECS = list(
 		status = "active",
 		source_name = "InferenceAsymp",
 		file = "inference_all_abstract_asymp.R",
-		dependencies = "Jackknife",
+		# Was "Jackknife" (the legacy ladder parent), which it never calls; it
+		# calls the design-backed bootstrap-worker helpers.
+		dependencies = "NonparametricBootstrap",
 		owns_state = "cached_mod",
 		provides_capabilities = "wald",
 		allowed_likelihood_tiers = EDI_COMPONENT_ALLOWED_LIKELIHOOD_TIERS,
@@ -688,7 +707,9 @@ EDI_COMPONENT_SPECS = list(
 			"set_colnames_safely", "shared", "quantile_for_matched_pairs",
 			"quantile_for_reservoir", "iqr_se", "extract_se_from_rq",
 			"compute_rand_pval_matched_pairs", "compute_rand_pval_reservoir",
-			"qr_intercept_pairs", "qr_trt_coef_reservoir"
+			"qr_intercept_pairs", "qr_trt_coef_reservoir",
+			# v1.0.6-TODO-235 (2): weighted rq refit for the Bayesian bootstrap.
+			"compute_weighted_estimate_ivwc"
 		),
 		# 2026-08-19 (fix_inference_hierarchy.md "Static Cleanup", "Ban semantic
 		# classification through private method-name sniffing"): replaces the
@@ -707,13 +728,15 @@ EDI_COMPONENT_SPECS = list(
 		file = "inference_all_KK_quantile_regr_one_lik_abstract.R",
 		# 2026-08-18 migration (fix_inference_hierarchy.md "Full-Likelihood
 		# Estimators" / "KK And IVWC Estimators"): same reshaping as
-		# KKQuantileRegrIVWC above -- QuantileRandomizationCI is a dependency
-		# here rather than a separate direct component, shared by both
+		# KKQuantileRegrIVWC above. OneLik uses the generic RandomizationCI
+		# dependency because its single stacked fit must be inverted through its
+		# own randomization-estimate hooks; the split-sample Zhang component
+		# targets the IVWC sibling's different estimand. Shared by both
 		# InferenceContinKKQuantileRegrOneLik and
 		# InferencePropKKQuantileRegrOneLik. No ParametricLikelihoodBootstrap:
 		# despite the "OneLik" naming, this class has no real likelihood-test
 		# surface (quantreg::rq() sandwich SEs only).
-		dependencies = c("KKCompound", "QuantileRandomizationCI"),
+		dependencies = c("KKCompound", "RandomizationCI"),
 		owns_state = c("tau", "transform_y_fn_list"),
 		requires_state = "m",
 		provides_public_methods = c(
@@ -744,7 +767,8 @@ EDI_COMPONENT_SPECS = list(
 		),
 		provides_private_methods = c(
 			"compute_basic_match_data", "get_standard_error", "shared",
-			"clogit_for_matched_pairs", "logistic_for_reservoir"
+			"clogit_for_matched_pairs", "logistic_for_reservoir",
+			"compute_weighted_estimate_ivwc"
 		),
 		provides_capabilities = character(),
 		allowed_likelihood_tiers = "partial",
@@ -764,7 +788,7 @@ EDI_COMPONENT_SPECS = list(
 		provides_private_methods = c(
 			"get_standard_error", "compute_basic_match_data",
 			"cox_design_candidates", "rcpp_cox_fit_is_usable", "shared",
- "max_abs_reasonable_coef"
+ "max_abs_reasonable_coef", "compute_weighted_estimate_ivwc"
 		),
 		provides_capabilities = character(),
 		allowed_likelihood_tiers = "partial",
@@ -805,7 +829,7 @@ EDI_COMPONENT_SPECS = list(
 		provides_private_methods = c(
 			"compute_fast_randomization_distr", "reused_worker_preserved_cache_keys",
 			"shared",			"satterthwaite_df", "fit_ols_with_treatment", "ols_for_matched_pairs",
-			"ols_for_reservoir"
+			"ols_for_reservoir", "compute_weighted_estimate_ivwc"
 		),
 		provides_capabilities = character(),
 		allowed_likelihood_tiers = "quasi",
@@ -1078,7 +1102,8 @@ EDI_COMPONENT_SPECS = list(
 			"kk_lwa_cox_design_candidates",
 			"kk_lwa_cox_fit_model",
 			"kk_lwa_cox_for_matched_pairs",
-			"kk_lwa_cox_for_reservoir"
+			"kk_lwa_cox_for_reservoir",
+			"compute_weighted_estimate_ivwc"
 		),
 		provides_capabilities = character(),
 		allowed_likelihood_tiers = "partial",
@@ -1157,7 +1182,7 @@ EDI_COMPONENT_SPECS = list(
 			"cached_mod", "use_rcpp", "max_abs_reasonable_coef",
 			"get_standard_error", "supports_likelihood_tests",
 			"supports_lik_ratio_param_bootstrap", "get_supported_testing_types_impl",
-			"warn_bootstrap_fallback_once", "compute_basic_match_data",
+			"compute_basic_match_data",
 			"build_model_matrix", "build_combined_hurdle_data",
 			"build_weighted_combined_hurdle_data", "combined_hurdle_neg_loglik",
 			"combined_hurdle_score", "combined_hurdle_hessian",
@@ -1244,7 +1269,7 @@ EDI_COMPONENT_SPECS = list(
 			"compute_weighted_combined_estimate", "simulate_under_lik_null"
 		),
 		provides_capabilities = character(),
-		allowed_likelihood_tiers = "full",
+		allowed_likelihood_tiers = "partial",   # conditional likelihood for the matched pairs (2026-11-18)
 		declare_body_references_optional = TRUE
 	),
 	SurvivalKKStratCoxOneLikPartialLikelihood = list(
@@ -1368,7 +1393,7 @@ EDI_COMPONENT_SPECS = list(
  "get_standard_error",
 			"aftsrr_for_matched_pairs", "aftsrr_for_reservoir",
 			"best_X_colnames_matched", "best_X_colnames_reservoir",
-			"max_abs_reasonable_coef"
+			"max_abs_reasonable_coef", "compute_weighted_estimate_ivwc"
 		),
 		provides_capabilities = character(),
 		allowed_likelihood_tiers = "none",
@@ -1420,7 +1445,7 @@ EDI_COMPONENT_SPECS = list(
 			"compute_lik_ratio_confidence_interval_impl",
 			"count_likelihood_block_asymp_unsupported",
 			"mark_count_likelihood_block_asymp_nonestimable",
-			"count_likelihood_missing_ci", "count_bootstrap_fallback_ci", "count_bootstrap_fallback_pval", "is_a_count_likelihood",
+			"count_likelihood_missing_ci", "is_a_count_likelihood",
 			"cl_plumbing_asymp_lik_compute_asymp_confidence_interval",
 			"cl_plumbing_asymp_lik_compute_asymp_two_sided_pval",
 			"cl_plumbing_param_boot_compute_lik_ratio_bootstrap_two_sided_pval",
@@ -1513,6 +1538,8 @@ EDI_COMPONENT_SPECS = list(
 					"fit_hurdle_poisson_components_independently",
 					"compute_treatment_estimate_during_randomization_inference",
 					"za_family",
+					"zero_inflation_is_unidentified",
+					"zero_inflation_fixed_args",
 					"za_description",
 					"supports_likelihood_tests",
 					"get_likelihood_test_spec",
@@ -1552,6 +1579,7 @@ EDI_COMPONENT_SPECS = list(
 					"supports_reusable_bootstrap_worker",
 					"supports_lik_ratio_param_bootstrap",
 					"supports_likelihood_tests",
+					"supports_fisher_information",
 					"simulate_under_lik_null",
 					"get_likelihood_test_spec",
 					"generate_mod",
@@ -1730,7 +1758,7 @@ EDI_COMPONENT_SPECS = list(
 					file = "inference_incidence_logit.R",
 					dependencies = "StandardModelCache",
 					owns_state = c(
-						"best_X_colnames", "logit_X_full_cache", "logit_w_cache",
+						"best_X_colnames", "logit_X_full_cache", "logit_w_cache", "logit_X_cov_cache",
 						"max_abs_reasonable_coef",
 						# 2026-08-20 (fix_inference_hierarchy.md "Base Deletion" /
 						# per-class migration ladders): re-declared here to survive
@@ -1754,6 +1782,7 @@ EDI_COMPONENT_SPECS = list(
 						"best_X_colnames",
 						"logit_X_full_cache",
 						"logit_w_cache",
+						"logit_X_cov_cache",
 						"max_abs_reasonable_coef",
 						"cached_mod"
 					),
@@ -1796,18 +1825,25 @@ EDI_COMPONENT_SPECS = list(
 					file = "inference_incidence_log_binomial.R",
 					dependencies = "StandardModelCache",
 					owns_state = c(
-						"best_X_colnames", "logbin_X_full_cache", "logbin_w_cache",
+						"best_X_colnames", "logbin_X_full_cache", "logbin_w_cache", "logbin_X_cov_cache",
 						"max_abs_reasonable_coef", "cached_mod"
 					),
 					provides_public_methods = c(
 						"initialize",
 						"compute_estimate_with_bootstrap_weights",
 						"compute_score_confidence_interval",
-						"compute_gradient_confidence_interval"
+						"compute_gradient_confidence_interval",
+						"compute_asymp_confidence_interval",
+						"compute_asymp_two_sided_pval",
+						"compute_wald_confidence_interval",
+						"compute_wald_two_sided_pval"
 					),
 					provides_private_methods = c(
 						"is_log_binomial_fit_reasonable",
+						"get_standard_error",
 						"get_complexity_tier",
+						"create_bootstrap_worker_state",
+						"logbin_feasible_warm_start_args",
 						"compute_treatment_estimate_during_randomization_inference",
 						"supports_reusable_bootstrap_worker",
 						"supports_lik_ratio_param_bootstrap",
@@ -1820,6 +1856,7 @@ EDI_COMPONENT_SPECS = list(
 						"best_X_colnames",
 						"logbin_X_full_cache",
 						"logbin_w_cache",
+						"logbin_X_cov_cache",
 						"max_abs_reasonable_coef",
 						"cached_mod"
 					),
@@ -1852,6 +1889,7 @@ EDI_COMPONENT_SPECS = list(
 						"supports_likelihood_tests",
 						"get_supported_testing_types_impl",
 						"is_modified_poisson_fit_reasonable",
+						"apply_robust_sandwich_variance",
 						"simulate_under_lik_null",
 						"get_likelihood_test_spec",
 						"generate_mod",
@@ -1879,6 +1917,7 @@ EDI_COMPONENT_SPECS = list(
 					provides_private_methods = c(
 						"build_design_matrix",
 						"is_identity_binomial_fit_reasonable",
+						"fit_identity_binomial_warm_then_cold",
 						"compute_treatment_estimate_during_randomization_inference",
 						"supports_reusable_bootstrap_worker",
 						"supports_likelihood_tests",
@@ -2009,10 +2048,11 @@ EDI_COMPONENT_SPECS = list(
 					# exercised until now (surfaced as "attempt to apply non-function"
 					# calling private$shared() -> NULL).
 					dependencies = "StandardModelCache",
-					owns_state = c("dep_cens_bootstrap_ci_max_abs", "best_X_colnames", "cached_mod", "max_abs_reasonable_coef"),
+					owns_state = c("best_X_colnames", "cached_mod", "max_abs_reasonable_coef"),
 					requires_state = "cached_vc_params",
 					provides_public_methods = c(
 						"initialize", "compute_estimate", "compute_estimate_with_bootstrap_weights",
+						"compute_bayesian_bootstrap_two_sided_pval", "compute_bayesian_bootstrap_confidence_interval",
 						"compute_jackknife_estimate", "compute_jackknife_bias_estimate",
 						"compute_jackknife_std_error", "compute_jackknife_wald_two_sided_pval",
 						"compute_jackknife_wald_confidence_interval", "compute_rand_two_sided_pval",
@@ -2025,12 +2065,11 @@ EDI_COMPONENT_SPECS = list(
 					),
 					provides_private_methods = c(
 						"nonparam_boot_compute_bootstrap_confidence_interval",
-						"dep_cens_percentile_bootstrap_ci", "dep_cens_ci_excludes_zero",
-						"dep_cens_ci_too_wide", "dep_cens_validate_bootstrap_ci",
+						"dep_cens_percentile_bootstrap_ci", "dep_cens_validate_bootstrap_ci", "dep_cens_fit_retry",
 						"compute_treatment_estimate_during_randomization_inference",
 						"supports_reusable_bootstrap_worker", "supports_likelihood_tests",
 						"get_likelihood_test_spec", "generate_mod", "supports_lik_ratio_param_bootstrap",
-						"simulate_under_lik_null", "build_design_matrix", "dep_cens_bootstrap_ci_max_abs",
+						"simulate_under_lik_null", "build_design_matrix",
 						"best_X_colnames", "cached_mod", "max_abs_reasonable_coef"
 					),
 					provides_capabilities = character(),
@@ -2061,7 +2100,8 @@ EDI_COMPONENT_SPECS = list(
 						"compute_asymp_confidence_interval", "compute_asymp_two_sided_pval", "duplicate"
 					),
 					provides_private_methods = c(
-						"compute_basic_match_data", "supports_likelihood_tests", "get_cluster_ids",
+						"compute_basic_match_data", "treatment_arms_have_events",
+						"supports_likelihood_tests", "get_cluster_ids",
 						"fit_weibull_marginal_cpp", "fit_weibull_marginal_survreg", "shared",
  "get_standard_error", "get_degrees_of_freedom",
 						"compute_treatment_estimate_during_randomization_inference",
@@ -2088,7 +2128,7 @@ EDI_COMPONENT_SPECS = list(
 					),
 					requires_state = "optimization_alg",
 					provides_public_methods = c(
-						"initialize", "compute_estimate", "compute_estimate_with_bootstrap_weights",
+						"initialize", "compute_estimate",
 						"compute_asymp_confidence_interval", "compute_asymp_two_sided_pval"
 					),
 					provides_private_methods = c(
@@ -2800,22 +2840,27 @@ load_inference_component = function(component_name, class_name = "<global>", ns 
 }
 
 #' Re-bind already-installed lazy-component methods on a freshly cloned
-#' \code{Inference} object to that clone's own \code{self}/\code{private}.
+#' \code{Inference} object to that clone's own \code{self}/\code{private}
 #'
-#' \code{install_lazy_inference_component()} permanently binds each real
-#' (non-stub) implementation it installs to whichever object triggered the
-#' install, via \code{environment(value) = parent.frame()}. R6's
-#' \code{clone()} correctly rebinds every method present in the class
-#' generator's original method list, but a lazily-installed method is
-#' injected into \code{private}/\code{self} at runtime and is invisible to
-#' that bookkeeping, so a clone keeps calling back into the ORIGINAL
-#' object's data (e.g. a Bayesian-bootstrap worker clone silently reading
-#' the pre-clone object's \code{current_bayesian_bootstrap_context}, always
-#' \code{NULL}, instead of its own). Call this right after \code{self$clone()}
-#' to repoint every already-installed lazy-component method (public and
-#' private) at the clone's own enclosing environment; state fields
-#' (\code{owns_state}) are left untouched since \code{clone()} already
-#' copies their current values correctly.
+#' Since 2026-10-22 (v1.0.5-TODO-125) this is a no-op for methods already
+#' bound to one of the clone's own enclosing environments (kept for one
+#' release), and only repoints the remaining ones as described below:
+#' \code{install_lazy_inference_component()} now closes each installed
+#' method over the calling stub's own R6 enclosing environment, which R6's
+#' \code{clone()} remaps by itself. Before that, installed methods were
+#' closed over \code{parent.frame()} (the stub's call frame, a child of the
+#' enclosing environment); R6's \code{clone()} only remaps a function whose
+#' environment is \code{identical()} to one of the object's enclosing
+#' environments, so a clone kept calling back into the ORIGINAL object's
+#' data (e.g. a Bayesian-bootstrap worker clone silently reading the
+#' pre-clone object's \code{current_bayesian_bootstrap_context}, always
+#' \code{NULL}, instead of its own). This helper repoints only those
+#' already-installed lazy-component methods (public and private) that are not
+#' closed over one of the clone's own enclosing environments (for example
+#' \code{compute_estimate_with_bootstrap_weights} or \code{weighted_refit_impl}
+#' when bound elsewhere) at the clone's leaf enclosing environment; state fields (\code{owns_state}) are left
+#' untouched since \code{clone()} already copies their current values
+#' correctly.
 #'
 #' @param i The freshly cloned \code{Inference} object.
 #' @param source_private The pre-clone source object's own \code{private}
@@ -2867,10 +2912,27 @@ edi_rebind_lazy_components_after_clone = function(i, source_private = NULL) {
 	if (!is.null(source_private)) loaded = unique(c(loaded, read_marker(source_private)))
 	if (!length(loaded)) return(invisible(i))
 	new_env = i$.__enclos_env__
+	# 2026-10-22 (release_v1_0_5.md TODO-125): installed methods are now closed
+	# over one of the object's own enclosing envs, so clone() has already
+	# remapped them and this helper must be a no-op. A function already closed
+	# over ANY of the clone's enclosing envs (the leaf's or an inherited
+	# level's) is left alone: forcing it onto the leaf env would change what
+	# `super` means inside an inherited method (R6 closes inherited methods
+	# over their defining level's env), which this helper used to do on
+	# duplicate() of a user subclass.
+	clone_enclos_envs = list()
+	enc = new_env
+	while (is.environment(enc)) {
+		clone_enclos_envs[[length(clone_enclos_envs) + 1L]] = enc
+		sup = get0("super", envir = enc, inherits = FALSE)
+		enc = if (is.environment(sup)) sup$.__enclos_env__ else NULL
+	}
 	rebind_fn_env = function(env, name) {
 		if (!exists(name, envir = env, inherits = FALSE)) return(invisible(NULL))
 		val = get(name, envir = env, inherits = FALSE)
 		if (!is.function(val)) return(invisible(NULL))
+		val_env = environment(val)
+		for (e in clone_enclos_envs) if (identical(val_env, e)) return(invisible(NULL))
 		environment(val) = new_env
 		# Reassigning a rebound method's closure environment after clone()
 		# (this function's whole purpose) requires reassigning an existing R6
@@ -2927,7 +2989,34 @@ install_lazy_inference_component = function(self, private, class_name, component
 		return(invisible(get_lazy_component_dispatch(component_name, class_name)))
 	}
 	dispatch = get_lazy_component_dispatch(component_name, class_name)
-	method_env = parent.frame()
+	# 2026-10-22 (release_v1_0_5.md TODO-125): close every installed method
+	# over the calling stub's own closure environment -- an R6 enclosing
+	# environment of this object -- NOT over parent.frame(), the stub's call
+	# frame. R6's clone() (R6:::remap_func_envs, R6 2.6.1) only repoints a
+	# function whose environment is identical() to one of the object's
+	# enclosing envs, so a method closed over the stub frame (a CHILD of the
+	# enclosing env) was skipped and a raw `$clone()` kept reading and writing
+	# the ORIGINAL object's state. The stubs are `function(...)`, so their
+	# frame held only `...`, and no component method uses a `...` it does not
+	# declare (audited with codetools::findGlobals over all 959 component
+	# functions), so lookups are unchanged.
+	# Why the stub's closure env and not `self$.__enclos_env__`: R6 closes an
+	# INHERITED method over the enclosing env of the class level that defines
+	# it, not the leaf's, and `super` differs per level. A stub inherited from
+	# a parent class (e.g. any plain `R6::R6Class(inherit = <EDI class>)` user
+	# subclass) lives in the parent level's env; closing the real method over
+	# the leaf env would silently change what `super$...` means inside it (52
+	# component methods use `super`). The stub's closure env keeps self,
+	# private AND super exactly as before, and is still an enclosing env that
+	# clone() remaps. With this, clone() handles installed methods (and the
+	# weighted-refit wrapper, which copies environment(orig)) by itself, and
+	# edi_rebind_lazy_components_after_clone() is a no-op kept for one release.
+	method_env = parent.env(parent.frame())
+	if (!identical(get0("self", envir = method_env, inherits = FALSE), self)) {
+		# Not called from a stub closed over this object's enclosing env;
+		# fall back to the leaf enclosing env, which clone() also remaps.
+		method_env = self$.__enclos_env__
+	}
 	assign_method = function(env, name, value) {
 		if (is.function(value)) environment(value) = method_env
 		if (exists(name, envir = env, inherits = FALSE)) {
@@ -3681,7 +3770,7 @@ define_inference_class = function(
 		public_methods_for_capability = public_methods_for_capability,
 		resolve_components = FALSE
 	)
-	R6::R6Class(
+	generator = R6::R6Class(
 		classname = classname,
 		lock_objects = FALSE,
 		inherit = inherit,
@@ -3690,6 +3779,12 @@ define_inference_class = function(
 		active = active,
 		...
 	)
+	# The declaration is the single source of truth for the registry (2026-11-18):
+	# populate_inference_class_registry() reads `metadata` and `components` from here and
+	# falls back to the name rules (infer_inference_likelihood_tier() and friends) only
+	# for classes not built with this factory.
+	generator$edi_declaration = list(metadata = metadata, components = as.character(components))
+	generator
 }
 
 assert_valid_mixin_composition = function(target_name, mixin_names, public_overrides = character(), private_overrides = character()) {

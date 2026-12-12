@@ -4,7 +4,7 @@
 #' shallow design hierarchy (see \code{fix_design_hierarchy.md}). It is intentionally
 #' separated from R6 generator environments so metadata can be validated without
 #' instantiating design classes. \code{direct_components} is populated from the
-#' resolved component set \code{define_design_class()} stashes on each generator it
+#' unexpanded component list \code{define_design_class()} stashes on each generator it
 #' builds (\code{design_class_factory.R}); a generator built with plain
 #' \code{R6::R6Class()} instead (not yet migrated) has no such attribute and reads
 #' as \code{character()}.
@@ -42,7 +42,7 @@ EDI_DESIGN_ABSTRACT_CLASS_NAMES = c(
 # is()/inherits() class-name dispatch at inference/simulation call sites (see
 # fix_design_hierarchy.md, "Evidence of the Problem" item 5 and "Class-Identity
 # Dispatch Replacement" TODOs). Every concrete/extension-base design maps to exactly
-# one value; the five unsplit-or-timing-root abstract bases map to NA (no single
+# one value; the three unsplit-or-timing-root abstract bases map to NA (no single
 # mechanism -- that's what makes them bases).
 EDI_DESIGN_RANDOMIZATION_FAMILY_BY_NAME = c(
 	DesignFixedBernoulli = "bernoulli",
@@ -92,41 +92,40 @@ EDI_DESIGN_RANDOMIZATION_FAMILY_BY_NAME = c(
 # draw of their own; TRUE (the register_design_class() default) for everything else.
 EDI_DESIGN_NOT_SEED_REPRODUCIBLE_CLASS_NAMES = character(0)
 
-# seed_reproducible_draw_requires_single_thread (fix_design_hierarchy.md, TODO-29):
-# TRUE for a class whose draw is seed-reproducible with a single core
-# (get_num_cores() == 1, the package default) but not necessarily under multi-core
-# parallelism. Investigated each OpenMP-parallel design's kernel directly rather than
-# assuming they share the pattern: `rerandomization_search_cpp`
-# (rerandomization_helpers.cpp) is a genuine work-stealing rejection sampler --
-# threads race via `std::atomic::fetch_add` for both which draws to try next and which
-# output column an accepted draw claims, so which of a run's per-thread-seeded RNG
-# streams ends up filling a given column (and in what order) depends on real-time OS
-# scheduling, not just the seed. `greedy_design_search_cpp`
-# (design_fixed_greedy.cpp, used by DesignFixedGreedy and
-# DesignFixedMatchingGreedyPairSwitching) and `draw_binary_match_assignments_cpp`
-# (binary_match_search.cpp) both use `#pragma omp for schedule(static)`, which assigns
-# each thread a fixed, deterministic range of iteration indices regardless of
-# real-time timing -- no work-stealing, no nondeterminism.
-# `optimal_design_search.cpp` (DesignFixedGreedyDOptimal) has no OpenMP at all
-# (single-threaded). So DesignFixedRerandomization is the *only* affected class today.
-#
-# Decision (documented, not just implemented): keep `seed_reproducible_draw = TRUE`
-# for DesignFixedRerandomization rather than flipping it to FALSE outright --
-# get_num_cores() defaults to 1 (globals.R's get_num_cores(), unless the caller
-# explicitly opts into set_num_cores()/a fork cluster/mirai daemons), so the class
-# genuinely *is* seed-reproducible for the common case, and a blanket FALSE would be
-# misleading for it. The kernel was deliberately left as work-stealing rather than
-# switched to `schedule(static)` to match the other three kernels: doing so would
-# force it to abandon early termination the moment `r` acceptable draws are found
-# across *all* threads (the entire point of using atomics here, given a
-# potentially-expensive rejection search under a tight `obj_val_cutoff`) in favor of
-# every thread grinding through a fixed index range regardless of how many draws have
-# already been found elsewhere -- a real performance regression, not a free fix.
-EDI_DESIGN_SEED_REPRODUCIBLE_SINGLE_THREAD_ONLY_CLASS_NAMES = c("DesignFixedRerandomization")
+# seed_reproducible_draw_requires_single_thread (fix_design_hierarchy.md,
+# TODO-29): no current exception.  TODO-95 seeds every greedy, D/A-optimal,
+# binary-match, and rerandomization candidate by its logical draw index.  The
+# OpenMP scheduler can therefore only choose which worker computes a draw; it
+# cannot alter the draw or the returned order.  Rerandomization completes
+# deterministic fixed-size waves and returns the earliest accepted indices,
+# retaining bounded early-stop work without a scheduler race.
+EDI_DESIGN_SEED_REPRODUCIBLE_SINGLE_THREAD_ONLY_CLASS_NAMES = character(0)
 
 EDI_DESIGN_BATCH_W_PREGENERATION_CLASS_NAMES = c(
 	"DesignFixedBinaryMatch", "DesignFixedGreedy",
 	"DesignFixedMatchingGreedyPairSwitching", "DesignFixedOptimalBlocks"
+)
+
+# supports_unequal_allocation (release_v1_0_5.md TODO-183): whether the design's
+# assignment mechanism honours prob_T != 0.5. A class without it is refused at
+# construction by Design$initialize() via assert_even_allocation(). This is the
+# single source of truth for the capability; do not add per-class prob_T checks.
+# Owner ruling 2026-11-03: the sequential designs listed here refuse because their
+# balancing rule targets nT == nC regardless of prob_T, so they assigned ~1:1 while
+# get_prob_T() reported the requested value (Efron's biased coin, Atkinson's
+# D_A-optimal weight, Pocock-Simon's imbalance score, KK matched pairs which add one
+# treated and one control each). Sequential Bernoulli, iBCRD, RandomBlockSize and
+# SPBR do honour prob_T and stay supported. The fixed classes either pair subjects
+# 1:1 by construction (matching) or hardcode 0.5 (factorial, observational), as
+# does the urn. Subclasses inherit their nearest registered ancestor's value, so
+# KK21/KK21stepwise would refuse even if unlisted (both inherit KK14).
+EDI_DESIGN_EVEN_ALLOCATION_ONLY_CLASS_NAMES = c(
+	"DesignSeqOneByOneEfron", "DesignSeqOneByOneAtkinson", "DesignSeqOneByOnePocockSimon",
+	"DesignSeqOneByOneKK14", "DesignSeqOneByOneKK21", "DesignSeqOneByOneKK21stepwise",
+	"DesignSeqOneByOneUrn",
+	"DesignFixedBinaryMatch",
+	"DesignFixedMatchingGreedyPairSwitching", "DesignFixedFactorial",
+	"ObservationalDesign", "ObservationalDesignBlocks", "ObservationalDesignMatching"
 )
 
 EDI_DESIGN_REQUIRED_PACKAGES_BY_NAME = list(
@@ -209,6 +208,42 @@ infer_design_supports_batch_w_pregeneration = function(name) {
 	name %in% EDI_DESIGN_BATCH_W_PREGENERATION_CLASS_NAMES
 }
 
+infer_design_supports_unequal_allocation = function(name) {
+	!(name %in% EDI_DESIGN_EVEN_ALLOCATION_ONLY_CLASS_NAMES)
+}
+
+# Capability read used by Design$initialize() (an instance) and by callers that only
+# have a class name (the calibration study's design discovery, v1.0.5 TODO-203).
+# * A design object: walks class(obj) to the nearest registered class, so a
+#   user-defined subclass (never scanned by populate_design_class_registry())
+#   inherits its EDI ancestor's capability; a Design with no registered ancestor
+#   is unrestricted (TRUE).
+# * A single class name: looked up in the registry directly.
+# Anything else (another object, an unknown name, NA, a vector) is an error: the
+# old fall-through returned TRUE for e.g. the string "DesignSeqOneByOneEfron"
+# (its class() is "character"), silently claiming every design was capable.
+design_supports_unequal_allocation = function(obj) {
+	if (is.character(obj)) {
+		if (length(obj) != 1L || is.na(obj) || !nzchar(obj)) {
+			stop("design_supports_unequal_allocation(): give one design class name or a design object.", call. = FALSE)
+		}
+		if (!exists(obj, envir = EDI_DESIGN_CLASS_REGISTRY, inherits = FALSE)) {
+			stop(sprintf("design_supports_unequal_allocation(): '%s' is not a registered design class.", obj), call. = FALSE)
+		}
+		return(isTRUE(get(obj, envir = EDI_DESIGN_CLASS_REGISTRY, inherits = FALSE)$supports_unequal_allocation))
+	}
+	if (!inherits(obj, "Design")) {
+		stop(sprintf("design_supports_unequal_allocation(): expected a design object or a design class name, got an object of class '%s'.",
+			paste(class(obj), collapse = "/")), call. = FALSE)
+	}
+	for (cls in class(obj)) {
+		if (exists(cls, envir = EDI_DESIGN_CLASS_REGISTRY, inherits = FALSE)) {
+			return(isTRUE(get(cls, envir = EDI_DESIGN_CLASS_REGISTRY, inherits = FALSE)$supports_unequal_allocation))
+		}
+	}
+	TRUE
+}
+
 infer_design_required_packages = function(name) {
 	pkgs = EDI_DESIGN_REQUIRED_PACKAGES_BY_NAME[[name]]
 	if (is.null(pkgs)) character() else pkgs
@@ -219,7 +254,7 @@ validate_design_class_metadata = function(metadata) {
 		"name", "parent", "abstract", "exported", "timing_family",
 		"randomization_family", "seed_reproducible_draw",
 		"seed_reproducible_draw_requires_single_thread", "direct_components",
-		"supports_batch_w_pregeneration", "required_packages"
+		"supports_batch_w_pregeneration", "supports_unequal_allocation", "required_packages"
 	)
 	missing = setdiff(required, names(metadata))
 	if (length(missing) > 0L) {
@@ -283,11 +318,9 @@ validate_design_class_metadata = function(metadata) {
 	if (!is.logical(metadata$seed_reproducible_draw) || length(metadata$seed_reproducible_draw) != 1L) {
 		stop(sprintf("Design metadata for %s has invalid `seed_reproducible_draw`.", metadata$name), call. = FALSE)
 	}
-	# TODO-29 (fix_design_hierarchy.md, "Seed-Reproducibility Metadata"): TRUE only for
-	# a class whose draw is seed-reproducible with a single core (get_num_cores() == 1,
-	# the package default) but not necessarily under multi-core parallelism -- see
-	# DesignFixedRerandomization's registration for the one current case and its
-	# reasoning. Always FALSE, never NA, regardless of seed_reproducible_draw's own
+	# TODO-29 (fix_design_hierarchy.md, "Seed-Reproducibility Metadata"): currently
+	# always FALSE.  Retain the field for a future class that has a documented
+	# single-thread-only guarantee. Never NA, regardless of seed_reproducible_draw's own
 	# value (including for the abstract bases, where it's meaningless but must still be
 	# a concrete logical for validation uniformity).
 	if (!is.logical(metadata$seed_reproducible_draw_requires_single_thread) ||
@@ -310,6 +343,9 @@ validate_design_class_metadata = function(metadata) {
 	if (!is.logical(metadata$supports_batch_w_pregeneration) || length(metadata$supports_batch_w_pregeneration) != 1L || is.na(metadata$supports_batch_w_pregeneration)) {
 		stop(sprintf("Design metadata for %s has invalid `supports_batch_w_pregeneration`.", metadata$name), call. = FALSE)
 	}
+	if (!is.logical(metadata$supports_unequal_allocation) || length(metadata$supports_unequal_allocation) != 1L || is.na(metadata$supports_unequal_allocation)) {
+		stop(sprintf("Design metadata for %s has invalid `supports_unequal_allocation`.", metadata$name), call. = FALSE)
+	}
 	if (!is.character(metadata$required_packages)) {
 		stop(sprintf("Design metadata for %s has invalid `required_packages`.", metadata$name), call. = FALSE)
 	}
@@ -329,6 +365,7 @@ register_design_class = function(name, parent = NULL, metadata = list(), direct_
 			seed_reproducible_draw_requires_single_thread = FALSE,
 			direct_components = direct_components,
 			supports_batch_w_pregeneration = FALSE,
+			supports_unequal_allocation = TRUE,
 			required_packages = character()
 		),
 		metadata
@@ -404,10 +441,10 @@ clear_design_effective_metadata_cache = function() {
 	invisible(TRUE)
 }
 
-# No DesignComponent registry exists yet (see fix_design_hierarchy.md's "Component
-# Registry"/"Component Extraction" TODOs, not yet implemented) -- direct_components is
-# always character() today, so this just walks the metadata chain for a future-proof
-# shape. Once components exist, this gets the same dependency-resolution treatment as
+# Walks the metadata chain root-first, resolving each class's direct_components (read
+# from the generator by infer_design_direct_components()) against the DesignComponent
+# registry; a class may not re-list a component its parent already has. Dependencies get
+# the same dependency-resolution treatment as
 # resolve_inference_components().
 resolve_design_components = function(name) {
 	metadata = get_design_class_metadata(name)
@@ -444,8 +481,8 @@ get_effective_design_components = function(name) {
 	components
 }
 
-# Until real DesignComponent()s exist, effective capabilities are just the
-# class-owned scalars restated as named booleans/strings so callers have one query
+# Effective capabilities are the union of provides_capabilities over the effective
+# components, so callers have one query
 # surface (design_obj$supports("blocking")/randomization_family()/etc. get built on
 # top of this once the public Design$capabilities()/supports() API lands -- that's a
 # later TODO section, not this one).
@@ -461,7 +498,7 @@ get_effective_design_capabilities = function(name) {
 	capabilities
 }
 
-# Reads back the resolved component set define_design_class() stashed on the
+# Reads back the direct (unexpanded) component list define_design_class() stashed on the
 # generator (see its own comment). Plain R6::R6Class()-built generators (not
 # yet migrated onto define_design_class()) carry no such attribute -- character()
 # for those, same as before this existed.
@@ -499,6 +536,7 @@ populate_design_class_registry = function(ns = environment(populate_design_class
 				seed_reproducible_draw = infer_design_seed_reproducible_draw(name),
 				seed_reproducible_draw_requires_single_thread = infer_design_seed_reproducible_draw_requires_single_thread(name),
 				supports_batch_w_pregeneration = infer_design_supports_batch_w_pregeneration(name),
+				supports_unequal_allocation = infer_design_supports_unequal_allocation(name),
 				required_packages = infer_design_required_packages(name)
 			),
 			direct_components = infer_design_direct_components(obj)

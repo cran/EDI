@@ -35,11 +35,19 @@ rather than modeling the within-pair correlation explicitly via a frailty
 term, it fits an ordinary (working-independence) Weibull AFT model and
 corrects the treatment-effect standard error post hoc for the within-pair
 dependence. The model is fit via the package's fast C++ Weibull AFT backend
-(\code{fast_weibull_regression_general_cpp}) and the cluster-robust sandwich is
+(\code{fast_weibull_regression_cpp}) and the cluster-robust sandwich is
 assembled from per-subject dfbeta contributions collapsed within clusters,
 which is numerically equivalent to
 \code{survival::survreg(..., cluster = ..., robust = TRUE)} (retained as a
 fallback if the C++ fit fails to converge).
+
+\strong{Small samples.} With covariate adjustment at n = 50, the
+cluster-robust Wald test can reject a true null up to about 8.5\% of the
+time at a nominal 5\% level (intervals can cover as little as about
+91.5\%), since its normal reference is only an asymptotic approximation.
+The excess shrinks as n grows and is close to nominal by n = 200. With
+samples this small, use a larger sample or a randomization or bootstrap
+test.
 }
 \examples{
 \donttest{

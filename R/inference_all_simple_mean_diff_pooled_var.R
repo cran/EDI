@@ -52,8 +52,9 @@ SimpleMeanDifferencePooledVarSource = list(
 		#   asymptotic confidence-interval contract this participates in.
 		# @param alpha Confidence level.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			pooled_stats = private$compute_direct_pooled_t_components()
 			if (!is.finite(pooled_stats$estimate) || !is.finite(pooled_stats$se) || pooled_stats$se <= 0) return(c(NA_real_, NA_real_))
@@ -71,13 +72,49 @@ SimpleMeanDifferencePooledVarSource = list(
 		#   asymptotic two-sided p-value contract this participates in.
 		# @param delta Null treatment effect value.
 		compute_asymp_two_sided_pval = function(delta = 0){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			pooled_stats = private$compute_direct_pooled_t_components()
 			if (!is.finite(pooled_stats$estimate) || !is.finite(pooled_stats$se) || pooled_stats$se <= 0) return(NA_real_)
 			t_stat = (pooled_stats$estimate - delta) / pooled_stats$se
 			2 * stats::pt(-abs(t_stat), df = pooled_stats$df)
+		},
+		# Frequency-weighted analogue of this class's pooled equal-variance
+		# estimator.  This must not inherit AverageDiff's Welch calculation:
+		# bootstrap/studentized methods consume the cached SE and promise the
+		# same pooled-variance convention as the ordinary asymptotic methods.
+		compute_estimate_with_bootstrap_weights = function(subject_or_block_weights, estimate_only = FALSE){
+			row_weights = private$expand_subject_or_block_weights_to_row_weights(subject_or_block_weights)
+			keep = is.finite(row_weights) & row_weights > 0 & is.finite(private$y)
+			if (!any(keep)) {
+				private$cached_values$beta_hat_T = NA_real_
+				private$cached_values$s_beta_hat_T = NA_real_
+				private$cached_values$df = NA_real_
+				return(NA_real_)
+			}
+			y = private$y[keep]; w = private$w[keep]; rw = row_weights[keep]
+			y_t = y[w == 1]; y_c = y[w == 0]
+			rw_t = rw[w == 1]; rw_c = rw[w == 0]
+			wt = sum(rw_t); wc = sum(rw_c)
+			if (!is.finite(wt) || !is.finite(wc) || wt <= 0 || wc <= 0) {
+				private$cached_values$beta_hat_T = NA_real_; private$cached_values$s_beta_hat_T = NA_real_; private$cached_values$df = NA_real_
+				return(NA_real_)
+			}
+			mean_t = sum(y_t * rw_t) / wt; mean_c = sum(y_c * rw_c) / wc
+			private$cached_values$beta_hat_T = mean_t - mean_c
+			if (isTRUE(estimate_only) || wt <= 1 || wc <= 1) {
+				private$cached_values$s_beta_hat_T = NA_real_; private$cached_values$df = NA_real_
+				return(private$cached_values$beta_hat_T)
+			}
+			df = wt + wc - 2
+			q = sum(rw_t * (y_t - mean_t)^2) + sum(rw_c * (y_c - mean_c)^2)
+			s2 = q / df
+			se = sqrt(s2 * (1 / wt + 1 / wc))
+			private$cached_values$s_beta_hat_T = if (is.finite(se) && se > 0) se else NA_real_
+			private$cached_values$df = if (is.finite(df) && df > 0) df else NA_real_
+			private$cached_values$beta_hat_T
 		}
 	),
 	private = list(
@@ -123,6 +160,12 @@ SimpleMeanDifferencePooledVarSource = list(
 			}
 			if (is.null(private$cached_values$beta_hat_T)) {
 				self$compute_estimate()
+			}
+			# The randomization path caches beta_hat_T without the per-arm responses
+			# (v1.0.6-TODO-293), so rebuild them from y and w when they are missing.
+			if (is.null(private$cached_values$yTs) || is.null(private$cached_values$yCs)) {
+				private$cached_values$yTs = private$y[private$w == 1]
+				private$cached_values$yCs = private$y[private$w == 0]
 			}
 			y_t = private$cached_values$yTs
 			y_c = private$cached_values$yCs
@@ -181,25 +224,34 @@ SimpleMeanDifferencePooledVarSource = list(
 #'   pooled-variance two-sample t-test used here.
 #'
 #' @examples
-#' \donttest{
-#' seq_des = DesignSeqOneByOneBernoulli$new(n = 10, response_type = 'continuous')
-#' for (i in 1:10) {
+#' set.seed(1)
+#' seq_des = DesignSeqOneByOneBernoulli$new(n = 20, response_type = 'continuous')
+#' for (i in 1:20) {
 #'   seq_des$add_one_subject_to_experiment_and_assign(data.frame(x1 = rnorm(1)))
 #' }
-#' seq_des$add_all_subject_responses(rnorm(10))
+#' seq_des$add_all_subject_responses(rnorm(20))
 #' inf = InferenceAllSimpleMeanDiffPooledVar$new(seq_des)
 #' inf$compute_estimate()
-#' }
+#' inf$compute_asymp_confidence_interval()
+#' inf$compute_asymp_two_sided_pval()
 #' @name InferenceAllSimpleMeanDiffPooledVar
+#' @eval rd_small_sample_section("InferenceAllSimpleMeanDiffPooledVar")
 #' @export
 InferenceAllSimpleMeanDiffPooledVar = define_inference_class(
 	classname = "InferenceAllSimpleMeanDiffPooledVar",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "SimpleMeanDifferencePooledVar"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"SimpleMeanDifferencePooledVar"
+	),
 	public = list(
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),
-	metadata = list(likelihood_tier = "none"),
+	metadata = list(likelihood_tier = "none", supports_additive_delta_shift = TRUE),
 	overrides = list(
 		public = c(
 			"compute_rand_two_sided_pval",
@@ -236,4 +288,14 @@ NULL
 
 #' @R6method InferenceAllSimpleMeanDiffPooledVar$compute_asymp_two_sided_pval
 #' @template simple-mean-diff-pooled-var-asymp-two-sided-pval
+NULL
+
+#' @R6method InferenceAllSimpleMeanDiffPooledVar$compute_estimate_with_bootstrap_weights
+#' @description Recomputes the pooled-variance difference in means and its
+#'   pooled (equal-variance) standard error under bootstrap weights, so
+#'   bootstrap and studentized intervals use the same variance convention as
+#'   the asymptotic methods; see
+#'   \code{\link[EDI:InferenceBayesianBootstrap]{InferenceBayesianBootstrap}}.
+#' @param subject_or_block_weights Bootstrap weights at the subject or block level.
+#' @param estimate_only If TRUE, skip variance calculations.
 NULL

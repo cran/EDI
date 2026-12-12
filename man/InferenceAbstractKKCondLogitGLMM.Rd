@@ -5,9 +5,52 @@
 \alias{InferenceAbstractKKCondLogitGLMM}
 \title{Abstract Conditional Logistic GLMM Inference}
 \description{
-Fits one likelihood with a conditional-logistic contribution from discordant
-matched pairs and a random-intercept logistic GLMM contribution from concordant
-matched pairs and reservoir subjects.
+Shared base of the KK conditional-logit classes. The model depends on the
+response type:
+\itemize{
+  \item \strong{Incidence}
+    (\code{\link[EDI:InferenceIncidKKCondLogitGLMMOneLik]{InferenceIncidKKCondLogitGLMMOneLik}},
+    \code{\link[EDI:InferenceIncidKKCondLogitGLMMIVWC]{InferenceIncidKKCondLogitGLMMIVWC}};
+    since v1.0.5): conditional logit on the discordant matched pairs plus,
+    for OneLik, an ordinary logistic regression on the reservoir subjects,
+    sharing the treatment and covariate coefficients. Concordant pairs are
+    not used. See \code{InferenceIncidKKCondLogitGLMMOneLik} for the model
+    and its caveat about pooling a pair-conditional and a covariate-conditional
+    odds ratio.
+  \item \strong{Proportion}
+    (\code{\link[EDI:InferencePropKKGLMM]{InferencePropKKGLMM}}): one
+    likelihood with a conditional-logistic contribution from discordant
+    matched pairs and a random-intercept logistic GLMM contribution from
+    concordant matched pairs and reservoir subjects. A proportion pair is
+    never exactly discordant, so in practice every subject enters the GLMM.
+}
+
+\strong{Known estimability limitation at high covariate counts.} The
+treatment effect is identified from the discordant-pair conditional-logit
+term alone (the shared pair-level intercept cancels only for pairs that
+disagree on outcome), so that term alone must identify treatment plus
+every adjustment covariate from however many pairs happen to be
+discordant for a given incidence response, typically a modest fraction of
+\eqn{n}. With \code{model_formula = ~.} on a dataset with many covariates,
+the number of free parameters the discordant term must help identify can
+approach or exceed the number of discordant pairs, and the joint fit then
+frequently converges to an out-of-bounds coefficient (or, for the
+proportion GLMM, random-effect log-variance) and is correctly reported as
+nonestimable rather than returned. This was measured directly
+(\code{comprehensive_tests.R} repro, 2026-10, with the pre-v1.0.5 GLMM
+model for incidence): the identical design/response/n was estimable in 39
+of 40 null replicates with one covariate, but only 22 of 40 with ten
+covariates under \code{model_formula = ~.}. A covariate the design matched
+exactly (zero within-pair differences) is not identified by conditional
+logit; for incidence it is dropped from the fit rather than making the fit
+fail. This is treated as an accepted property of this
+estimator in this regime, not a defect to be patched; when the cause is
+specifically this parameter-to-discordant-pair imbalance, the cached
+nonestimability reason names it explicitly
+(\code{joint_likelihood_nonestimable_high_dimensional_relative_to_discordant_pairs},
+with the actual counts) rather than the generic
+\code{joint_likelihood_nonestimable} that covers every other cause of the
+same two bound checks.
 }
 \keyword{internal}
 \section{Super class}{
@@ -27,20 +70,26 @@ matched pairs and reservoir subjects.
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_confidence_interval'><code>Inference$compute_exact_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_exact_two_sided_pval_for_treatment_effect'><code>Inference$compute_exact_two_sided_pval_for_treatment_effect()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-duplicate'><code>Inference$duplicate()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -50,9 +99,10 @@ matched pairs and reservoir subjects.
 \if{html}{\out{<a id="method-InferenceAbstractKKCondLogitGLMM-initialize"></a>}}
 \if{latex}{\out{\hypertarget{method-InferenceAbstractKKCondLogitGLMM-initialize}{}}}
 \subsection{\code{InferenceAbstractKKCondLogitGLMM$new()}}{
-  Initialize KK conditional-logit GLMM incidence
-  inference, validate the binary response, and prepare the matched-pair
-  conditional likelihood and reservoir mixed-model components. See
+  Initialize KK conditional-logit inference for an incidence
+  or proportion response and validate the design; the model (conditional
+  logit plus reservoir logistic regression for incidence, conditional
+  logit plus random-intercept GLMM for proportions) is fit on first use. See
   \code{\link[EDI:InferenceAbstractKKCondLogitGLMM]{InferenceAbstractKKCondLogitGLMM}}.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}

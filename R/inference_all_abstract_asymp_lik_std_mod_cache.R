@@ -12,7 +12,10 @@ StandardModelCacheSource = list(
 			private$cached_values$beta_hat_T
 		},
 		#' @description Computes an asymptotic confidence interval using the configured test.
-		#' @param alpha Significance level 1 - \code{alpha}. Default 0.05.
+		#'   Wald inference always uses the observed information; the
+		#'   information preference (\code{set_information_preference()}) applies to
+		#'   score tests and score confidence intervals only.
+		#' @param alpha Significance level; the interval has confidence level 1 - \code{alpha}. Default 0.05.
 		#' @return A confidence interval.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (private$testing_type == "wald") {
@@ -46,6 +49,9 @@ StandardModelCacheSource = list(
 			)
 		},
 		#' @description Computes an asymptotic two-sided p-value using the configured test.
+		#'   Wald inference always uses the observed information; the
+		#'   information preference (\code{set_information_preference()}) applies to
+		#'   score tests and score confidence intervals only.
 		#' @param delta Null treatment effect to test against. Default 0.
 		#' @return The asymptotic p-value.
 		compute_asymp_two_sided_pval = function(delta = 0){
@@ -83,8 +89,11 @@ StandardModelCacheSource = list(
 		load_bootstrap_sample_into_worker = function(worker_state, indices){
 			private$load_bootstrap_sample_into_design_backed_worker(worker_state, indices)
 		},
+		# v1.0.6-TODO-230: a ratio estimand's degenerate subsampling / m-out-of-n draw is NaN
+		# (unusable); a no-op for every other class and operation.
 		compute_bootstrap_worker_estimate = function(worker_state){
-			private$compute_bootstrap_worker_estimate_via_compute_treatment_estimate(worker_state)
+			edi_mark_degenerate_resampling_worker_draw(self, private,
+				private$compute_bootstrap_worker_estimate_via_compute_treatment_estimate(worker_state), worker_state)
 		},
 		get_standard_error = function(){
 			private$shared(estimate_only = FALSE)
@@ -123,20 +132,25 @@ StandardModelCacheSource = list(
 				cache_state = if (warm_enabled) private$get_likelihood_null_warm_state(cache_key) else NULL
 				start = if (warm_enabled) last_start else NULL
 				if (warm_enabled && is.null(start) && !is.null(cache_state)) start = cache_state$start
-				fit = tryCatch(
-					if (accepts_start) spec$fit_null(delta, start = start) else spec$fit_null(delta),
-					error = function(e) NULL
-				)
+				# TODO-177 (2026-11-07): a failed warm-started refit is retried
+				# from start = NULL (as a fresh object), and a failed refit
+				# (NULL / converged = FALSE) never overwrites the stored start.
+				# Before, a failure stored as.numeric(NULL$b) = numeric(0), which
+				# `start %||% ...` passed on, so every later refit failed too.
+				fit = edi_fit_null_with_warm_retry(private, spec, cache_key, delta, start, accepts_start)
 				extract_start = spec$extract_start %||% function(fit_obj) NULL
-				last_start <<- if (warm_enabled && accepts_start) tryCatch(extract_start(fit), error = function(e) NULL) else NULL
 				last_delta <<- delta
-				if (warm_enabled && accepts_start) {
-					private$set_likelihood_null_warm_state(cache_key, delta = delta, start = last_start)
+				if (warm_enabled && accepts_start && edi_null_refit_usable(fit)) {
+					new_start = tryCatch(extract_start(fit), error = function(e) NULL)
+					if (!edi_warm_start_usable(new_start)) new_start = NULL
+					last_start <<- new_start
+					private$set_likelihood_null_warm_state(cache_key, delta = delta, start = new_start)
 				}
 				fit
 			}
 		},
 		compute_likelihood_test_two_sided_pval = function(delta, testing_type, bartlett_B = NULL){
+			edi_warn_cluster_independence_once(self, private, "likelihood")
 			spec = private$get_likelihood_test_spec()
 			if (is.null(spec)) {
 				# A class that structurally never supports likelihood tests
@@ -157,8 +171,9 @@ StandardModelCacheSource = list(
 				if (!isTRUE(private$supports_likelihood_tests())) {
 					stop(class(self)[1], " does not expose a likelihood-test specification.", call. = FALSE)
 				}
+				edi_warn_lik_test_unavailable_once(self, private, testing_type, delta, reason = "get_likelihood_test_spec() returned NULL (the model fit exposes no likelihood specification)")
 				if (!isTRUE(self$is_nonestimable())) {
-					private$cache_nonestimable_estimate("likelihood_test_spec_unavailable")
+					edi_record_procedure_failure(self, private, "likelihood_test_spec_unavailable", stage = "estimate", procedure = edi_lik_test_procedure(testing_type)) # TODO-116 (2026-10-22): spec missing with a valid Wald fit is a lik-test failure
 				}
 				return(NA_real_)
 			}
@@ -169,58 +184,14 @@ StandardModelCacheSource = list(
 				warm_cache_key = paste0("likelihood_test:", testing_type),
 				bartlett_B = bartlett_B
 			)
+			if (!is.finite(p_value)) edi_warn_lik_test_unavailable_once(self, private, testing_type, delta)
 			if (!is.finite(p_value) && !isTRUE(self$is_nonestimable("estimate"))) {
-				private$cache_nonestimable_se(paste0(testing_type, "_test_unavailable"))
+				edi_record_procedure_failure(self, private, paste0(testing_type, "_test_unavailable"), stage = "se") # TODO-116 (2026-10-22): keeps the Wald state
 			}
 			p_value
 		},
 		shared = function(estimate_only = FALSE){
-			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
-			if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
-			has_cached_se = !is.null(private$cached_values$s_beta_hat_T) &&
-				length(private$cached_values$s_beta_hat_T) == 1L &&
-				isTRUE(is.finite(private$cached_values$s_beta_hat_T))
-			if (isTRUE(!is.null(private$cached_values$beta_hat_T) && (estimate_only || has_cached_se))) return(invisible(NULL))
-			
-			# Abstract function implemented by daughter classes.
-			# Should return a list with 'b' (coeff vector), 'params' (full vector if diff from b),
-			# 'fisher_information' (Hessian matrix), and either 'ssq_b_2' or 'ssq_b_j'
-			# for the treatment-effect variance.
-			model_output = private$generate_mod(estimate_only = estimate_only) 
-			
-			private$cached_mod = model_output
-			if (is.null(model_output)) {
-				private$cache_nonestimable_estimate("model_fit_unavailable")
-				private$cached_values$df = NA_real_
-				return(invisible(NULL))
-			}
-			beta_hat_T = as.numeric(model_output$beta_hat_T %||% model_output$b[2])[1L]
-			if (!is.finite(beta_hat_T)) {
-				private$cache_nonestimable_estimate("model_treatment_estimate_unavailable")
-				private$cached_values$df = NA_real_
-				return(invisible(NULL))
-			}
-			private$cached_values$beta_hat_T = beta_hat_T
-			
-			if (!is.null(model_output$b)) {
-				private$set_fit_warm_start(
-					as.numeric(model_output$params %||% model_output$b),
-					type = if (!is.null(model_output$params)) "params" else "beta",
-					fisher = model_output$fisher_information %||% model_output$XtWX,
-					weights = model_output$w %||% model_output$mu,
-					force_pd = TRUE
-				)
-			}
-			if (estimate_only) return(invisible(NULL))
-			ssq = model_output$ssq_b_2 %||% model_output$ssq_b_j
-			ssq = if (length(ssq) >= 1L) as.numeric(ssq)[1L] else NA_real_
-			private$cached_values$df = model_output$df %||% NA_real_
-			if (is.finite(ssq) && ssq > 0) {
-				private$cached_values$s_beta_hat_T = sqrt(ssq)
-				private$clear_nonestimable_state()
-			} else {
-				private$cache_nonestimable_se("model_standard_error_unavailable")
-			}
+			standard_model_cache_shared(private, estimate_only)
 		},
 		# Helper for subclasses to extract the policy-driven warm start arguments for C++ calls.
 			get_backend_warm_start_args = function(expected_length, expected_fisher_dim = expected_length) {
@@ -261,3 +232,60 @@ InferenceAsympLikStdModCacheNoParamBootstrap = R6::R6Class("InferenceAsympLikStd
 		is_a_asymp_lik_std_mod_cache_no_param_bootstrap = function() TRUE
 	))
 )
+
+# The shared() model-cache state machine of StandardModelCacheSource, also used
+# by InferenceIncidRiskDiff, which cannot compose the StandardModelCache
+# component (v1.0.6-TODO-193, code-duplication audit dup-fb4cd2ec3279). Fits
+# private$generate_mod() once, caches the estimate / SE / df and the warm start,
+# and records the non-estimable reason.
+#' @keywords internal
+#' @noRd
+standard_model_cache_shared = function(private, estimate_only = FALSE){
+	if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
+	if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
+	has_cached_se = !is.null(private$cached_values$s_beta_hat_T) &&
+		length(private$cached_values$s_beta_hat_T) == 1L &&
+		isTRUE(is.finite(private$cached_values$s_beta_hat_T))
+	if (isTRUE(!is.null(private$cached_values$beta_hat_T) && (estimate_only || has_cached_se))) return(invisible(NULL))
+	
+	# Abstract function implemented by daughter classes.
+	# Should return a list with 'b' (coeff vector), 'params' (full vector if diff from b),
+	# 'fisher_information' (Hessian matrix), and either 'ssq_b_2' or 'ssq_b_j'
+	# for the treatment-effect variance.
+	model_output = private$generate_mod(estimate_only = estimate_only) 
+	
+	private$cached_mod = model_output
+	if (is.null(model_output)) {
+		# A class may name a more specific reason for its NULL fit.
+		private$cache_nonestimable_estimate(private$cached_values$generate_mod_nonestimable_reason %||% "model_fit_unavailable")
+		private$cached_values$df = NA_real_
+		return(invisible(NULL))
+	}
+	beta_hat_T = as.numeric(model_output$beta_hat_T %||% model_output$b[2])[1L]
+	if (!is.finite(beta_hat_T)) {
+		private$cache_nonestimable_estimate("model_treatment_estimate_unavailable")
+		private$cached_values$df = NA_real_
+		return(invisible(NULL))
+	}
+	private$cached_values$beta_hat_T = beta_hat_T
+	
+	if (!is.null(model_output$b)) {
+		private$set_fit_warm_start(
+			as.numeric(model_output$params %||% model_output$b),
+			type = if (!is.null(model_output$params)) "params" else "beta",
+			fisher = model_output$fisher_information %||% model_output$XtWX,
+			weights = model_output$w %||% model_output$mu,
+			force_pd = TRUE
+		)
+	}
+	if (estimate_only) return(invisible(NULL))
+	ssq = model_output$ssq_b_2 %||% model_output$ssq_b_j
+	ssq = if (length(ssq) >= 1L) as.numeric(ssq)[1L] else NA_real_
+	private$cached_values$df = model_output$df %||% NA_real_
+	if (is.finite(ssq) && ssq > 0) {
+		private$cached_values$s_beta_hat_T = sqrt(ssq)
+		private$clear_nonestimable_state()
+	} else {
+		private$cache_nonestimable_se("model_standard_error_unavailable")
+	}
+}

@@ -15,8 +15,9 @@ using namespace Rcpp;
 //' Fast Digamma Function, Vectorized (C++ Backend)
 //'
 //' Computes the digamma function \eqn{\psi(x) = d/dx \log \Gamma(x)} elementwise
-//' over \code{x}, via an asymptotic expansion with a recurrence (reflection)
-//' shift for small arguments to keep the expansion accurate — the standard
+//' over \code{x}, via an asymptotic expansion with an upward recurrence shift
+//' (\eqn{\psi(x) = \psi(x + 1) - 1/x}, no reflection formula) for small
+//' positive arguments to keep the expansion accurate — the standard
 //' technique for evaluating digamma/trigamma to double precision without a
 //' lookup table. Used internally inside the package's negative-binomial, beta,
 //' zero-inflated/hurdle, and KK21 count-response likelihood, score, and Hessian
@@ -28,9 +29,10 @@ using namespace Rcpp;
 //' / Math Kernel Performance" benchmark report} for the full methodology and
 //' per-kernel results).
 //'
-//' @param x Numeric vector of arguments (should be finite and, per the digamma
-//'   function's domain, not a non-positive integer, where \eqn{\psi} has poles;
-//'   no domain validation is performed by this function).
+//' @param x Numeric vector of arguments (should be finite). The fast kernel
+//'   handles \eqn{x > 0}; any element \eqn{x \le 0} is passed to R's own
+//'   digamma routine instead (not accelerated; \code{NaN} at the poles, the
+//'   non-positive integers). No other domain validation is performed.
 //' @return A numeric vector of \eqn{\psi(x)} values, the same length as \code{x}.
 //' @references Abramowitz, M., and Stegun, I. A. (1972). \emph{Handbook of
 //'   Mathematical Functions}, Section 6.3, for the asymptotic expansion and
@@ -148,7 +150,7 @@ NumericVector fast_lgamma_vec_cpp(NumericVector x) {
 //' @param a Numeric vector of first shape arguments (should be positive; not
 //'   validated by this function).
 //' @param b Numeric vector of second shape arguments (should be positive; not
-//'   validated), recycled against \code{a} elementwise — \strong{must be the
+//'   validated), paired with \code{a} elementwise — \strong{must be the
 //'   same length as \code{a}}; unlike R's own vectorized arithmetic, this
 //'   function does not perform R-style shorter-vector recycling.
 //' @return A numeric vector of \eqn{\log B(a, b)} values, the same length as
@@ -260,17 +262,21 @@ NumericVector fast_qnorm_vec_cpp(NumericVector p) {
 //' Computes \eqn{\log \Phi(x)}, the log of the standard normal cumulative
 //' distribution function, elementwise over \code{x}, via the complementary
 //' error function kernel \code{fast_erfc} (\eqn{\Phi(x) = \tfrac{1}{2}
-//' \mathrm{erfc}(-x/\sqrt{2})}, evaluated in a form stable for large negative
-//' \code{x}, where \eqn{\Phi(x)} underflows in ordinary (non-log) arithmetic
-//' long before the true log-probability does), avoiding R's own
+//' \mathrm{erfc}(-x/\sqrt{2})}, with the log taken directly), avoiding R's own
 //' \code{\link[stats]{pnorm}} dispatch overhead. Faster than base R's
 //' \code{\link[stats]{pnorm}(x, log.p = TRUE)} — measured at 2.49x on a
 //' length-5000 vector (see the
 //' \href{https://github.com/kapelner/EDI/blob/main/R/benchmark/benchmark_model_fits_R.html}{"Utility
 //' / Math Kernel Performance" benchmark report}). Used internally inside the
 //' package's probit regression and other likelihood kernels that need a
-//' numerically stable normal log-CDF, e.g. for censored/truncated Gaussian
-//' contributions.
+//' normal log-CDF, e.g. for censored/truncated Gaussian contributions.
+//'
+//' The tails are clamped rather than computed: for \code{x <= -8} the result is
+//' the constant \code{-35.0496} (about \eqn{\log(6 \times 10^{-16})}) and for
+//' \code{x >= 8} it is \code{-6.661e-16}. Below \code{-8} the output therefore
+//' does not track the true \eqn{\log \Phi(x)} (e.g. \eqn{\log \Phi(-10)
+//' \approx -53.2}); use \code{\link[stats]{pnorm}(x, log.p = TRUE)} when the far
+//' lower tail matters.
 //'
 //' @param x Numeric vector of arguments.
 //' @return A numeric vector of \eqn{\log \Phi(x)} values, the same length as

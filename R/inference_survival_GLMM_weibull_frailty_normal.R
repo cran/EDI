@@ -96,7 +96,7 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 		#'   confidence interval is 1 - \code{alpha}. The default is 0.05.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -107,7 +107,7 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 		#' @param delta                                   The null difference to test against. Default is 0.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared()
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
@@ -169,15 +169,17 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 							X = as.matrix(X_m),
 							y = private$y[i_matched], dead = private$dead[i_matched],
 							group_id = as.integer(group_m),
-							estimate_only = TRUE,
+							estimate_only = FALSE,
 							optimization_alg = private$optimization_alg,
 							fixed_idx    = as.integer(c(p_m + 1L, p_m + 2L)),
 							fixed_values = as.numeric(private$cached_vc_params_matched)
 						),
 						error = function(e) NULL
 					)
-					if (!is.null(fit_fast_m) && isTRUE(fit_fast_m$converged) && length(fit_fast_m$b) >= 1L && is.finite(fit_fast_m$b[1L]))
+					if (!is.null(fit_fast_m) && isTRUE(fit_fast_m$converged) && length(fit_fast_m$b) >= 1L && is.finite(fit_fast_m$b[1L])) {
 						beta_m = as.numeric(fit_fast_m$b[1L])
+						ssq_m = tryCatch(as.numeric(fit_fast_m$vcov[1L, 1L]), error = function(e) NA_real_)
+					}
 				}
 				if (!is.finite(beta_m)) {
 					fit_m = .fit_weibull_frailty(
@@ -185,12 +187,12 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 						dead = private$dead[i_matched],
 						X = X_m,
 						pair_id = m_vec[i_matched],
-						estimate_only = estimate_only,
+						estimate_only = FALSE,
 						optimization_alg = private$optimization_alg
 					)
 					if (!is.null(fit_m) && is.finite(fit_m$beta)){
 						beta_m = fit_m$beta
-						if (!estimate_only && !is.null(fit_m$ssq) && is.finite(fit_m$ssq) && fit_m$ssq > 0)
+						if (!is.null(fit_m$ssq) && is.finite(fit_m$ssq) && fit_m$ssq > 0)
 							ssq_m = fit_m$ssq
 					}
 				}
@@ -206,54 +208,49 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 				if (!is.null(private$cached_vc_params_reservoir) && is.finite(private$cached_vc_params_reservoir[1L])) {
 					X_r_int = cbind("(Intercept)" = 1, as.matrix(X_r))
 					p_r = ncol(X_r_int)
+					# The parameter vector is (coefficients, log sigma), one-based, so log
+					# sigma is p_r + 1. It used to be p_r, which pinned the last coefficient
+					# (the treatment coefficient when there are no covariates) to the value
+					# of log sigma (v1.0.6-TODO-217).
 					fit_fast_r = tryCatch(
 						fast_weibull_regression_cpp(
 							y = private$y[i_reservoir], dead = private$dead[i_reservoir],
 							X    = X_r_int,
-							estimate_only = TRUE,
-							fixed_idx    = as.integer(p_r),
+							estimate_only = FALSE,
+							fixed_idx    = as.integer(p_r + 1L),
 							fixed_values = as.numeric(private$cached_vc_params_reservoir[1L])
 						),
 						error = function(e) NULL
 					)
-					if (!is.null(fit_fast_r) && isTRUE(fit_fast_r$converged) && length(fit_fast_r$b) >= 2L && is.finite(fit_fast_r$b[2L]))
-						beta_r = as.numeric(fit_fast_r$b[2L])
+					coef_fast_r = if (is.null(fit_fast_r)) NULL else (fit_fast_r$b %||% fit_fast_r$params)
+					if (!is.null(fit_fast_r) && isTRUE(fit_fast_r$converged) && length(coef_fast_r) >= 2L && is.finite(coef_fast_r[2L])) {
+						beta_r = as.numeric(coef_fast_r[2L])
+						ssq_r = tryCatch(as.numeric(fit_fast_r$vcov[2L, 2L]), error = function(e) NA_real_)
+					}
 				}
 				if (!is.finite(beta_r)) {
 					fit_r = .fit_standard_weibull_aft_from_matrix(
 						y = private$y[i_reservoir],
 						dead = private$dead[i_reservoir],
 						X = X_r,
-						estimate_only = estimate_only
+						estimate_only = FALSE,
+						jitter_seed = private$effective_draw_seed()
 					)
 					if (!is.null(fit_r) && is.finite(fit_r$beta)){
 						beta_r = fit_r$beta
-						if (!estimate_only && !is.null(fit_r$ssq) && is.finite(fit_r$ssq) && fit_r$ssq > 0)
+						if (!is.null(fit_r$ssq) && is.finite(fit_r$ssq) && fit_r$ssq > 0)
 							ssq_r = fit_r$ssq
 					}
 				}
 			}
-			# Pooling
-			m_ok = is.finite(beta_m) && (estimate_only || is.finite(ssq_m))
-			r_ok = is.finite(beta_r) && (estimate_only || is.finite(ssq_r))
-			if (m_ok && r_ok){
-				if (estimate_only) {
-					ssq_m_orig = private$cached_values$ssq_beta_T_matched
-					ssq_r_orig = private$cached_values$ssq_beta_T_reservoir
-					if (!is.null(ssq_m_orig) && !is.null(ssq_r_orig) && is.finite(ssq_m_orig) && is.finite(ssq_r_orig)){
-						w_star = ssq_r_orig / (ssq_r_orig + ssq_m_orig)
-						return(w_star * beta_m + (1 - w_star) * beta_r)
-					}
-					return(0.5 * beta_m + 0.5 * beta_r)
-				}
-				w_star = ssq_r / (ssq_r + ssq_m)
-				return(w_star * beta_m + (1 - w_star) * beta_r)
-			} else if (m_ok){
-				return(beta_m)
-			} else if (r_ok){
-				return(beta_r)
-			}
-			NA_real_
+			# Pooling (v1.0.6-TODO-217): the inverse-variance weights come from this
+			# draw's own fits, as in shared() (v1.0.6-TODO-132 rule), and a half
+			# without a usable variance is dropped, as shared() drops it. The
+			# statistic used to pool with the observed data's variances read from
+			# cached_values, or 50/50 when that cache was empty (a duplicate or a
+			# reused worker after its per-draw cache reset), so the observed
+			# statistic and the permuted ones were different functions of the data.
+			kk_ivwc_pool_halves(beta_m, ssq_m, beta_r, ssq_r)$beta
 		},
 		cached_vc_params_matched = NULL,
 		cached_vc_params_reservoir = NULL,
@@ -266,7 +263,7 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 			# the hardened QR column-dropping can only remove covariates.
 			X_full = .weibull_frailty_design_matrix(
 				private$w[i_matched],
-				if (ncol(as.matrix(private$X)) == 0L) NULL else private$get_X()[i_matched, , drop = FALSE]
+				if (ncol(as.matrix(private$get_X())) == 0L) NULL else private$get_X()[i_matched, , drop = FALSE]
 			)
 			attempt = private$fit_with_hardened_qr_column_dropping(
 				X_full = X_full,
@@ -303,7 +300,7 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 			split = split_kk_matched_reservoir_idx(private$m, private$n)
 			i_reservoir = split$reservoir_idx
 			if (length(i_reservoir) == 0L) return(invisible(NULL))
-			X_full = if (ncol(as.matrix(private$X)) == 0L){
+			X_full = if (ncol(as.matrix(private$get_X())) == 0L){
 				matrix(private$w[i_reservoir], ncol = 1L, dimnames = list(NULL, "w"))
 			} else {
 				cbind(w = private$w[i_reservoir], private$get_X()[i_reservoir, , drop = FALSE])
@@ -315,7 +312,8 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 						y = private$y[i_reservoir],
 						dead = private$dead[i_reservoir],
 						X = X_fit,
-						estimate_only = estimate_only
+						estimate_only = estimate_only,
+						jitter_seed = private$effective_draw_seed()
 					)
 					res
 				},
@@ -349,6 +347,15 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 			if (estimate_only && !is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
 			if (!estimate_only && !is.null(private$cached_values$s_beta_hat_T)) return(invisible(NULL))
 			if (!is.null(private$cached_values$beta_hat_T)) return(invisible(NULL))
+			# v1.0.6-TODO-132 (owner decision 2026-11-19): estimate_only = TRUE used to
+			# fit the halves without variances and pool them 50/50 (or accept a half
+			# with no finite variance), a different estimator from the reported
+			# inverse-variance-weighted one, and an estimate_only call left no SE
+			# behind for a later full call (the early return on a cached beta_hat_T
+			# below). Resampling replicates (jackknife, reusable worker, slow subset
+			# refit) all use estimate_only = TRUE, so they were not of the reported
+			# quantity. The IVW weights need both halves' variances, so every call
+			# now runs the full fit; estimate_only only selects the cache check.
 			if (is.null(private$cached_values$KKstats)){
 				private$compute_basic_match_data()
 			}
@@ -358,39 +365,28 @@ SurvivalGLMMWeibullFrailtyNormalIVWCSource = list(
 			nRT = KKstats$nRT
 			nRC = KKstats$nRC
 			if (m > 0){
-				private$frailty_for_matched_pairs(estimate_only = estimate_only)
+				private$frailty_for_matched_pairs(estimate_only = FALSE)
 			}
 			beta_m = private$cached_values$beta_T_matched
 			ssq_m = private$cached_values$ssq_beta_T_matched
 			m_ok = !is.null(beta_m) && is.finite(beta_m) &&
-			       (!estimate_only && !is.null(ssq_m) && is.finite(ssq_m) && ssq_m > 0 || estimate_only)
+			       !is.null(ssq_m) && is.finite(ssq_m) && ssq_m > 0
 			if (nRT > 0 && nRC > 0){
-				private$weibull_for_reservoir(estimate_only = estimate_only)
+				private$weibull_for_reservoir(estimate_only = FALSE)
 			}
 			beta_r = private$cached_values$beta_T_reservoir
 			ssq_r = private$cached_values$ssq_beta_T_reservoir
 			r_ok = !is.null(beta_r) && is.finite(beta_r) &&
-			       (!estimate_only && !is.null(ssq_r) && is.finite(ssq_r) && ssq_r > 0 || estimate_only)
+			       !is.null(ssq_r) && is.finite(ssq_r) && ssq_r > 0
 			if (m_ok && r_ok){
-				if (estimate_only){
-					if (!is.null(ssq_m) && !is.null(ssq_r) && is.finite(ssq_m) && is.finite(ssq_r)){
-						w_star = ssq_r / (ssq_r + ssq_m)
-						private$cached_values$beta_hat_T = w_star * beta_m + (1 - w_star) * beta_r
-					} else {
-						private$cached_values$beta_hat_T = 0.5 * beta_m + 0.5 * beta_r
-					}
-					return(invisible(NULL))
-				}
 				w_star = ssq_r / (ssq_r + ssq_m)
 				private$cached_values$beta_hat_T = w_star * beta_m + (1 - w_star) * beta_r
 				private$cached_values$s_beta_hat_T = sqrt(ssq_m * ssq_r / (ssq_m + ssq_r))
 			} else if (m_ok){
 				private$cached_values$beta_hat_T = beta_m
-				if (estimate_only) return(invisible(NULL))
 				private$cached_values$s_beta_hat_T = sqrt(ssq_m)
 			} else if (r_ok){
 				private$cached_values$beta_hat_T = beta_r
-				if (estimate_only) return(invisible(NULL))
 				private$cached_values$s_beta_hat_T = sqrt(ssq_r)
 			} else {
 				private$cached_values$beta_hat_T = NA_real_
@@ -468,15 +464,15 @@ SurvivalGLMMWeibullFrailtyNormalOneLikSource = list(
 		#'   estimate under Bayesian-bootstrap weights.
 		#' @param subject_or_block_weights Subject-, block-, cluster-, or matched-set
 		#'   bootstrap weights.
-		#' @param estimate_only If \code{TRUE}, compute only the weighted point
-		#'   estimate.
+		#' @param estimate_only If \code{TRUE}, cache only the weighted point
+		#'   estimate. Otherwise, also cache the cluster-robust surrogate-fit
+		#'   standard error for studentized Bayesian-bootstrap inference.
 		compute_estimate_with_bootstrap_weights = function(subject_or_block_weights, estimate_only = FALSE){
 			row_weights = private$expand_subject_or_block_weights_to_row_weights(subject_or_block_weights)
 			if (weights_are_effectively_constant(row_weights)) {
-				beta_hat_T = as.numeric(self$compute_estimate(estimate_only = TRUE))[1L]
+				beta_hat_T = as.numeric(self$compute_estimate(estimate_only = estimate_only))[1L]
 				if (is.finite(beta_hat_T)) {
 					private$cached_values$beta_hat_T = beta_hat_T
-					private$cached_values$s_beta_hat_T = NA_real_
 					return(private$cached_values$beta_hat_T)
 				}
 			}
@@ -493,11 +489,11 @@ SurvivalGLMMWeibullFrailtyNormalOneLikSource = list(
 			}
 			fit = weighted_weibull_bootstrap_surrogate_fit(private$y, private$dead, X_fit, row_weights, cluster = cluster_ids)
 			private$cached_values$beta_hat_T = if (is.null(fit)) NA_real_ else as.numeric(fit$beta_hat)
-			private$cached_values$s_beta_hat_T = NA_real_
+			private$cached_values$s_beta_hat_T = if (!estimate_only && !is.null(fit)) as.numeric(fit$se) else NA_real_
 			private$cached_values$beta_hat_T
 		},
 		#' @description Computes an asymptotic confidence interval for the treatment effect.
-		#' @param alpha Confidence level.
+		#' @param alpha Significance level; the interval has confidence level 1 - \code{alpha}. Default 0.05.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (!identical(self$get_testing_type(), "wald")) {
 				return(self$compute_asymp_confidence_interval_generic(alpha = alpha))
@@ -520,12 +516,11 @@ SurvivalGLMMWeibullFrailtyNormalOneLikSource = list(
 		# eval(body(InferenceMixinKKPassThrough$public$approximate_bootstrap_
 		# distribution_beta_hat_T)) }` restatement -- verified no-op, same as
 		# every other KK leaf this stretch and the identical fix in
-		# inference_survival_GLMM_weibull_frailty_loggamma.R: this class already splices
-		# `InferenceMixinKKPassThrough$public` via
-		# `as.list(modifyList(as.list(InferenceMixinKKPassThrough$public), list(...)))`
-		# below, so the raw source's own
-		# `approximate_bootstrap_distribution_beta_hat_T` is already present
-		# without this explicit re-evaluated copy.
+		# inference_survival_GLMM_weibull_frailty_loggamma.R: the KK
+		# pass-through `approximate_bootstrap_distribution_beta_hat_T` now
+		# arrives through the component's `dependencies = "KKPassThrough"` (the
+		# raw `modifyList` splice was removed; see the header above), so no
+		# explicit re-evaluated copy is needed here.
 	),
 	private = list(
 		is_a_kk_weibull_frailty_one_lik = function() TRUE,
@@ -557,7 +552,7 @@ SurvivalGLMMWeibullFrailtyNormalOneLikSource = list(
 			# required column so the hardened QR column-dropping can't remove it.
 			X_full = .weibull_frailty_design_matrix(
 				private$w,
-				if (ncol(as.matrix(private$X)) == 0L) NULL else private$get_X()
+				if (ncol(as.matrix(private$get_X())) == 0L) NULL else private$get_X()
 			)
 			attempt = private$fit_with_hardened_qr_column_dropping(
 				X_full = X_full,
@@ -771,13 +766,23 @@ SurvivalGLMMWeibullFrailtyNormalOneLikSource = list(
 
 #' Weibull Frailty IVWC Inference for KK Designs
 #'
-#' Log-normal (Gaussian random-intercept) frailty Weibull AFT estimator; see
-#' \code{\link[EDI:InferenceSurvivalGLMMWeibullFrailtyNormalIVWC]{InferenceSurvivalGLMMWeibullFrailtyNormalIVWC}}
-#' for the frailty-distribution details and contrast with the gamma-frailty
-#' \code{\link[EDI:InferenceSurvivalGLMMWeibullFrailtyLoggammaIVWC]{InferenceSurvivalGLMMWeibullFrailtyLoggammaIVWC}}
-#' (Clayton copula) alternative.
+#' Log-normal (Gaussian random-intercept) frailty Weibull AFT estimator. The
+#' matched pairs are fit by the AFT model \code{log(T) = X beta + u +
+#' sigma_eps * epsilon}, with \code{epsilon} standard extreme-value (Weibull
+#' margins) and a pair-shared Gaussian random intercept \code{u ~ N(0,
+#' sigma_u^2)}, i.e. a multiplicative log-normal frailty \code{exp(u)} on the
+#' time scale; the pair likelihood has no closed form and is evaluated by
+#' Gauss-Hermite quadrature. The reservoir is fit by a plain Weibull AFT
+#' regression, and the two treatment estimates are combined by inverse-variance
+#' weighting. For the classic gamma-frailty alternative (closed-form, the
+#' Clayton copula with Weibull margins) see
+#' \code{\link[EDI:InferenceSurvivalGLMMWeibullFrailtyLoggammaIVWC]{InferenceSurvivalGLMMWeibullFrailtyLoggammaIVWC}}.
 #'
 #' \strong{Legacy class.} Not fully tested in \code{comprehensive_tests.R}.
+#' \strong{No Bayesian bootstrap.} The Weibull frailty fitter takes no case weights, so this class does not
+#' offer the Bayesian bootstrap (\code{supports_bayesian_bootstrap()} is \code{FALSE}).
+#' Its other resampling methods are unaffected.
+#'
 #' @export
 # Migrated 2026-08-18 (fix_inference_hierarchy.md "KK And IVWC Estimators"):
 # formerly a thin R6 leaf on the abstract base
@@ -788,11 +793,25 @@ SurvivalGLMMWeibullFrailtyNormalOneLikSource = list(
 InferenceSurvivalGLMMWeibullFrailtyNormalIVWC = define_inference_class(
 	classname = "InferenceSurvivalGLMMWeibullFrailtyNormalIVWC",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "SurvivalGLMMWeibullFrailtyNormalIVWC"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"SurvivalGLMMWeibullFrailtyNormalIVWC"
+	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as the
 		# other survival KK migrations (RandCI's Zhang dispatch never applies).
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
+	),
+	private = list(
+		# v1.0.6-TODO-217: no Bayesian bootstrap. Without a weighted refit of this
+		# estimator the replicate fell through to the KK compound's generic
+		# mean-difference fallback, a different estimator from compute_estimate();
+		# the Weibull frailty fitter takes no case weights.
+		supports_bayesian_bootstrap = function() FALSE
 	),
 	metadata = list(likelihood_tier = "full"),
 	overrides = list(
@@ -811,6 +830,7 @@ InferenceSurvivalGLMMWeibullFrailtyNormalIVWC = define_inference_class(
 			"compute_estimate_with_bootstrap_weights"
 		),
 		private = c(
+			"supports_bayesian_bootstrap",
 			"resolve_jackknife_unit",
 			"jackknife_block_size_gt_one_unsupported",
 			"mark_jackknife_nonestimable_if_block_unsupported",
@@ -879,11 +899,26 @@ SurvivalGLMMWeibullFrailtyNormalOneLikLeafSource = list(
 
 #' Weibull Frailty Combined-Likelihood Inference for KK Designs
 #'
-#' Log-normal (Gaussian random-intercept) frailty Weibull AFT estimator; see
-#' \code{\link[EDI:InferenceSurvivalGLMMWeibullFrailtyNormalOneLik]{InferenceSurvivalGLMMWeibullFrailtyNormalOneLik}}
-#' for the frailty-distribution details and contrast with the gamma-frailty
-#' \code{\link[EDI:InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik]{InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik}}
-#' (Clayton copula) alternative.
+#' Log-normal (Gaussian random-intercept) frailty Weibull AFT estimator. Matched
+#' pairs follow the AFT model \code{log(T) = X beta + u + sigma_eps * epsilon},
+#' with \code{epsilon} standard extreme-value (Weibull margins) and a
+#' pair-shared Gaussian random intercept \code{u ~ N(0, sigma_u^2)}, i.e. a
+#' multiplicative log-normal frailty \code{exp(u)} on the time scale; the pair
+#' likelihood has no closed form and is evaluated by Gauss-Hermite quadrature.
+#' The matched-pair and reservoir contributions are fit as one combined
+#' likelihood, not combined by inverse-variance weighting (that variant is
+#' \code{\link[EDI:InferenceSurvivalGLMMWeibullFrailtyNormalIVWC]{InferenceSurvivalGLMMWeibullFrailtyNormalIVWC}}).
+#' For the classic gamma-frailty alternative (closed-form, the Clayton copula
+#' with Weibull margins) see
+#' \code{\link[EDI:InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik]{InferenceSurvivalGLMMWeibullFrailtyLoggammaOneLik}}.
+#'
+#' \strong{Small samples.} At n = 50, the score test (with or without
+#' covariates) can reject a true null up to about 9\% of the time at a nominal
+#' 5\% level, since its chi-squared reference is only an asymptotic
+#' approximation. The excess shrinks as n grows and is close to nominal by n =
+#' 200. With samples this small, use a larger sample or a randomization or
+#' bootstrap test.
+#' @eval rd_small_sample_section("InferenceSurvivalGLMMWeibullFrailtyNormalOneLik")
 #' @export
 # Migrated 2026-08-19 (fix_inference_hierarchy.md "Full-Likelihood
 # Estimators" / "KK And IVWC Estimators"): see
@@ -892,28 +927,20 @@ InferenceSurvivalGLMMWeibullFrailtyNormalOneLik = define_inference_class(
 	classname = "InferenceSurvivalGLMMWeibullFrailtyNormalOneLik",
 	inherit = Inference,
 	components = c(
-		"BayesianBootstrap", "ParametricLikelihoodBootstrap",
-		# Component order is load-bearing here: SurvivalGLMMWeibullFrailtyNormalOneLikLeaf
-		# is listed BEFORE SurvivalGLMMWeibullFrailtyNormalOneLik so the abstract's
-		# fuller initialize() (which handles use_rcpp/optimization_alg/
-		# init_kk_passthrough) resolves LAST and wins the collision -- the
-		# leaf's own initialize() was a `self$set_optimization_alg(...)` call
-		# immediately followed by `super$initialize()`, which under a flat
-		# composition has no path back into the abstract component's own
-		# initialize (Lesson 1 corollary); the leaf's own pre-call is also
-		# redundant regardless, since the abstract's initialize calls
-		# set_optimization_alg() itself (with allow_irls = FALSE) right after.
-		"SurvivalGLMMWeibullFrailtyNormalOneLikLeaf", "SurvivalGLMMWeibullFrailtyNormalOneLik"
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"ParametricLikelihoodBootstrap",
+		"SurvivalGLMMWeibullFrailtyNormalOneLikLeaf",
+		"SurvivalGLMMWeibullFrailtyNormalOneLik"
 	),
 	public = list(
 		# Pinned from InferenceRand -- same flattened-super$ rationale as every
 		# other survival KK migration this stretch.
 		compute_rand_two_sided_pval = InferenceRand$public_methods$compute_rand_two_sided_pval
 	),
-	# capabilities = "likelihood_ratio" is required explicitly -- same
-	# rationale as every class composing ParametricLikelihoodBootstrap
-	# directly (bypassing StandardModelCache).
-	metadata = list(likelihood_tier = "full", capabilities = "likelihood_ratio"),
+	metadata = list(likelihood_tier = "full"),
 	overrides = list(
 		public = c(
 			"compute_rand_two_sided_pval",
@@ -964,4 +991,3 @@ NULL
 #' @R6method InferenceSurvivalGLMMWeibullFrailtyNormalOneLik$compute_rand_two_sided_pval
 #' @template rand-compute-rand-two-sided-pval-params
 NULL
-

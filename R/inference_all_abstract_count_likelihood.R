@@ -100,6 +100,7 @@ CountLikelihoodPlumbingSource = list(
 			)
 		},
 		compute_lik_ratio_bootstrap_confidence_interval = function(alpha = 0.05, B = 199, show_progress = FALSE, min_number_usable_samples = 5L, max_attempts_per_replicate = 2L, root_tolerance = NULL, max_root_iterations = 8L){
+			edi_assert_lik_ratio_bootstrap_ci_B(B, alpha)
 			if (private$mark_count_likelihood_block_asymp_nonestimable()) return(private$count_likelihood_missing_ci(alpha))
 			private$cl_plumbing_param_boot_compute_lik_ratio_bootstrap_confidence_interval(
 				alpha = alpha,
@@ -220,7 +221,19 @@ CountLikelihoodPlumbingSource = list(
 			if (is.null(private$cached_values$beta_hat_T)) {
 				try(private$shared(estimate_only = TRUE), silent = TRUE)
 			}
-			private$cache_nonestimable_se("count_likelihood_asymp_block_size_gt_one_not_supported")
+			private$cache_procedure_failure("count_likelihood_asymp", "count_likelihood_asymp_block_size_gt_one_not_supported")
+			# A documented design gate, not a data failure: say so instead of a
+			# silent NA (v1.0.6-TODO-113).
+			edi_warn_procedure_na(self, private,
+				procedure = "asymptotic / likelihood-based inference",
+				reason = "count_likelihood_asymp_block_size_gt_one_not_supported",
+				detail = paste0(
+					"It is not supported on a blocked-cluster design whose blocks hold more than one cluster ",
+					"(its design-based variance step has no leave-one-cluster-out version within blocks). ",
+					"Use compute_bootstrap_confidence_interval() / compute_bootstrap_two_sided_pval() or ",
+					"compute_rand_two_sided_pval(), which resample or re-randomize whole clusters."
+				),
+				warning_class = "edi_unsupported_procedure")
 			TRUE
 		},
 			count_likelihood_missing_ci = function(alpha = 0.05){
@@ -228,25 +241,10 @@ CountLikelihoodPlumbingSource = list(
 				names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
 				ci
 			},
-		# Bootstrap fallback used when the asymptotic SE is unavailable. On a
-		# degenerate fit (e.g. an all-zero response) every replicate is ~identical,
-		# so the percentile CI has ~zero width -- non-estimability, not precision.
-		count_bootstrap_fallback_ci = function(alpha = 0.05){
-			if (isTRUE(private$cached_values$fit_degenerate)) return(private$count_likelihood_missing_ci(alpha))
-			ci = self$compute_bootstrap_confidence_interval(alpha = alpha)
-			est = suppressWarnings(as.numeric(private$cached_values$beta_hat_T)[1L])
-			if (length(ci) == 2L && all(is.finite(ci)) &&
-					(ci[2L] - ci[1L]) <= sqrt(.Machine$double.eps) * max(1, abs(est), na.rm = TRUE)) {
-				return(private$count_likelihood_missing_ci(alpha))
-			}
-			ci
-		},
-		# p-value counterpart: a degenerate fit (no MLE) has no meaningful
-		# bootstrap distribution either, so skip it and report NA.
-		count_bootstrap_fallback_pval = function(delta = 0){
-			if (isTRUE(private$cached_values$fit_degenerate)) return(NA_real_)
-			self$compute_bootstrap_two_sided_pval(delta = delta, na.rm = TRUE)
-		},
+		# v1.0.6-TODO-380: count_bootstrap_fallback_ci()/_pval(), the bootstrap
+		# interval/p-value the zero-augmented classes' Wald path returned when the
+		# asymptotic SE was unavailable, were removed: that path now returns NA via
+		# edi_wald_unavailable_na() (helper_robust_sandwich.R).
 		is_a_count_likelihood = function() TRUE,
 		cl_plumbing_asymp_lik_compute_asymp_confidence_interval = InferenceAsympLik$public_methods$compute_asymp_confidence_interval,
 		cl_plumbing_asymp_lik_compute_asymp_two_sided_pval = InferenceAsympLik$public_methods$compute_asymp_two_sided_pval,
@@ -260,7 +258,7 @@ CountLikelihoodPlumbingSource = list(
 # CountLikelihoodPlumbingSource above plus an is_a_ marker) was deleted
 # 2026-08-17 (fix_inference_hierarchy.md, "Base Deletion"): it had zero
 # remaining inheritors anywhere in the package -- every count class either
-# still descends through InferenceCountLikelihood (the with-param-bootstrap
-# base, which stays until those classes migrate) or has already migrated to
+# still descended through InferenceCountLikelihood (the with-param-bootstrap
+# base, since deleted) or had already migrated to
 # define_inference_class() composing the CountLikelihoodPlumbing/
 # CountCompositeLikelihood components, which read the Source lists directly.

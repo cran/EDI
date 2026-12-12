@@ -240,10 +240,10 @@ Utilities</h1>
 
 
 
-<p>EDI’s statistical model-fitting is implemented once, in C++, under
-<code>R/EDI/src/</code>, and exposed twice: to R via Rcpp
-(<code>fast_*_cpp</code> exports) and to Python via pybind11
-(<code>edi_kernels</code>, same argument names minus the
+<p>EDI (Experimental Design and Inference) implements its statistical
+model-fitting once, in C++, under <code>R/EDI/src/</code>, and exposes
+it twice: to R via Rcpp (<code>fast_*_cpp</code> exports) and to Python
+via pybind11 (<code>edi_kernels</code>, same argument names minus the
 <code>_cpp</code> suffix, and 0-based instead of 1-based indices — see
 below). This page documents the conventions and guarantees (and, just as
 importantly, the non-guarantees) that hold across essentially every one

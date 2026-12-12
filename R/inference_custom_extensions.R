@@ -28,7 +28,7 @@
 InferenceCustomAsymp = define_inference_class(
 	classname = "InferenceCustomAsymp",
 	inherit = Inference,
-	components = c("Wald", "NonparametricBootstrap"),
+	components = c("Jackknife", "Wald", "RandomizationCI"),
 	public = list(
 		#' @description Calls the user-defined fit callback for this custom inference path; see
 		#'   \code{\link[EDI:InferenceCustomAsymp]{InferenceCustomAsymp}}.
@@ -54,7 +54,7 @@ InferenceCustomAsymp = define_inference_class(
 		#' @return Confidence interval.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$run_custom_fit(estimate_only = FALSE)
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -64,14 +64,14 @@ InferenceCustomAsymp = define_inference_class(
 		#' @return P-value.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$run_custom_fit(estimate_only = FALSE)
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
 		},
 		# @description Computes a randomization two-sided p-value. Delegates to
 		#   the `RandomizationCI`-provided dispatch (Zhang incidence support,
-		#   type/args_for_type) since `NonparametricBootstrap` pulls in both
+		#   type/args_for_type) since this class composes both
 		#   `RandomizationTest` and `RandomizationCI`, and the two provide
 		#   conflicting `compute_rand_two_sided_pval` implementations.
 		compute_rand_two_sided_pval = InferenceRandCI$public_methods$compute_rand_two_sided_pval
@@ -119,6 +119,26 @@ InferenceCustomAsymp = define_inference_class(
 		get_degrees_of_freedom = function(){
 			private$run_custom_fit(estimate_only = FALSE)
 			private$cached_values$df
+		},
+		# v1.0.5 TODO-97 (2026-10-22): before the component dependency rewrite
+		# this class listed NonparametricBootstrap after Wald, so the
+		# NonparametricBootstrap defaults of these four reusable-worker hooks
+		# beat Wald's design-backed overrides: a user fit() is never run on a
+		# reused design-backed worker. Wald now depends on NonparametricBootstrap
+		# and therefore always composes after it, so the same defaults are
+		# restated here (bodies identical to NonparametricBootstrap /
+		# ResamplingCore) to keep that behavior unchanged.
+		supports_reusable_bootstrap_worker = function(){
+			FALSE
+		},
+		create_bootstrap_worker_state = function(){
+			NULL
+		},
+		load_bootstrap_sample_into_worker = function(worker_state, indices){
+			stop("Reusable bootstrap workers are not implemented for this class.")
+		},
+		compute_bootstrap_worker_estimate = function(worker_state){
+			stop("Reusable bootstrap workers are not implemented for this class.")
 		}
 	),
 	overrides = list(
@@ -144,6 +164,7 @@ InferenceCustomAsymp = define_inference_class(
 #'   `RandomizationTest` and `RandomizationCI`, and the two provide
 #'   conflicting `compute_rand_two_sided_pval` implementations.
 #' @template randci-compute-rand-two-sided-pval-params
+#' @return A two-sided p-value (a single-tail p-value when \code{alternative} is not \code{"two.sided"}).
 NULL
 
 #' Internal base for user-defined randomization inference extensions
@@ -166,9 +187,8 @@ InferenceCustomRand = define_inference_class(
 			stop("Custom inference subclasses must implement public$fit(estimate_only = FALSE).")
 		},
 		#' @description Compute the treatment-effect estimate by delegating to the
-		#'   user-supplied custom bootstrap estimator. See
-		#'   \code{\link[EDI:InferenceCustomBoot]{InferenceCustomBoot}} and
-		#'   \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}}.
+		#'   user-supplied custom estimator (the \code{$fit()} callback). See
+		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
 		#' @param estimate_only If TRUE, skip variance calculations.
 		#' @return The treatment estimate.
 		compute_estimate = function(estimate_only = FALSE){
@@ -210,6 +230,7 @@ InferenceCustomRand = define_inference_class(
 #'   implementations -- the same conflict `InferenceCustomAsymp` and
 #'   `InferenceCustomBoot` resolve the same way.
 #' @template randci-compute-rand-two-sided-pval-params
+#' @return A two-sided p-value (a single-tail p-value when \code{alternative} is not \code{"two.sided"}).
 NULL
 
 #' Internal base for user-defined bootstrap inference extensions
@@ -221,7 +242,7 @@ NULL
 InferenceCustomBoot = define_inference_class(
 	classname = "InferenceCustomBoot",
 	inherit = Inference,
-	components = "NonparametricBootstrap",
+	components = c("RandomizationCI", "NonparametricBootstrap"),
 	public = list(
 		#' @description Calls the user-defined fit callback for this custom inference path; see
 		#'   \code{\link[EDI:InferenceCustomAsymp]{InferenceCustomAsymp}}.
@@ -231,9 +252,9 @@ InferenceCustomBoot = define_inference_class(
 			stop("Custom inference subclasses must implement public$fit(estimate_only = FALSE).")
 		},
 		#' @description Compute the treatment-effect estimate by delegating to the
-		#'   user-supplied custom asymptotic estimator. See
-		#'   \code{\link[EDI:InferenceCustomAsymp]{InferenceCustomAsymp}} and
-		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
+		#'   user-supplied custom estimator (the \code{$fit()} callback). See
+		#'   \code{\link[EDI:InferenceCustomBoot]{InferenceCustomBoot}} and
+		#'   \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}}.
 		#' @param estimate_only If TRUE, skip variance calculations.
 		#' @return The treatment estimate.
 		compute_estimate = function(estimate_only = FALSE){
@@ -252,7 +273,7 @@ InferenceCustomBoot = define_inference_class(
 		},
 		# @description Computes a randomization two-sided p-value. Delegates to
 		#   the `RandomizationCI`-provided dispatch (Zhang incidence support,
-		#   type/args_for_type) since `NonparametricBootstrap` pulls in both
+		#   type/args_for_type) since this class composes both
 		#   `RandomizationTest` and `RandomizationCI`, and the two provide
 		#   conflicting `compute_rand_two_sided_pval` implementations.
 		compute_rand_two_sided_pval = InferenceRandCI$public_methods$compute_rand_two_sided_pval
@@ -273,5 +294,6 @@ InferenceCustomBoot = define_inference_class(
 #'   `RandomizationTest` and `RandomizationCI`, and the two provide
 #'   conflicting `compute_rand_two_sided_pval` implementations.
 #' @template randci-compute-rand-two-sided-pval-params
+#' @return A two-sided p-value (a single-tail p-value when \code{alternative} is not \code{"two.sided"}).
 NULL
 

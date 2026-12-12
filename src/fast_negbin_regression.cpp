@@ -265,6 +265,7 @@ ModelResult fast_neg_bin_internal(const Eigen::Ref<const Eigen::MatrixXd>& X,
                                   bool estimate_only = false,
                                   const Eigen::VectorXd* weights = nullptr) {
     int p = X.cols();
+    require_square_matrix(warm_start_fisher_info, p + 1, "warm_start_fisher_info");
     ModelResult res;
     Eigen::VectorXd params = Eigen::VectorXd::Zero(p + 1);
     const Eigen::VectorXd y_double = y.cast<double>();
@@ -399,6 +400,17 @@ Eigen::MatrixXd get_negbin_regression_expected_hessian_cpp(const Eigen::Map<Eige
     return fun.expected_hessian(params);
 }
 
+// eps_g: TODO-116 wanted 1e-10 to match MASS::glm.nb to ~1e-6, but the
+// optimizer usually cannot reach that gradient norm: it runs to the iteration
+// cap and ends with a NaN gradient, so the fit is reported unconverged.
+// Measured over 40 seeded Poisson-like datasets per size, the 1e-10 default
+// converged 7/40 (n = 20), 15/40 (n = 100) and 22/40 (n = 300), against 40/40
+// at every size for 1e-6. The tight tolerance is therefore opt-in per call,
+// not the default: InferenceCountNegBin asks for NEGBIN_FIT_EPS_G and refits
+// at the fallback when that fit does not converge (negbin_fit_with_eps_fallback()).
+// This has to sit above the roxygen block: inside the parameter list the Rcpp
+// attribute parser reads its words as parameters, and between the roxygen
+// block and the export tag it detaches the docs from the function.
 //' Fast Negative Binomial Regression with Variance (C++ Backend)
 //'
 //' Fits the same mean/dispersion-parameterized negative-binomial regression as
@@ -409,13 +421,11 @@ Eigen::MatrixXd get_negbin_regression_expected_hessian_cpp(const Eigen::Map<Eige
 //' @details
 //' \strong{Variance computation.} The working-weights curvature matrix
 //' \code{res.XtWX} (over all \code{p + 1} parameters) is restricted to the
-//' free (non-\code{fixed_idx}) parameters and inverted via a \strong{plain
-//' matrix inverse} (\code{.inverse()}, not a rank-aware pseudo-inverse as used
-//' by, e.g., \code{\link{fast_adjacent_category_logit_with_var_cpp}}) before
-//' being expanded back to the full \code{(p + 1) x (p + 1)} size as
-//' \code{vcov}. A rank-deficient or near-singular design (after restricting to
-//' free parameters) will therefore produce numerically unstable or \code{NaN}
-//' variances rather than a graceful fallback.
+//' free (non-\code{fixed_idx}) parameters. A \code{FullPivLU} invertibility
+//' check guards the same plain matrix inverse used previously, so invertible
+//' fits retain their existing covariance values while a singular or non-finite
+//' free block returns a \code{NaN} covariance. Callers should check
+//' \code{is.finite(vcov)} before using its entries.
 //'
 //' @param X A numeric matrix of predictors, \eqn{n \times p}.
 //' @param y A numeric (integer-valued) vector of non-negative observed
@@ -423,7 +433,8 @@ Eigen::MatrixXd get_negbin_regression_expected_hessian_cpp(const Eigen::Map<Eige
 //' @param warm_start_params Optional starting values for coefficients and dispersion. If provided, \code{smart_cold_start} is ignored.
 //' @param smart_cold_start Logical. If TRUE, use an initial OLS-based guess when starting from scratch (a "cold start") with no prior knowledge. This is ignored if a warm start is provided.
 //' @param maxit Maximum number of optimizer iterations.
-//' @param eps_f Convergence tolerance on the objective (log-likelihood) value.
+//' @param eps_f Currently unused (accepted for interface compatibility); only
+//'   \code{eps_g} is passed to the optimizer.
 //' @param eps_g Convergence tolerance on the gradient norm.
 //' @param fixed_idx Optional integer indices (into the \code{c(beta, log(theta))}
 //'   parameter layout) of parameters to hold fixed rather than estimate.
@@ -432,20 +443,31 @@ Eigen::MatrixXd get_negbin_regression_expected_hessian_cpp(const Eigen::Map<Eige
 //' @param optimization_alg Optimization algorithm: \code{"lbfgs"} (default) or \code{"newton_raphson"}.
 //' @param warm_start_fisher_info Optional initial Fisher Information matrix to
 //'   warm-start curvature information.
+//' @param estimate_only Logical; leave at \code{FALSE} here. If \code{TRUE}, the
+//'   curvature matrix is not computed (\code{hess_fisher_info_matrix} is all zeros),
+//'   so \code{vcov} is not a usable variance estimate.
 //' @return A list with components \code{b} (\eqn{\hat\beta}),
-//'   \code{theta_hat} (\eqn{\hat\theta}), \code{logLik}, \code{vcov} (the full
-//'   \code{(p + 1) x (p + 1)} parameter variance-covariance matrix),
-//'   \code{converged}, \code{iterations}, and \code{hess_fisher_info_matrix}
-//'   (the working-weights curvature matrix \code{vcov} was inverted from).
+//'   \code{theta_hat} (\eqn{\hat\theta}), \code{logLik}, \code{converged},
+//'   \code{num_iter} (optimizer iterations), \code{hit_iteration_cap},
+//'   \code{gradient_norm}, \code{min_eigenvalue_information},
+//'   \code{dispersion_at_poisson_boundary} (whether \eqn{\hat\theta} sits at the
+//'   Poisson boundary), \code{information_invertible} (whether the free
+//'   information block passed the invertibility check),
+//'   \code{hess_fisher_info_matrix} (the working-weights curvature matrix
+//'   \code{vcov} was inverted from), and \code{vcov} (the full
+//'   \code{(p + 1) x (p + 1)} parameter variance-covariance matrix).
 //' @seealso \code{\link{fast_neg_bin_cpp}} for the estimate-only variant and
 //'   full model documentation; \code{\link{fast_neg_bin_weighted_cpp}} for the
 //'   row-weighted estimate-only variant.
 //' @export
 //' @keywords internal
 //' @examples
-//' X = matrix(rnorm(100), 10, 10)
-//' y = rpois(10, 2)
-//' fast_neg_bin_with_var_cpp(X, y)
+//' set.seed(1)
+//' n = 100
+//' X = cbind(1, rbinom(n, 1, 0.5), matrix(rnorm(n * 2), n, 2))
+//' y = rnbinom(n, mu = exp(0.5 + 0.4 * X[, 2] + 0.2 * X[, 3]), size = 2)
+//' fit = fast_neg_bin_with_var_cpp(X, y)
+//' fit$vcov
 // [[Rcpp::export]]
 List fast_neg_bin_with_var_cpp( const Eigen::Map<Eigen::MatrixXd>& X,
 		SEXP y,
@@ -482,7 +504,8 @@ List fast_neg_bin_with_var_cpp( const Eigen::Map<Eigen::MatrixXd>& X,
     FixedParamSpec information_spec = negbin_information_spec(
         fixed_spec, X.cols(), res.dispersion_at_poisson_boundary);
     Eigen::MatrixXd H_free = subset_matrix(res.XtWX, information_spec.free_idx, information_spec.free_idx);
-    Eigen::MatrixXd cov_free = H_free.inverse();
+    bool information_invertible = false;
+    Eigen::MatrixXd cov_free = invert_free_information(H_free, information_invertible);
     Eigen::MatrixXd vcov = expand_free_covariance(X.cols() + 1, information_spec, cov_free, true);
     return edi::to_rcpp_list(edi::ResultMap()
         .set("b", res.b)
@@ -494,29 +517,37 @@ List fast_neg_bin_with_var_cpp( const Eigen::Map<Eigen::MatrixXd>& X,
         .set("gradient_norm", res.gradient_norm)
         .set("min_eigenvalue_information", res.min_eigenvalue_information)
         .set("dispersion_at_poisson_boundary", res.dispersion_at_poisson_boundary)
+        .set("information_invertible", information_invertible)
         .set("hess_fisher_info_matrix", res.XtWX)
         .set("vcov", vcov));
 }
 
 //' @title Fast Negative Binomial Regression (C++)
-//' @description High-performance negative binomial regression fitting.
-//' @param X A numeric matrix of predictors.
-//' @param y A numeric vector of responses.
+//' @param X A numeric matrix of predictors, \eqn{n \times p}; include an
+//'   explicit intercept column if desired (no implicit intercept).
+//' @param y A numeric vector of non-negative observed counts, length \eqn{n};
+//'   coerced to integer before fitting.
 //' @param warm_start_params Optional starting values for coefficients and dispersion. If provided, \code{smart_cold_start} is ignored.
 //' @param smart_cold_start Logical. If TRUE, use an initial OLS-based guess when starting from scratch (a "cold start") with no prior knowledge. This is ignored if a warm start is provided.
-//' @param maxit Maximum number of iterations.
-//' @param eps_f Convergence tolerance for function value.
-//' @param eps_g Convergence tolerance for gradient.
-//' @param fixed_idx Optional indices of fixed parameters.
-//' @param fixed_values Optional values for fixed parameters.
-//' @param optimization_alg Optimization algorithm.
-//' @param warm_start_fisher_info Optional initial Fisher Information matrix for the first IRLS iteration.
-//' @return A list containing coefficients, theta, and convergence status.
+//' @param maxit Maximum number of optimizer iterations.
+//' @param eps_f Currently unused (accepted for interface compatibility); only
+//'   \code{eps_g} is passed to the optimizer.
+//' @param eps_g Convergence tolerance on the gradient norm (the optimizer's
+//'   stopping criterion).
+//' @param fixed_idx Optional integer indices (into the \code{c(beta, log(theta))}
+//'   parameter layout) of parameters to hold fixed rather than estimate.
+//' @param fixed_values Optional values to fix the parameters named by
+//'   \code{fixed_idx} at.
+//' @param optimization_alg Optimization algorithm: \code{"lbfgs"} (default) or \code{"newton_raphson"}.
+//' @param warm_start_fisher_info Optional initial Fisher Information matrix to
+//'   warm-start curvature information for the optimizer.
 //' @export
 //' @keywords internal
 //' @examples
-//' X = matrix(rnorm(100), 10, 10)
-//' y = rpois(10, 2)
+//' set.seed(1)
+//' n = 100
+//' X = cbind(1, rbinom(n, 1, 0.5), matrix(rnorm(n * 2), n, 2))
+//' y = rnbinom(n, mu = exp(0.5 + 0.4 * X[, 2] + 0.2 * X[, 3]), size = 2)
 //' fast_neg_bin_cpp(X, y)
 // [[Rcpp::export]]
 List fast_neg_bin_cpp(const Eigen::Map<Eigen::MatrixXd>& X, SEXP y, Nullable<NumericVector> warm_start_params = R_NilValue, bool smart_cold_start = false, int maxit = 1000, double eps_f = 1e-8, double eps_g = 1e-6, Rcpp::Nullable<Rcpp::IntegerVector> fixed_idx = R_NilValue, Rcpp::Nullable<Rcpp::NumericVector> fixed_values = R_NilValue, std::string optimization_alg = "lbfgs", Rcpp::Nullable<Rcpp::NumericMatrix> warm_start_fisher_info = R_NilValue, bool estimate_only = false) {
@@ -566,7 +597,8 @@ List fast_neg_bin_cpp(const Eigen::Map<Eigen::MatrixXd>& X, SEXP y, Nullable<Num
 //' @param warm_start_params Optional starting values for coefficients and dispersion. If provided, \code{smart_cold_start} is ignored.
 //' @param smart_cold_start Logical. If TRUE, use an initial OLS-based guess when starting from scratch (a "cold start") with no prior knowledge. This is ignored if a warm start is provided.
 //' @param maxit Maximum number of optimizer iterations.
-//' @param eps_f Convergence tolerance on the objective (log-likelihood) value.
+//' @param eps_f Currently unused (accepted for interface compatibility); only
+//'   \code{eps_g} is passed to the optimizer.
 //' @param eps_g Convergence tolerance on the gradient norm.
 //' @param fixed_idx Optional integer indices (into the \code{c(beta, log(theta))}
 //'   parameter layout) of parameters to hold fixed rather than estimate.
@@ -575,19 +607,25 @@ List fast_neg_bin_cpp(const Eigen::Map<Eigen::MatrixXd>& X, SEXP y, Nullable<Num
 //' @param optimization_alg Optimization algorithm: \code{"lbfgs"} (default) or \code{"newton_raphson"}.
 //' @param warm_start_fisher_info Optional initial Fisher Information matrix to
 //'   warm-start curvature information.
-//' @param estimate_only If TRUE, skip Fisher information calculation.
+//' @param estimate_only Logical; if \code{TRUE}, skip the Fisher information
+//'   calculation: the returned \code{fisher_information} is then a matrix of zeros.
 //' @return A list with the same components as \code{\link{fast_neg_bin_cpp}}:
 //'   \code{b}, \code{theta_hat}, \code{logLik}, \code{converged},
-//'   \code{iterations}, and \code{fisher_information} (all reflecting the
-//'   weighted log-likelihood).
+//'   \code{num_iter}, \code{hit_iteration_cap}, \code{gradient_norm},
+//'   \code{min_eigenvalue_information}, \code{dispersion_at_poisson_boundary},
+//'   and \code{fisher_information} (all reflecting the weighted log-likelihood).
 //' @seealso \code{\link{fast_neg_bin_cpp}} for the unweighted model and full
 //'   documentation.
 //' @export
 //' @keywords internal
 //' @examples
-//' X = matrix(rnorm(100), 10, 10)
-//' y = rpois(10, 2)
-//' fast_neg_bin_weighted_cpp(X, y, weights = rep(1, 10))
+//' set.seed(1)
+//' n = 100
+//' X = cbind(1, rbinom(n, 1, 0.5), matrix(rnorm(n * 2), n, 2))
+//' y = rnbinom(n, mu = exp(0.5 + 0.4 * X[, 2] + 0.2 * X[, 3]), size = 2)
+//' # e.g. bootstrap-style weights: some rows dropped (0), some doubled (2)
+//' w = sample(c(0, 1, 2), n, replace = TRUE)
+//' fast_neg_bin_weighted_cpp(X, y, weights = w)
 // [[Rcpp::export]]
 List fast_neg_bin_weighted_cpp(const Eigen::Map<Eigen::MatrixXd>& X, SEXP y, SEXP weights, Nullable<NumericVector> warm_start_params = R_NilValue, bool smart_cold_start = false, int maxit = 1000, double eps_f = 1e-8, double eps_g = 1e-6, Rcpp::Nullable<Rcpp::IntegerVector> fixed_idx = R_NilValue, Rcpp::Nullable<Rcpp::NumericVector> fixed_values = R_NilValue, std::string optimization_alg = "lbfgs", Rcpp::Nullable<Rcpp::NumericMatrix> warm_start_fisher_info = R_NilValue, bool estimate_only = false) {
 	NumericVector weights_r_coerced(weights); Eigen::Map<const Eigen::VectorXd> weights_vec_coerced(weights_r_coerced.begin(), weights_r_coerced.size());

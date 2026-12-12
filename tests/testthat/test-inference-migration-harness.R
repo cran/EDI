@@ -165,19 +165,26 @@ test_that("custom randomization migration golden tests compare distribution and 
 
 	builders = inference_migration_golden_design_builders()
 	design_continuous = builders[["continuous"]](n = 12L, seed = 20260728L)
+	# r = 12, not 9 (v1.0.6-TODO-202): the p-value needs at least 10 finite draws, so
+	# r = 9 returned NA on both sides (edi_procedure_na_warning) and the comparison
+	# checked NA == NA. The edi_perfect_predictor_warning that TODO-202 also muffled here
+	# is gone at the source: the shared fixture's noise is no longer collinear with x
+	# (v1.0.6-TODO-204), so expect_silent() now covers every warning class.
 	expect_silent(expect_inference_migration_outputs_equal(
 		legacy_class = CustomRandLegacy,
 		migrated_class = CustomRandMigrated,
 		design = design_continuous,
-		method_calls = method_calls_for(n = 12L),
+		method_calls = method_calls_for(n = 12L, r = 12L),
 		tolerance = 1e-12
 	))
 	# Incidence deliberately no longer compares legacy vs. migrated bit-for-bit
 	# (fix_custom_randomization_statistic.md TODO-1): InferenceCustomRand now
-	# composes RandomizationCI (not just RandomizationTest), which pulls in the
-	# Zhang exact-combined-test dispatch for Bernoulli/matched incidence
-	# designs (see should_use_zhang_incidence_randomization()'s has_private_
-	# method("compute_exact_two_sided_pval_rand") check). CustomRandLegacy
+	# composes RandomizationCI (not just RandomizationTest), so it supports
+	# incidence randomization p-values for Bernoulli/matched incidence designs
+	# (see should_use_zhang_incidence_randomization()'s has_private_
+	# method("compute_exact_two_sided_pval_rand") check; since 2026-10-20 the
+	# p-value comes from the w draws, which need r >= 10 finite draws, hence
+	# r = 12 below). CustomRandLegacy
 	# above deliberately mimics the OLD RandomizationTest-only shape and so
 	# still reports "unsupported" for incidence; that is the expected,
 	# intentional divergence this test now documents rather than treats as a
@@ -187,11 +194,11 @@ test_that("custom randomization migration golden tests compare distribution and 
 	migrated_incidence = CustomRandMigrated$new(design_incidence)
 	legacy_pval_result = inference_migration_call_optional_method(
 		legacy_incidence, "compute_rand_two_sided_pval",
-		list(delta = 0, r = 9L, show_progress = FALSE, permutations = make_permutations(12L, 9L))
+		list(delta = 0, r = 12L, show_progress = FALSE, permutations = make_permutations(12L, 12L))
 	)
 	migrated_pval_result = inference_migration_call_optional_method(
 		migrated_incidence, "compute_rand_two_sided_pval",
-		list(delta = 0, r = 9L, show_progress = FALSE, permutations = make_permutations(12L, 9L))
+		list(delta = 0, r = 12L, show_progress = FALSE, permutations = make_permutations(12L, 12L))
 	)
 	expect_identical(legacy_pval_result$status, "unsupported")
 	expect_identical(migrated_pval_result$status, "ok")
@@ -211,7 +218,9 @@ test_that("migrated custom randomization host exposes only randomization-test/CI
 
 	expect_true(all(randomization_methods %in% methods))
 	expect_equal(intersect(disallowed_methods, methods), character())
-	expect_identical(EDI:::get_effective_components("InferenceCustomRand"), c("RandomizationTest", "RandomizationCI"))
+	# ResamplingCore (v1.0.5 TODO-97) arrives as RandomizationTest's dependency;
+	# it adds private helpers only, no capability or public method.
+	expect_identical(EDI:::get_effective_components("InferenceCustomRand"), c("ResamplingCore", "RandomizationTest", "RandomizationCI"))
 	expect_identical(EDI:::get_effective_capabilities("InferenceCustomRand"), c("randomization_test", "randomization_ci"))
 	expect_silent(EDI:::mark_custom_randomization_classes_migrated("InferenceCustomRand"))
 	expect_identical(

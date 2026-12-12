@@ -21,7 +21,7 @@ w = des$get_w()
 mu  = plogis(-0.5 + true_logit_shift * w - 0.1 * X$severity + 0.4 * X$prior)
 phi = 15                                  # Beta precision
 y   = rbeta(n, mu * phi, (1 - mu) * phi)
-y   = pmin(pmax(y, 1e-4), 1 - 1e-4)       # keep strictly inside (0, 1)
+y   = pmin(pmax(y, 1e-4), 1 - 1e-4)       # strictly inside (0, 1), for the Beta fit
 des$add_all_subject_responses(y)
 
 inf = InferencePropFractionalLogit$new(des, verbose = FALSE)
@@ -34,7 +34,7 @@ inf$compute_asymp_two_sided_pval()
 inf$set_seed(1)
 inf$compute_rand_two_sided_pval(r = 200, show_progress = FALSE)
 inf$set_seed(1)
-inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 200, show_progress = FALSE)
+inf$compute_bootstrap_confidence_interval(alpha = 0.05, B = 501, show_progress = FALSE)
 
 ## ----beta---------------------------------------------------------------------
 inf_beta = InferencePropBetaRegr$new(des, verbose = FALSE)

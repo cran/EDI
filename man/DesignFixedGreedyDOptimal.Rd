@@ -88,6 +88,54 @@ local generator from R's own RNG stream, so a fixed \code{seed} yields identical
 draws (this corrects the former classes' documentation, which predated the RNG
 migration).
 
+\strong{Relation to \code{\link[EDI:DesignFixedGreedy]{DesignFixedGreedy}}: the
+same draws at the defaults.} With \code{objective = "D"} (any \code{interest}) or
+\code{objective = "A", interest = "treatment"} and no \code{prior_precision}, this
+class returns exactly the same allocations as \code{DesignFixedGreedy} with its
+defaults (\code{objective = "mahal_dist"}, \code{n_iter = Inf}) for the same seed and
+the same \code{prob_T}, at any \code{prob_T} and for odd \eqn{n} too (both classes
+fix the treated count at \eqn{n_T = \mathrm{round}(n \cdot prob\_T)}). This is a mathematical identity, not a
+coincidence. Write \eqn{X_c} for the centered covariates, \eqn{S} for their sample
+covariance, and \eqn{n_C = n - n_T}. Because the column space of \eqn{Z_0 = [1\ X]}
+splits orthogonally into the intercept and \eqn{X_c},
+\eqn{w^\top P w = n_T^2/n + (X_c^\top w)^\top (X_c^\top X_c)^{-1} (X_c^\top w)}, and
+\eqn{X_c^\top w = (n_T n_C / n)(\bar{x}_T - \bar{x}_C)}. Hence
+\deqn{s(w) = \frac{n_T n_C}{n} - \frac{n_T^2 n_C^2}{n^2 (n - 1)} (\bar{x}_T - \bar{x}_C)^\top S^{-1} (\bar{x}_T - \bar{x}_C):}{s(w) = n_T n_C / n - n_T^2 n_C^2 / (n^2 (n - 1)) * (xbar_T - xbar_C)' S^-1 (xbar_T - xbar_C):}
+the information about the treatment effect is a constant minus a positive multiple
+of the squared Mahalanobis distance between the treated and control covariate means,
+which is \code{DesignFixedGreedy}'s default criterion up to a positive factor.
+Maximizing one is minimizing the other, so the two rank every allocation the same
+way; both draw the same starting allocation from the seed and apply the same
+best-improving-swap rule, so they take the same steps to the same local optimum. In
+words: once the number of treated subjects is fixed, balancing the covariate means
+in Mahalanobis distance and maximizing the precision of the treatment effect in a
+linear model with an intercept are the same goal.
+Ties are the exception: the two searches compute their criteria
+differently in floating point, so when covariates have ties and several swaps improve
+the criterion by the same amount, they can break the tie differently and stop at
+different allocations with nearly the same balance. In one example with weights
+rounded to 0.1 and ages in whole weeks, 10 of 20 draws agreed.
+
+The two classes give different draws when:
+\itemize{
+  \item \code{objective = "A"} with \code{interest = "all"} or a covariate subset.
+    The trace criterion \eqn{(w^\top H w + 1)/s(w)} also weighs the precision of
+    the covariate coefficients, so it is not a function of the Mahalanobis distance
+    alone.
+  \item \code{prior_precision} is supplied. The ridge term replaces \eqn{S} with a
+    shrunken covariance, so the ranking moves away from plain Mahalanobis distance;
+    the larger the prior precision, the more draws differ.
+  \item \code{DesignFixedGreedy} is run with \code{objective = "abs_sum_diff"}, with
+    a finite \code{n_iter} (stochastic swaps), or falls back to
+    \code{"abs_sum_diff"} because the Cholesky factorization of its covariate
+    covariance fails.
+}
+The two kernels compute swap gains with different arithmetic, so a floating-point
+near-tie between two candidate swaps could in principle be broken differently.
+In practice, use \code{DesignFixedGreedy} for balanced Mahalanobis balancing (it
+also offers \code{"abs_sum_diff"} and stochastic search), and this class for
+unequal allocation, A-optimality, or a Bayesian prior.
+
 \strong{Covariate-subset criteria (D_s/A_s) via \code{interest = } a formula or
 names.} \code{interest} also accepts a one-sided formula (e.g.
 \code{~ x1 + x2}) or a character vector of model-matrix column names, meaning
@@ -112,7 +160,7 @@ default covariate set downstream inference adjusts for
 \code{interest} affects the allocation criterion only. General \emph{contrast
 matrices} (D_A), and interest sets excluding the treatment coefficient, arrive
 with Stage 2 of the merge plan (the generalized-criterion kernel; see
-\code{package_metadata/finished_features/fix_design_hierarchy.md}).
+\code{package_metadata/finished_features/v1_0_0/fix_design_hierarchy.md}).
 
 \strong{Constraints and fallbacks.} \code{prob_T} may be any value in \eqn{(0, 1)}
 for which \eqn{1 \le \mathrm{round}(n \cdot \mathrm{prob}_T) \le n - 1}. If no
@@ -149,7 +197,6 @@ Atkinson, A. C., Donev, A. N., and Tobias, R. D. (2007).
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subject_responses'><code>DesignFixed$add_all_subject_responses()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subjects_to_experiment'><code>DesignFixed$add_all_subjects_to_experiment()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-assign_w_to_all_subjects'><code>DesignFixed$assign_w_to_all_subjects()</code></a></li>
-  <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-overwrite_all_subject_assignments'><code>DesignFixed$overwrite_all_subject_assignments()</code></a></li>
 </ul>
 </details>
 <details><summary>+ inherited public methods from Design</summary>
@@ -193,6 +240,7 @@ Atkinson, A. C., Donev, A. N., and Tobias, R. D. (2007).
   <li><a href='../../EDI/html/Design.html#method-Design-is_blocking_design'><code>Design$is_blocking_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_fixed_sample_size'><code>Design$is_fixed_sample_size()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_matching_design'><code>Design$is_matching_design()</code></a></li>
+  <li><a href='../../EDI/html/Design.html#method-Design-overwrite_all_subject_assignments'><code>Design$overwrite_all_subject_assignments()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-prepare_for_resampling_replay'><code>Design$prepare_for_resampling_replay()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-randomization_family'><code>Design$randomization_family()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-supports'><code>Design$supports()</code></a></li>
@@ -275,7 +323,12 @@ values (the stochastic swap mode shared with
 \code{\link[EDI:DesignFixedGreedy]{DesignFixedGreedy}}) arrive with the
 Stage-2 shared search engine and currently raise an error.}
       \item{\code{include_is_missing_as_a_new_feature}}{Flag for missingness indicators.}
-      \item{\code{n}}{Sample size (if fixed).}
+      \item{\code{n}}{The sample size. If \code{NULL} (default), \code{n} is set to
+\code{nrow(X_all)} when the subjects are added with
+\code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+\code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+(a covariate-free design such as iBCRD or Bernoulli can then assign without
+\code{X}).}
       \item{\code{verbose}}{Flag for verbosity.}
       \item{\code{missingness_method}}{How to handle missing values in covariates.}
       \item{\code{design_formula}}{A formula object.}
@@ -317,7 +370,10 @@ claimed, the optimality search \emph{is} reproducible via \code{seed}
     \if{html}{\out{</div>}}
   }
   \subsection{Returns}{
-    \code{"treatment"} or \code{"all"}.
+    The \code{interest} argument as validated at construction:
+  \code{"treatment"}, \code{"all"}, a one-sided formula (a formula string
+  is returned as the formula it was promoted to), or a character vector of
+  model-matrix column names.
   }
 }
 

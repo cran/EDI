@@ -699,6 +699,9 @@ LikelihoodFitResult fast_stereotype_logit_internal(
 	int n_par = params.size();
 	int n_alpha = model.num_alpha();
 	int p = model.num_params() - n_alpha - model.num_gamma();
+	if (warm_start_beta.has_value() && warm_start_beta->size() != p)
+		throw std::invalid_argument("warm_start_beta must have length equal to ncol(X)");
+	require_square_matrix(warm_start_fisher_info, n_par, "warm_start_fisher_info");
 
 	if (warm_start_params.has_value()) {
 		params = *warm_start_params;
@@ -719,6 +722,40 @@ LikelihoodFitResult fast_stereotype_logit_internal(
 	if (warm_start_fisher_info.has_value()) {
 		info_start = *warm_start_fisher_info;
 		info_start_ptr = &info_start;
+	}
+
+	// Cold start (no warm_start_params): beta = 0, where the loadings gamma carry
+	// no information, so the first Newton step can send a loading to +-Inf and
+	// the fit stalls at a non-optimal boundary point (n = 800, K = 3: neg-loglik
+	// 755.7 vs the MLE 732.7). Fit the adjacent-category model first (gamma held
+	// at 0, i.e. equally spaced phi; beta is identified there), then release
+	// gamma from that point -- the in-kernel form of the R layer's
+	// adjcat_two_stage start (TODO-176). Skipped when the caller fixes any
+	// gamma, supplies warm_start_params, or K < 3.
+	const int n_gamma = model.num_gamma();
+	bool gamma_fixed_by_caller = false;
+	if (fixed_idx.has_value()) {
+		for (int i = 0; i < fixed_idx->size(); ++i) {
+			if ((*fixed_idx)[i] - 1 >= n_alpha + p) gamma_fixed_by_caller = true;
+		}
+	}
+	if (!warm_start_params.has_value() && n_gamma > 0 && !gamma_fixed_by_caller) {
+		const int n_user_fixed = fixed_idx.has_value() ? static_cast<int>(fixed_idx->size()) : 0;
+		Eigen::VectorXi stage_idx(n_user_fixed + n_gamma);
+		Eigen::VectorXd stage_values(n_user_fixed + n_gamma);
+		for (int i = 0; i < n_user_fixed; ++i) {
+			stage_idx[i] = (*fixed_idx)[i];
+			stage_values[i] = (*fixed_values)[i];
+		}
+		for (int r = 0; r < n_gamma; ++r) {
+			stage_idx[n_user_fixed + r] = n_alpha + p + r + 1;  // one-based
+			stage_values[n_user_fixed + r] = 0.0;
+		}
+		if (n_par - stage_idx.size() > 0) {
+			FixedParamSpec stage_spec = make_fixed_param_spec(n_par, stage_idx, stage_values);
+			LikelihoodFitResult stage = optimize_fixed_likelihood(obj, params, stage_spec, maxit, tol, optimization_alg, "newton_raphson", 0, nullptr);
+			if (stage.params.allFinite() && std::isfinite(stage.value)) params = stage.params;
+		}
 	}
 
 	return optimize_fixed_likelihood(obj, params, fixed_spec, maxit, tol, optimization_alg, "newton_raphson", 0, info_start_ptr);
@@ -878,7 +915,7 @@ Eigen::MatrixXd get_stereotype_logit_hessian_cpp(const Rcpp::NumericMatrix& X,
 //' with free intercepts \eqn{\alpha_2, \ldots, \alpha_K} and free interior scores
 //' \eqn{\phi_2, \ldots, \phi_{K-1}} reparameterized via unconstrained
 //' \eqn{\gamma_1, \ldots, \gamma_{K-2}} as cumulative softmax-style partial sums,
-//' \eqn{\phi_{j} = \left(\sum_{r \le j-2} e^{\gamma_r}\right) \big/ \left(1 +
+//' \eqn{\phi_{j} = \left(\sum_{r \le j-1} e^{\gamma_r}\right) \big/ \left(1 +
 //' \sum_r e^{\gamma_r}\right)} for \eqn{j = 2, \ldots, K-1}, which guarantees
 //' \eqn{0 = \phi_1 \le \phi_2 \le \cdots \le \phi_{K-1} \le \phi_K = 1} without an
 //' explicit constraint. A single \eqn{\hat\beta} therefore governs the covariate
@@ -1176,6 +1213,8 @@ double fast_stereotype_profile_loglik_cpp(
     VectorXd params = model.initialize_params();
     std::optional<Eigen::VectorXd> warm_start_params_opt = nullable_to_optional<Eigen::VectorXd>(warm_start_params);
     std::optional<Eigen::VectorXd> warm_start_beta_opt = nullable_to_optional<Eigen::VectorXd>(warm_start_beta);
+    if (warm_start_beta_opt.has_value() && warm_start_beta_opt->size() != p && warm_start_beta_opt->size() != total)
+        stop("warm_start_beta must have length ncol(X) or number of model parameters");
     if (warm_start_params_opt.has_value()) {
         params = *warm_start_params_opt;
         if (params.size() != total) stop("warm_start_params size mismatch");
@@ -1200,9 +1239,10 @@ double fast_stereotype_profile_loglik_cpp(
 //' Parallel Stereotype Logit Randomization Distribution
 //'
 //' @param X Matrix of covariates (without intercept or treatment).
-//' @param y Numeric vector of response values (pre-null-shifted for treated).
+//' @param y Numeric vector of unshifted response values; \code{delta} is added to
+//'   the treated subjects inside the function, separately for each draw.
 //' @param w_mat Integer matrix of permuted treatment assignments (n x nsim).
-//' @param delta Null treatment effect (additive shift).
+//' @param delta Null treatment effect (additive shift applied to treated responses).
 //' @param num_cores Number of OpenMP threads.
 //' @return Numeric vector of length nsim with treatment coefficients.
 //' @keywords internal
@@ -1225,11 +1265,7 @@ NumericVector compute_stereotype_logit_distr_parallel_cpp(
 	std::vector<double> results(nsim, NA_REAL);
 	const int* w_ptr = w_mat.begin();
 
-#ifdef _OPENMP
-	omp_set_num_threads(num_cores);
-#endif
-
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
 	for (int b = 0; b < nsim; ++b) {
 		const int* w_col = w_ptr + (size_t)b * n;
 

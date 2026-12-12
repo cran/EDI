@@ -33,12 +33,13 @@ random coin flip per pair (which member starts treated), then in exhaustive mode
 (\code{n_iter = Inf}, default) repeatedly finds and applies the single pair-flip that
 most decreases the imbalance objective, stopping at a strict local optimum (or runs
 exactly \code{n_iter} random-pair stochastic flip-if-improving steps otherwise, with
-patience-based early stopping) — the same two search modes as
+no early stopping) — the same two search modes as
 \code{\link[EDI:DesignFixedGreedy]{DesignFixedGreedy}}, but with moves restricted to
 "flip which side of a given pair is treated" rather than "swap any treated/control
 pair of subjects." Random initialization and swap selection are seeded from R's own
-RNG (via \code{greedy_design_search_cpp()}'s per-thread seeding), so \code{seed} does
-govern reproducibility here.
+RNG (via \code{greedy_design_search_cpp()}, which derives one stream per draw index
+from a master seed), so \code{seed} governs reproducibility here and the draws are
+the same at every \code{set_num_cores()} setting.
 
 \strong{Pair-preserving bootstrap.} \code{draw_bootstrap_indices()} resamples whole
 matched pairs (via \code{draw_matching_bootstrap_sample_cpp()}) rather than
@@ -46,15 +47,21 @@ individual subjects, since the greedy search only ever flips which member of a p
 is treated (never crosses pairs), so \eqn{w} always has exactly one treated subject
 per pair — the pair, not the subject, is the exchangeable resampling unit.
 
-\strong{Constraints.} Only \code{prob_T = 0.5} is supported (the constructor errors
-otherwise), and \code{n} must be divisible by 4 (\code{draw_ws_raw()} errors
-otherwise); \code{n/2} matched pairs are formed regardless of parity, but the
-additional divisible-by-4 requirement is enforced by this class specifically (unlike
-\code{\link[EDI:DesignFixedBinaryMatch]{DesignFixedBinaryMatch}}, which only requires
-even \code{n}).
+\strong{Constraints.} Allocation is always 1:1 (there is no \code{prob_T}
+argument), and \code{n} must be divisible by 4 (\code{draw_ws_raw()} errors
+otherwise). \code{\link[EDI:DesignFixedBinaryMatch]{DesignFixedBinaryMatch}}
+requires only even \code{n} (forming \code{n/2} matched pairs); this class
+additionally requires \code{n} to be divisible by 4.
 }
 \examples{
-des = DesignFixedMatchingGreedyPairSwitching$new(n = 10, response_type = 'continuous')
+des = DesignFixedMatchingGreedyPairSwitching$new(n = 12, response_type = 'continuous')
+\donttest{
+# (the pairing step loads the nbpMatching package, which takes a few seconds)
+if (requireNamespace("nbpMatching", quietly = TRUE)) {
+  des$add_all_subjects_to_experiment(data.frame(x1 = rnorm(12), x2 = rnorm(12)))
+  des$assign_w_to_all_subjects()
+}
+}
 }
 \references{
 Krieger, A. M., Azriel, D., and Kapelner, A. (2019). "Nearly random
@@ -72,6 +79,7 @@ Krieger, A. M., Azriel, D., and Kapelner, A. (2019). "Nearly random
   \itemize{
     \item \href{#method-DesignFixedMatchingGreedyPairSwitching-initialize}{\code{DesignFixedMatchingGreedyPairSwitching$new()}}
     \item \href{#method-DesignFixedMatchingGreedyPairSwitching-supports_batch_w_pregeneration}{\code{DesignFixedMatchingGreedyPairSwitching$supports_batch_w_pregeneration()}}
+    \item \href{#method-DesignFixedMatchingGreedyPairSwitching-get_matching_cluster_ids}{\code{DesignFixedMatchingGreedyPairSwitching$get_matching_cluster_ids()}}
     \item \href{#method-DesignFixedMatchingGreedyPairSwitching-clone}{\code{DesignFixedMatchingGreedyPairSwitching$clone()}}
   }
 }
@@ -80,7 +88,6 @@ Krieger, A. M., Azriel, D., and Kapelner, A. (2019). "Nearly random
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subject_responses'><code>DesignFixed$add_all_subject_responses()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-add_all_subjects_to_experiment'><code>DesignFixed$add_all_subjects_to_experiment()</code></a></li>
   <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-assign_w_to_all_subjects'><code>DesignFixed$assign_w_to_all_subjects()</code></a></li>
-  <li><a href='../../EDI/html/DesignFixed.html#method-DesignFixed-overwrite_all_subject_assignments'><code>DesignFixed$overwrite_all_subject_assignments()</code></a></li>
 </ul>
 </details>
 <details><summary>+ inherited public methods from Design</summary>
@@ -124,6 +131,7 @@ Krieger, A. M., Azriel, D., and Kapelner, A. (2019). "Nearly random
   <li><a href='../../EDI/html/Design.html#method-Design-is_blocking_design'><code>Design$is_blocking_design()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_fixed_sample_size'><code>Design$is_fixed_sample_size()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-is_matching_design'><code>Design$is_matching_design()</code></a></li>
+  <li><a href='../../EDI/html/Design.html#method-Design-overwrite_all_subject_assignments'><code>Design$overwrite_all_subject_assignments()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-prepare_for_resampling_replay'><code>Design$prepare_for_resampling_replay()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-randomization_family'><code>Design$randomization_family()</code></a></li>
   <li><a href='../../EDI/html/Design.html#method-Design-supports'><code>Design$supports()</code></a></li>
@@ -141,16 +149,18 @@ Krieger, A. M., Azriel, D., and Kapelner, A. (2019). "Nearly random
 \subsection{\code{DesignFixedMatchingGreedyPairSwitching$new()}}{
   Initialize a fixed design that performs binary matching followed
   by greedy which-member-treated optimization (see class documentation).
-  Only \code{prob_T = 0.5} is supported, and \code{n} must be divisible by 4.
+  \code{n} must be divisible by 4.
+  There is no \code{prob_T} argument: allocation is always 1:1
+  (\code{prob_T = 0.5}) because each matched pair gets one treated and one control subject.
   \subsection{Usage}{
     \if{html}{\out{<div class="r">}}
     \preformatted{DesignFixedMatchingGreedyPairSwitching$new(
   response_type,
-  prob_T = 0.5,
   include_is_missing_as_a_new_feature = TRUE,
   n,
   verbose = FALSE,
   objective = "mahal_dist",
+  match_objective = c("distance", "squared_distance"),
   n_iter = Inf,
   missingness_method = "impute",
   design_formula = ~.,
@@ -162,7 +172,6 @@ Krieger, A. M., Azriel, D., and Kapelner, A. (2019). "Nearly random
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{response_type}}{The data type of response values.}
-      \item{\code{prob_T}}{The probability of treatment assignment. Must be \code{0.5}.}
       \item{\code{include_is_missing_as_a_new_feature}}{Flag for missingness indicators.}
       \item{\code{n}}{The sample size; must be divisible by 4.}
       \item{\code{verbose}}{A flag for verbosity.}
@@ -171,10 +180,15 @@ which pair member is treated: either \code{"mahal_dist"} (default, squared
 Mahalanobis distance between treated/control means, also used as the
 matching distance) or \code{"abs_sum_diff"} (sum of absolute standardized
 mean differences); see class documentation for the exact criteria.}
+      \item{\code{match_objective}}{Matching objective used to form pairs.
+\code{"distance"} (default) minimizes the total unsquared distance, as
+\pkg{nbpMatching} does; \code{"squared_distance"} reproduces EDI through
+version 1.0.4. The default changed in 1.0.5 and alters about 22\% of
+matched pairs relative to 1.0.x (measured at n = 1000, p = 4).}
       \item{\code{n_iter}}{Number of swap iterations. \code{Inf} (default) uses exhaustive
 best-improvement search guaranteed to reach a strict local optimum. A positive
-integer runs that many stochastic random-pair iterations with patience-based
-early stopping.}
+integer runs exactly that many stochastic random-pair iterations (no early
+stopping), each accepting the flip only if it improves the objective.}
       \item{\code{missingness_method}}{How to handle missing values in covariates.}
       \item{\code{design_formula}}{A formula object.}
       \item{\code{seed}}{Integer seed for reproducibility.}
@@ -203,6 +217,36 @@ early stopping.}
   }
   \subsection{Returns}{
     Always \code{TRUE} for this class.
+  }
+}
+
+\if{html}{\out{<hr>}}
+\if{html}{\out{<a id="method-DesignFixedMatchingGreedyPairSwitching-get_matching_cluster_ids"></a>}}
+\if{latex}{\out{\hypertarget{method-DesignFixedMatchingGreedyPairSwitching-get_matching_cluster_ids}{}}}
+\subsection{\code{DesignFixedMatchingGreedyPairSwitching$get_matching_cluster_ids()}}{
+  Cluster ids implied by the matching: the two members of matched
+  pair \code{k} share id \code{k}, and every unmatched (reservoir) subject gets
+  its own singleton id, numbered after the largest pair id. Use these ids
+  wherever pair membership is needed, for example to cluster standard errors
+  or to cross-check a matched-pairs analysis outside EDI.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{DesignFixedMatchingGreedyPairSwitching$get_matching_cluster_ids(
+  m_vec = private$m
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{m_vec}}{Optional integer match vector, one entry per subject: the pair id,
+or \code{0} / \code{NA} for an unmatched subject. Defaults to this design's
+own match vector.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    An integer vector of length \code{n}.
   }
 }
 

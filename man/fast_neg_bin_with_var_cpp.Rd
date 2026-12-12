@@ -31,7 +31,8 @@ counts, length \eqn{n}.}
 
 \item{maxit}{Maximum number of optimizer iterations.}
 
-\item{eps_f}{Convergence tolerance on the objective (log-likelihood) value.}
+\item{eps_f}{Currently unused (accepted for interface compatibility); only
+\code{eps_g} is passed to the optimizer.}
 
 \item{eps_g}{Convergence tolerance on the gradient norm.}
 
@@ -45,28 +46,22 @@ parameter layout) of parameters to hold fixed rather than estimate.}
 
 \item{warm_start_fisher_info}{Optional initial Fisher Information matrix to
 warm-start curvature information.}
+
+\item{estimate_only}{Logical; leave at \code{FALSE} here. If \code{TRUE}, the
+curvature matrix is not computed (\code{hess_fisher_info_matrix} is all zeros),
+so \code{vcov} is not a usable variance estimate.}
 }
 \value{
-A list containing the following components:
-\describe{
-\item{b}{A numeric vector of the obtained Poisson regression coefficients.}
-\item{hess_fisher_info_matrix}{The Fisher information matrix.}
-\item{neg_ll}{The negative log-likelihood at the final iteration.}
-\item{converged}{A logical value indicating whether the final gradient norm
-  was below the convergence tolerance (\code{gradient_norm < tol}); uniform
-  across the \code{"lbfgs"}/\code{"newton_raphson"} optimizers.}
-\item{num_iter}{The number of optimizer iterations performed.}
-\item{hit_iteration_cap}{A logical value, mutually exclusive with
-  \code{converged}: \code{TRUE} iff the optimizer exhausted \code{maxit}
-  iterations without meeting the gradient-norm convergence criterion.}
-\item{gradient_norm}{The norm of the gradient at the returned parameters.}
-}
-
 A list with components \code{b} (\eqn{\hat\beta}),
-  \code{theta_hat} (\eqn{\hat\theta}), \code{logLik}, \code{vcov} (the full
-  \code{(p + 1) x (p + 1)} parameter variance-covariance matrix),
-  \code{converged}, \code{iterations}, and \code{hess_fisher_info_matrix}
-  (the working-weights curvature matrix \code{vcov} was inverted from).
+  \code{theta_hat} (\eqn{\hat\theta}), \code{logLik}, \code{converged},
+  \code{num_iter} (optimizer iterations), \code{hit_iteration_cap},
+  \code{gradient_norm}, \code{min_eigenvalue_information},
+  \code{dispersion_at_poisson_boundary} (whether \eqn{\hat\theta} sits at the
+  Poisson boundary), \code{information_invertible} (whether the free
+  information block passed the invertibility check),
+  \code{hess_fisher_info_matrix} (the working-weights curvature matrix
+  \code{vcov} was inverted from), and \code{vcov} (the full
+  \code{(p + 1) x (p + 1)} parameter variance-covariance matrix).
 }
 \description{
 Fits the same mean/dispersion-parameterized negative-binomial regression as
@@ -77,18 +72,19 @@ computes the full variance-covariance matrix of \code{c(beta, log(theta))}.
 \details{
 \strong{Variance computation.} The working-weights curvature matrix
 \code{res.XtWX} (over all \code{p + 1} parameters) is restricted to the
-free (non-\code{fixed_idx}) parameters and inverted via a \strong{plain
-matrix inverse} (\code{.inverse()}, not a rank-aware pseudo-inverse as used
-by, e.g., \code{\link{fast_adjacent_category_logit_with_var_cpp}}) before
-being expanded back to the full \code{(p + 1) x (p + 1)} size as
-\code{vcov}. A rank-deficient or near-singular design (after restricting to
-free parameters) will therefore produce numerically unstable or \code{NaN}
-variances rather than a graceful fallback.
+free (non-\code{fixed_idx}) parameters. A \code{FullPivLU} invertibility
+check guards the same plain matrix inverse used previously, so invertible
+fits retain their existing covariance values while a singular or non-finite
+free block returns a \code{NaN} covariance. Callers should check
+\code{is.finite(vcov)} before using its entries.
 }
 \examples{
-X = matrix(rnorm(100), 10, 10)
-y = rpois(10, 2)
-fast_neg_bin_with_var_cpp(X, y)
+set.seed(1)
+n = 100
+X = cbind(1, rbinom(n, 1, 0.5), matrix(rnorm(n * 2), n, 2))
+y = rnbinom(n, mu = exp(0.5 + 0.4 * X[, 2] + 0.2 * X[, 3]), size = 2)
+fit = fast_neg_bin_with_var_cpp(X, y)
+fit$vcov
 }
 \seealso{
 \code{\link{fast_neg_bin_cpp}} for the estimate-only variant and

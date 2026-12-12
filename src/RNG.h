@@ -61,6 +61,7 @@
 #include <cstdint>
 #include <cmath>
 #include <array>
+#include <algorithm>
 #include <limits>
 
 namespace edi_rng {
@@ -108,7 +109,7 @@ public:
 	// read straight out of R's live `.Random.seed` -- rather than from an
 	// integer seed run through the scrambling loop. Used to continue R's
 	// actual live stream bit-for-bit from wherever it currently is, instead
-	// of starting a fresh independent stream. mti is clamped into [0, N] the
+	// of starting a fresh independent stream. mti <= 0 is reset to N the
 	// same way R's FixupSeeds(kind, initial=0) does for a non-initial load
 	// (accepts a corrupted/out-of-range mti no more charitably than R does).
 	RRng(std::int32_t mti, const std::array<Int32, N>& mt) : mt_(mt) {
@@ -140,9 +141,9 @@ public:
 	// at 32 bits instead of the arbitrary-generator 64-bit form).
 	Int32 next_word() { return mt_genrand(); }
 
-	// std::shuffle / <random>'s UniformRandomBitGenerator interface, so RRng
-	// can be passed directly to std::shuffle(...) the same way
-	// std::mt19937/std::mt19937_64 instances were.
+	// UniformRandomBitGenerator interface retained for compatibility with
+	// callers that consume raw RRng words. Seed-pinned shuffles use the
+	// portable fisher_yates_shuffle() below, not std::shuffle.
 	using result_type = Int32;
 	Int32 operator()() { return next_word(); }
 	static constexpr Int32 min() { return 0u; }
@@ -293,6 +294,19 @@ inline std::uint32_t seed_from_unif01(double u) {
 	return static_cast<std::uint32_t>(u * static_cast<double>(RRng::max()));
 }
 
+// Derives one portable RRng seed for a logical draw index.  Parallel kernels
+// must derive streams from the draw index, never an OpenMP thread ID: the
+// scheduler then changes only which thread performs a draw, not the draw
+// itself.  SplitMix64 decorrelates adjacent indexes before the 32-bit seed is
+// consumed by RRng.
+inline std::uint32_t seed_for_index(std::uint64_t master_seed, std::uint64_t index) {
+	std::uint64_t x = master_seed + index + 0x9e3779b97f4a7c15ULL;
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+	x = x ^ (x >> 31);
+	return static_cast<std::uint32_t>(x);
+}
+
 // Lemire-style unbiased bounded integer sampling, 32-bit width to match
 // RRng's native word size (R's actual Mersenne-Twister generates 32-bit
 // words -- this is R's own generator, not an arbitrary wider one).
@@ -320,6 +334,18 @@ inline std::uint32_t bounded_rand(RRng& rng, std::uint32_t s) {
 		}
 	}
 	return static_cast<std::uint32_t>(m >> 32);
+}
+
+// Implementation-defined std::shuffle must not define seed-pinned design
+// draws. This Fisher--Yates implementation uses the portable Lemire bounded
+// draw above, so the same RRng state yields the same permutation everywhere.
+template <typename RandomIt>
+inline void fisher_yates_shuffle(RandomIt first, RandomIt last, RRng& rng) {
+	for (auto remaining = last - first; remaining > 1; --remaining) {
+		auto i = remaining - 1;
+		auto j = static_cast<decltype(i)>(bounded_rand(rng, static_cast<std::uint32_t>(remaining)));
+		std::iter_swap(first + i, first + j);
+	}
 }
 
 } // namespace edi_rng

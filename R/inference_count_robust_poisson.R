@@ -28,11 +28,21 @@
 #' inf = InferenceCountRobustPoisson$new(seq_des)
 #' inf$compute_estimate()
 #' }
+#' @inheritSection InferenceContinOLS Blocking designs
+#' @eval rd_small_sample_section("InferenceCountRobustPoisson")
 #' @export
 InferenceCountRobustPoisson = define_inference_class(
 	classname = "InferenceCountRobustPoisson",
 	inherit = Inference,
-	components = c("CountCompositeLikelihood", "RobustSandwich", "BayesianBootstrap", "Wald"),
+	components = c(
+		"CountCompositeLikelihood",
+		"RobustSandwich",
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -145,7 +155,7 @@ InferenceCountRobustPoisson = define_inference_class(
 		#'   Huber-White sandwich standard error (see class documentation). See
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}} for the shared
 		#'   asymptotic confidence-interval contract this delegates to.
-		#' @param alpha Confidence level.
+		#' @param alpha Significance level. Default 0.05.
 		compute_asymp_confidence_interval = function(alpha = 0.05){
 			private$shared(estimate_only = FALSE)
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
@@ -162,6 +172,9 @@ InferenceCountRobustPoisson = define_inference_class(
 		}
 	),
 	private = list(
+		# v1.0.6-TODO-345: never warm-start from a separated fit (see
+		# edi_poisson_warm_start_on_boundary()).
+		warm_start_on_separation_boundary = function(start) edi_poisson_warm_start_on_boundary(start),
 		best_X_colnames = NULL,
 		compute_treatment_estimate_during_randomization_inference = function(estimate_only = TRUE){
 			if (is.null(private$best_X_colnames)){
@@ -230,7 +243,9 @@ InferenceCountRobustPoisson = define_inference_class(
 				return(list(b = rep(NA_real_, ncol(X)), ssq_b_2 = NA_real_, X_fit = X_fit, j_treat = j_treat))
 			}
 			coef_hat = as.numeric(mod$b)
-			if (length(coef_hat) != ncol(X_fit) || any(!is.finite(coef_hat))){
+			# v1.0.6-TODO-396: an unconverged IRLS fit (e.g. stuck at the zero start for
+			# large counts) is not an estimate; do not evaluate the sandwich there.
+			if (length(coef_hat) != ncol(X_fit) || any(!is.finite(coef_hat)) || isFALSE(mod$converged)){
 				return(list(b = rep(NA_real_, ncol(X)), ssq_b_2 = NA_real_, X_fit = X_fit, j_treat = j_treat))
 			}
 			

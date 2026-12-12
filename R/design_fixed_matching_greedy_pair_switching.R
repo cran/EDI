@@ -29,12 +29,13 @@
 #' (\code{n_iter = Inf}, default) repeatedly finds and applies the single pair-flip that
 #' most decreases the imbalance objective, stopping at a strict local optimum (or runs
 #' exactly \code{n_iter} random-pair stochastic flip-if-improving steps otherwise, with
-#' patience-based early stopping) — the same two search modes as
+#' no early stopping) — the same two search modes as
 #' \code{\link[EDI:DesignFixedGreedy]{DesignFixedGreedy}}, but with moves restricted to
 #' "flip which side of a given pair is treated" rather than "swap any treated/control
 #' pair of subjects." Random initialization and swap selection are seeded from R's own
-#' RNG (via \code{greedy_design_search_cpp()}'s per-thread seeding), so \code{seed} does
-#' govern reproducibility here.
+#' RNG (via \code{greedy_design_search_cpp()}, which derives one stream per draw index
+#' from a master seed), so \code{seed} governs reproducibility here and the draws are
+#' the same at every \code{set_num_cores()} setting.
 #'
 #' \strong{Pair-preserving bootstrap.} \code{draw_bootstrap_indices()} resamples whole
 #' matched pairs (via \code{draw_matching_bootstrap_sample_cpp()}) rather than
@@ -42,12 +43,11 @@
 #' is treated (never crosses pairs), so \eqn{w} always has exactly one treated subject
 #' per pair — the pair, not the subject, is the exchangeable resampling unit.
 #'
-#' \strong{Constraints.} Only \code{prob_T = 0.5} is supported (the constructor errors
-#' otherwise), and \code{n} must be divisible by 4 (\code{draw_ws_raw()} errors
-#' otherwise); \code{n/2} matched pairs are formed regardless of parity, but the
-#' additional divisible-by-4 requirement is enforced by this class specifically (unlike
-#' \code{\link[EDI:DesignFixedBinaryMatch]{DesignFixedBinaryMatch}}, which only requires
-#' even \code{n}).
+#' \strong{Constraints.} Allocation is always 1:1 (there is no \code{prob_T}
+#' argument), and \code{n} must be divisible by 4 (\code{draw_ws_raw()} errors
+#' otherwise). \code{\link[EDI:DesignFixedBinaryMatch]{DesignFixedBinaryMatch}}
+#' requires only even \code{n} (forming \code{n/2} matched pairs); this class
+#' additionally requires \code{n} to be divisible by 4.
 #'
 #' @references Krieger, A. M., Azriel, D., and Kapelner, A. (2019). "Nearly random
 #'   designs with greatly improved balance." \emph{Biometrika}, 106(3), 695-701,
@@ -56,7 +56,14 @@
 #'   \emph{Biostatistics}, 5(2), 263-275, \doi{10.1093/biostatistics/5.2.263}, for the
 #'   matched-pair design this class refines.
 #' @examples
-#' des = DesignFixedMatchingGreedyPairSwitching$new(n = 10, response_type = 'continuous')
+#' des = DesignFixedMatchingGreedyPairSwitching$new(n = 12, response_type = 'continuous')
+#' \donttest{
+#' # (the pairing step loads the nbpMatching package, which takes a few seconds)
+#' if (requireNamespace("nbpMatching", quietly = TRUE)) {
+#'   des$add_all_subjects_to_experiment(data.frame(x1 = rnorm(12), x2 = rnorm(12)))
+#'   des$assign_w_to_all_subjects()
+#' }
+#' }
 #' @export
 DesignFixedMatchingGreedyPairSwitching = define_design_class(
 	classname = "DesignFixedMatchingGreedyPairSwitching",
@@ -69,10 +76,11 @@ DesignFixedMatchingGreedyPairSwitching = define_design_class(
 	public = list(
 		#' @description Initialize a fixed design that performs binary matching followed
 		#'   by greedy which-member-treated optimization (see class documentation).
-		#'   Only \code{prob_T = 0.5} is supported, and \code{n} must be divisible by 4.
+		#'   \code{n} must be divisible by 4.
+		#'   There is no \code{prob_T} argument: allocation is always 1:1
+		#'   (\code{prob_T = 0.5}) because each matched pair gets one treated and one control subject.
 		#'
 		#' @param response_type The data type of response values.
-		#' @param prob_T The probability of treatment assignment. Must be \code{0.5}.
 		#' @param include_is_missing_as_a_new_feature Flag for missingness indicators.
 		#' @param n The sample size; must be divisible by 4.
 		#' @param verbose A flag for verbosity.
@@ -83,36 +91,38 @@ DesignFixedMatchingGreedyPairSwitching = define_design_class(
 		#'   Mahalanobis distance between treated/control means, also used as the
 		#'   matching distance) or \code{"abs_sum_diff"} (sum of absolute standardized
 		#'   mean differences); see class documentation for the exact criteria.
+		#' @param match_objective Matching objective used to form pairs.
+		#'   \code{"distance"} (default) minimizes the total unsquared distance, as
+		#'   \pkg{nbpMatching} does; \code{"squared_distance"} reproduces EDI through
+		#'   version 1.0.4. The default changed in 1.0.5 and alters about 22\% of
+		#'   matched pairs relative to 1.0.x (measured at n = 1000, p = 4).
 		#' @param n_iter Number of swap iterations. \code{Inf} (default) uses exhaustive
 		#'   best-improvement search guaranteed to reach a strict local optimum. A positive
-		#'   integer runs that many stochastic random-pair iterations with patience-based
-		#'   early stopping.
+		#'   integer runs exactly that many stochastic random-pair iterations (no early
+		#'   stopping), each accepting the flip only if it improves the objective.
 		#' @param seed Integer seed for reproducibility.
 		#'
 		#' @return A new \code{DesignFixedMatchingGreedyPairSwitching} object.
 		initialize = function(
 				response_type,
-				prob_T = 0.5,
 				include_is_missing_as_a_new_feature = TRUE,
 				n,
 				verbose = FALSE,
 				objective = "mahal_dist",
+				match_objective = c("distance", "squared_distance"),
 				n_iter = Inf,
 				missingness_method = "impute",
 				design_formula = ~ .,
 				seed = NULL
 			) {
-			if (should_run_asserts()) {
-				if (prob_T != 0.5) {
-					stop("DesignFixedMatchingGreedyPairSwitching only supports balanced designs (prob_T = 0.5).")
-				}
-			}
+			match_objective = match.arg(match_objective)
 			if (should_run_asserts()) {
 				if (!is.infinite(n_iter) && (!is.numeric(n_iter) || length(n_iter) != 1L || n_iter <= 0 || n_iter != floor(n_iter)))
 					stop("n_iter must be Inf or a positive integer")
 			}
-			super$initialize(response_type, prob_T, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)
+			super$initialize(response_type, 0.5, include_is_missing_as_a_new_feature, n, verbose, missingness_method, design_formula, seed = seed)
 			private$objective = objective
+			private$match_objective = match_objective
 			private$n_iter    = n_iter
 			private$uses_covariates = TRUE
 			private$blocking_capable = TRUE
@@ -130,15 +140,41 @@ DesignFixedMatchingGreedyPairSwitching = define_design_class(
 	),
 	private = list(
 		objective = NULL,
+		match_objective = NULL,
 		n_iter    = NULL,
 		bms = NULL,
 		ensure_pair_structure_computed = function(){
+			# Bootstrap-randomization replay (2026-10-23, TODO-18 C1 finding; same
+			# defect as DesignFixedBinaryMatch): the resampling machinery installs the
+			# resampled pair ids `m_vec_b` as private$m on a duplicated design whose
+			# private$bms still holds the ORIGINAL sample's row pairs. Overwriting m
+			# from that stale bms (below) made replay draws ignore the resampled pairs
+			# (measured: 4-14 of 20 resampled pairs per draw without exactly one
+			# treated). When m is a complete pairing that bms does not match, rebuild
+			# bms from m instead.
+			if (!is.null(private$bms) && !is.null(private$m)) {
+				m_vec = as.integer(private$m)
+				n_m = length(m_vec)
+				pairs = private$bms$indicies_pairs
+				bms_matches_m = is.matrix(pairs) && ncol(pairs) == 2L && 2L * nrow(pairs) == n_m &&
+					all(pairs >= 1L & pairs <= n_m) && !anyDuplicated(as.vector(pairs)) &&
+					all(m_vec[pairs[, 1L]] == m_vec[pairs[, 2L]])
+				m_is_pairing = n_m > 0L && !anyNA(m_vec) && all(m_vec > 0L) &&
+					all(tabulate(match(m_vec, unique(m_vec))) == 2L)
+				if (!isTRUE(bms_matches_m) && isTRUE(m_is_pairing)) {
+					pair_ids = sort(unique(m_vec))
+					private$bms = list(indicies_pairs = t(vapply(pair_ids, function(pid) which(m_vec == pid), integer(2L))))
+				}
+			}
 			if (is.null(private$bms)) {
 				n = self$get_n()
-				private$covariate_impute_if_necessary_and_then_create_model_matrix()
+				private$ensure_model_matrix_current()
 				if (is.null(private$X) || ncol(private$X) == 0) return(invisible(NULL))
 				X = private$X[1:n, , drop = FALSE]
-				private$bms = compute_binary_match_structure(X, mahal_match = (private$objective == "mahal_dist"))
+				private$bms = compute_binary_match_structure(
+					X, mahal_match = (private$objective == "mahal_dist"),
+					match_objective = private$match_objective
+				)
 			}
 			if (!is.null(private$bms)) {
 				pair_rows = private$bms$indicies_pairs
@@ -179,7 +215,7 @@ DesignFixedMatchingGreedyPairSwitching = define_design_class(
 					stop("DesignFixedMatchingGreedyPairSwitching requires n divisible by 4.")
 				}
 			}
-			private$covariate_impute_if_necessary_and_then_create_model_matrix()
+			private$ensure_model_matrix_current()
 			if (is.null(private$X) || ncol(private$X) == 0L) {
 				# No usable covariate: nothing to match or balance on, so fall back to balanced
 				# complete randomization (the base case of the pair-switching design).
@@ -209,3 +245,15 @@ DesignFixedMatchingGreedyPairSwitching = define_design_class(
 		}
 	)
 )
+
+#' @R6method DesignFixedMatchingGreedyPairSwitching$get_matching_cluster_ids
+#' @description Cluster ids implied by the matching: the two members of matched
+#'   pair \code{k} share id \code{k}, and every unmatched (reservoir) subject gets
+#'   its own singleton id, numbered after the largest pair id. Use these ids
+#'   wherever pair membership is needed, for example to cluster standard errors
+#'   or to cross-check a matched-pairs analysis outside EDI.
+#' @param m_vec Optional integer match vector, one entry per subject: the pair id,
+#'   or \code{0} / \code{NA} for an unmatched subject. Defaults to this design's
+#'   own match vector.
+#' @return An integer vector of length \code{n}.
+NULL

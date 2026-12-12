@@ -54,82 +54,9 @@ inline BoundTerms bound_terms_degenerate(double S_limit) {
     return t;
 }
 
-// Fast path: exact/right-censored responses only (dead == 1 exact, dead ==
-// 0 right-censored). Restored from the pre-TODO-3 implementation (see
-// interval_censored_survival_response.md TODO-28) -- fully vectorized via
-// Eigen array expressions (SIMD-batched .exp()/.log()), no per-row scalar
-// loop or branching. TODO-28 measured this is ~3-4x faster per call than
-// WeibullAFTLikelihoodGeneral below on exact/right-censored-only data, and
-// that gap is a real, unavoidable cost of general-censoring support (see
-// that TODO's perf investigation), not a fixable inefficiency -- hence
-// keeping both kernels rather than routing everything through one.
-class WeibullAFTLikelihood {
-private:
-    const Eigen::Ref<const Eigen::VectorXd> m_y;
-    const Eigen::Ref<const Eigen::VectorXd> m_dead;
-    const Eigen::Ref<const Eigen::MatrixXd> m_X;
-    const int m_n;
-    const int m_p;
-    const Eigen::VectorXd m_log_y;
-    Eigen::VectorXd m_eta;
-    Eigen::ArrayXd m_w;
-    Eigen::ArrayXd m_exp_w;
-    Eigen::VectorXd m_d_eta;
-    Eigen::VectorXd m_beta_weights;
-    Eigen::VectorXd m_cross_weights;
-
-public:
-    WeibullAFTLikelihood(const Eigen::Ref<const Eigen::VectorXd>& y,
-                         const Eigen::Ref<const Eigen::VectorXd>& dead,
-                         const Eigen::Ref<const Eigen::MatrixXd>& X) :
-        m_y(y), m_dead(dead), m_X(X), m_n(y.size()), m_p(X.cols()),
-        m_log_y(y.array().log().matrix()), m_eta(m_n), m_w(m_n),
-        m_exp_w(m_n), m_d_eta(m_n), m_beta_weights(m_n),
-        m_cross_weights(m_n) {}
-
-    double operator()(const Eigen::VectorXd& params, Eigen::VectorXd& grad) {
-        // params: [beta (p), log_sigma (1)]
-        const auto beta = params.head(m_p);
-        double log_sigma = params[m_p];
-        double sigma = std::exp(log_sigma);
-
-        m_eta.noalias() = m_X * beta;
-        m_w = ((m_log_y - m_eta) / sigma).array().min(700.0);
-        m_exp_w = m_w.exp();
-        const auto dead = m_dead.array();
-        const double loglik = (dead * (m_w - log_sigma - m_log_y.array()) - m_exp_w).sum();
-        m_d_eta = ((m_exp_w - dead) / sigma).matrix();
-        const double d_ll_d_log_sigma = (m_exp_w * m_w - dead * (m_w + 1.0)).sum();
-
-        grad.setZero();
-
-        grad.head(m_p).noalias() = -m_X.transpose() * m_d_eta;
-        grad[m_p] = - d_ll_d_log_sigma;
-
-        return -loglik;
-    }
-
-    Eigen::MatrixXd hessian(const Eigen::VectorXd& params) {
-        int total_p = params.size();
-        Eigen::MatrixXd H = Eigen::MatrixXd::Zero(total_p, total_p);
-        const auto beta = params.head(m_p);
-        double sigma = std::exp(params[m_p]);
-        m_eta.noalias() = m_X * beta;
-        m_w = ((m_log_y - m_eta) / sigma).array().min(700.0);
-        m_exp_w = m_w.exp();
-        m_beta_weights = (m_exp_w / (sigma * sigma)).matrix();
-        m_cross_weights =
-            ((m_exp_w * (m_w + 1.0) - m_dead.array()) / sigma).matrix();
-
-        H.topLeftCorner(m_p, m_p).noalias() = weighted_crossprod(m_X, m_beta_weights);
-        H.topRightCorner(m_p, 1).noalias() = m_X.transpose() * m_cross_weights;
-        H(m_p, m_p) = (m_exp_w * (m_w.square() + m_w) - m_dead.array() * m_w).sum();
-        H.bottomLeftCorner(1, m_p) = H.topRightCorner(m_p, 1).transpose();
-        return H;
-    }
-};
-
-// General path: left-/interval-/right-censored responses (see TODO-3 in
+// The shared WeibullAFTLikelihood in _helper_functions_core.h is the fast
+// exact/right-censoring path.  Keep this general path only for left/interval
+// censoring (see TODO-3 in
 // interval_censored_survival_response.md). Optimized per TODO-28: exact
 // rows use the same vectorized Eigen-array strategy as WeibullAFTLikelihood
 // above (arithmetic-blended via m_is_exact_d, not .select(), which measured
@@ -302,6 +229,199 @@ void general_to_effective(const Eigen::Ref<const Eigen::VectorXd>& y,
     }
 }
 
+// Internal column standardization for the Weibull AFT fitters
+// (v1.0.6-TODO-163). With covariates on their raw scale (age in years,
+// lymph-node counts, ...) next to an intercept, the likelihood is badly
+// conditioned and both L-BFGS and Newton-Raphson hit maxit far from the
+// optimum, so callers saw non-convergence (and dropped covariates). The fit
+// therefore runs on X_s = X A, where A rescales (and, when an intercept
+// column is present and free, centers) every column that is far from unit
+// scale. eta = X beta = X_s theta with beta = A theta, so the original-scale
+// parameters are a linear map of the standardized ones:
+//   params_orig = T params_s,  T = blockdiag(A, 1)  (log_sigma unchanged).
+// Column j transformed with mean m_j, sd s_j, intercept column k holding the
+// constant c:  A(j,j) = 1/s_j,  A(k,j) = -m_j / (c s_j);  inverse
+// Ainv(j,j) = s_j,  Ainv(k,j) = m_j / c.
+//
+// Columns left alone: the intercept, other constant columns, columns
+// already near unit scale (sd in [0.25, 4] and, when centering is possible,
+// |mean| <= 1; this keeps a balanced 0/1 treatment column untouched while a
+// rare 0/1 indicator such as a missingness dummy, sd ~0.15, is rescaled),
+// and any column whose coefficient is
+// fixed via fixed_idx. If the intercept itself is fixed, columns are scaled
+// but not centered. With those rules every fixed parameter maps to itself
+// (its row of T is a unit row), so fixed values carry over unchanged. Data
+// that need no transformation run exactly the code path used before.
+struct WeibullColumnScaling {
+    bool active = false;
+    Eigen::MatrixXd Xs;    // standardized design, n x p
+    Eigen::MatrixXd T;     // (p+1) x (p+1): params_orig = T * params_s
+    Eigen::MatrixXd Tinv;  // params_s = Tinv * params_orig
+};
+
+inline WeibullColumnScaling make_weibull_column_scaling(const Eigen::Ref<const Eigen::MatrixXd>& X,
+                                                        const FixedParamSpec& fixed_spec) {
+    WeibullColumnScaling sc;
+    const int n = (int)X.rows();
+    const int p = (int)X.cols();
+    if (n < 2 || p < 1 || !X.allFinite()) return sc;
+
+    std::vector<char> is_fixed(p + 1, 0);
+    if (fixed_spec.has_fixed) {
+        for (int i = 0; i < fixed_spec.fixed_idx.size(); ++i) is_fixed[fixed_spec.fixed_idx[i]] = 1;
+    }
+
+    // Intercept: the first constant, nonzero column.
+    int k = -1;
+    double c = 0.0;
+    for (int j = 0; j < p && k < 0; ++j) {
+        const double v0 = X(0, j);
+        if (v0 != 0.0 && (X.col(j).array() == v0).all()) { k = j; c = v0; }
+    }
+    const bool can_center = (k >= 0) && !is_fixed[k];
+
+    Eigen::VectorXd m = Eigen::VectorXd::Zero(p), s = Eigen::VectorXd::Ones(p);
+    std::vector<char> transform(p, 0);
+    bool any = false;
+    for (int j = 0; j < p; ++j) {
+        if (j == k || is_fixed[j]) continue;
+        const auto col = X.col(j).array();
+        const double mean = col.mean();
+        const double sd = std::sqrt((col - mean).square().sum() / (n - 1));
+        if (!(sd > 1e-12 * std::max(1.0, std::abs(mean)))) continue;  // constant
+        const bool scale_off = sd < 0.25 || sd > 4.0;
+        const bool center_off = can_center && std::abs(mean) > 1.0;
+        if (!scale_off && !center_off) continue;
+        transform[j] = 1;
+        any = true;
+        s[j] = sd;
+        m[j] = can_center ? mean : 0.0;
+    }
+    if (!any) return sc;
+
+    sc.active = true;
+    sc.T = Eigen::MatrixXd::Identity(p + 1, p + 1);
+    sc.Tinv = Eigen::MatrixXd::Identity(p + 1, p + 1);
+    sc.Xs = X;
+    for (int j = 0; j < p; ++j) {
+        if (!transform[j]) continue;
+        sc.Xs.col(j) = (X.col(j).array() - m[j]) / s[j];
+        sc.T(j, j) = 1.0 / s[j];
+        sc.Tinv(j, j) = s[j];
+        if (m[j] != 0.0) {
+            sc.T(k, j) = -m[j] / (c * s[j]);
+            sc.Tinv(k, j) = m[j] / c;
+        }
+    }
+    return sc;
+}
+
+// Shared optimizer step of the two Weibull AFT fitters below: starting
+// values, the (possibly standardized) optimization, and mapping the
+// optimizer's params, gradient norm and minimum information eigenvalue back
+// to the original scale. `fun` is the original-scale likelihood;
+// `make_fun_s(Xs)` builds the same likelihood on a standardized design.
+// `start_fun(Xfit)` returns the cold-start params for design Xfit.
+template <typename Fun, typename MakeFun, typename StartFun>
+LikelihoodFitResult fit_weibull_aft_with_column_scaling(
+    Fun& fun,
+    MakeFun make_fun_s,
+    StartFun start_fun,
+    const Eigen::Ref<const Eigen::MatrixXd>& X,
+    const FixedParamSpec& fixed_spec,
+    const std::optional<Eigen::VectorXd>& warm_start_params,
+    int maxit,
+    double tol,
+    const std::string& optimization_alg,
+    const std::optional<Eigen::MatrixXd>& warm_start_fisher_info) {
+    const int p = (int)X.cols();
+    Eigen::VectorXd params;
+    if (warm_start_params.has_value()) {
+        params = *warm_start_params;
+        if (params.size() != p + 1) throw std::invalid_argument("warm_start_params must have length equal to ncol(X) + 1");
+    }
+
+    WeibullColumnScaling sc = make_weibull_column_scaling(X, fixed_spec);
+    if (!sc.active) {
+        if (!warm_start_params.has_value()) params = start_fun(Eigen::MatrixXd(X));
+        params = apply_fixed_values(params, fixed_spec);
+        Eigen::MatrixXd info;
+        const Eigen::MatrixXd* info_ptr = nullptr;
+        if (warm_start_fisher_info.has_value()) {
+            info = *warm_start_fisher_info;
+            info_ptr = &info;
+        }
+        return optimize_fixed_likelihood(fun, params, fixed_spec, maxit, tol, optimization_alg, "lbfgs", 0, info_ptr);
+    }
+
+    // Standardized scale. Fixed parameters map to themselves (see
+    // make_weibull_column_scaling), so apply_fixed_values works on either scale.
+    params = warm_start_params.has_value() ? Eigen::VectorXd(sc.Tinv * params) : start_fun(sc.Xs);
+    params = apply_fixed_values(params, fixed_spec);
+    Eigen::MatrixXd info;
+    const Eigen::MatrixXd* info_ptr = nullptr;
+    if (warm_start_fisher_info.has_value()) {
+        // l_s(theta) = l(T theta)  =>  I_s = T' I T.
+        info = sc.T.transpose() * (*warm_start_fisher_info) * sc.T;
+        info_ptr = &info;
+    }
+    auto fun_s = make_fun_s(sc.Xs);
+    LikelihoodFitResult fit = optimize_fixed_likelihood(fun_s, params, fixed_spec, maxit, tol, optimization_alg, "lbfgs", 0, info_ptr);
+    if (fit.params.size() != p + 1) return fit;
+
+    // Newton polish on the standardized scale. L-BFGS stops on its relative
+    // function-decrease rule (delta = tol on a log-likelihood in the
+    // thousands) while coefficients are still ~1e-3 off, and the damped
+    // Newton path falls back to L-BFGS when its start is outside the concave
+    // region. Once on the well-conditioned standardized scale and next to the
+    // optimum, a few full Newton steps reach gradient ~tol. A step is taken
+    // only when the free information block is positive definite and the step
+    // lowers the gradient norm without raising the objective beyond rounding.
+    if (fit.params.allFinite()) {
+        const Eigen::VectorXi& free = fixed_spec.free_idx;
+        Eigen::VectorXd grad(p + 1);
+        double value = fun_s(fit.params, grad);
+        double gnorm = subset_vector(grad, free).norm();
+        for (int it = 0; it < 5 && std::isfinite(value) && std::isfinite(gnorm) && gnorm >= tol; ++it) {
+            Eigen::LLT<Eigen::MatrixXd> llt(subset_matrix(fun_s.hessian(fit.params), free, free));
+            if (llt.info() != Eigen::Success) break;
+            const Eigen::VectorXd step = llt.solve(subset_vector(grad, free));
+            if (!step.allFinite()) break;
+            Eigen::VectorXd cand = fit.params;
+            for (int i = 0; i < free.size(); ++i) cand[free[i]] -= step[i];
+            Eigen::VectorXd cand_grad(p + 1);
+            const double cand_value = fun_s(cand, cand_grad);
+            const double cand_gnorm = subset_vector(cand_grad, free).norm();
+            if (!std::isfinite(cand_value) || !std::isfinite(cand_gnorm) || cand_gnorm >= gnorm ||
+                cand_value > value + 1e-10 * std::max(1.0, std::abs(value))) break;
+            fit.params = cand;
+            grad = cand_grad;
+            value = cand_value;
+            gnorm = cand_gnorm;
+        }
+        if (std::isfinite(value)) fit.value = value;  // objective at fit.params
+        if (gnorm < tol) {
+            fit.converged = true;
+            fit.hit_iteration_cap = false;
+        }
+    }
+    fit.params = sc.T * fit.params;
+    fit.params = apply_fixed_values(fit.params, fixed_spec);  // exact, no round-off drift
+    if (fit.params.allFinite()) {
+        // Report the free-parameter gradient norm on the original scale.
+        Eigen::VectorXd grad(p + 1);
+        fun(fit.params, grad);
+        if (grad.allFinite()) fit.gradient_norm = subset_vector(grad, fixed_spec.free_idx).norm();
+        if (std::isfinite(fit.min_eigenvalue_information)) {
+            const Eigen::MatrixXd H = fun.hessian(fit.params);
+            Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(
+                subset_matrix(H, fixed_spec.free_idx, fixed_spec.free_idx), Eigen::EigenvaluesOnly);
+            if (es.info() == Eigen::Success) fit.min_eigenvalue_information = es.eigenvalues().minCoeff();
+        }
+    }
+    return fit;
+}
+
 } // namespace
 
 // Portable core: same fit as fast_weibull_regression_cpp below, but built
@@ -328,32 +448,23 @@ edi::ResultMap fast_weibull_regression_internal(
     std::optional<Eigen::MatrixXd> warm_start_fisher_info = std::nullopt
 ) {
     int p = (int)X.cols();
+    require_square_matrix(warm_start_fisher_info, p + 1, "warm_start_fisher_info");
     FixedParamSpec fixed_spec = make_fixed_param_spec(p + 1, fixed_idx, fixed_values);
     WeibullAFTLikelihood fun(y, dead, X);
 
-    Eigen::VectorXd params = Eigen::VectorXd::Zero(p + 1);
-    if (warm_start_params.has_value()) {
-        params = *warm_start_params;
-        if (params.size() != p + 1) throw std::invalid_argument("warm_start_params must have length equal to ncol(X) + 1");
-    } else {
-        WeibullStart legacy_start;
-        legacy_start.beta = Eigen::VectorXd::Zero(p);
-        legacy_start.log_sigma = 0.0;
-
-        WeibullStart start = smart_cold_start ? weibull_aft_start_or_legacy(X, y, dead, legacy_start, fixed_spec) : legacy_start;
-        params = weibull_start_to_params(start);
-    }
-
-    params = apply_fixed_values(params, fixed_spec);
-
-    Eigen::MatrixXd info;
-    const Eigen::MatrixXd* info_ptr = nullptr;
-    if (warm_start_fisher_info.has_value()) {
-        info = *warm_start_fisher_info;
-        info_ptr = &info;
-    }
-
-    LikelihoodFitResult fit = optimize_fixed_likelihood(fun, params, fixed_spec, maxit, tol, optimization_alg, "lbfgs", 0, info_ptr);
+    // Fit on internally standardized columns when X is badly scaled, results
+    // mapped back to X's scale (v1.0.6-TODO-163; see make_weibull_column_scaling).
+    LikelihoodFitResult fit = fit_weibull_aft_with_column_scaling(
+        fun,
+        [&](const Eigen::MatrixXd& Xs) { return WeibullAFTLikelihood(y, dead, Xs); },
+        [&](const Eigen::MatrixXd& Xfit) {
+            WeibullStart legacy_start;
+            legacy_start.beta = Eigen::VectorXd::Zero(p);
+            legacy_start.log_sigma = 0.0;
+            WeibullStart start = smart_cold_start ? weibull_aft_start_or_legacy(Xfit, y, dead, legacy_start, fixed_spec) : legacy_start;
+            return weibull_start_to_params(start);
+        },
+        X, fixed_spec, warm_start_params, maxit, tol, optimization_alg, warm_start_fisher_info);
 
     if (estimate_only) {
         return edi::ResultMap()
@@ -457,16 +568,25 @@ Eigen::MatrixXd get_weibull_regression_hessian_cpp(SEXP X,
 //' @param X A numeric matrix of predictors.
 //' @param y A numeric vector of survival times.
 //' @param dead A numeric vector of event indicators (1=event, 0=censored).
-//' @param warm_start_params Optional starting values for coefficients.
+//' @param warm_start_params Optional starting values for the full
+//'   \eqn{[\beta, \log\sigma]} parameter vector (length \code{ncol(X) + 1}).
 //' @param smart_cold_start Logical. If TRUE, use an initial OLS-based guess.
 //' @param estimate_only Logical. If TRUE, do not compute variance-covariance.
 //' @param maxit Maximum number of iterations.
 //' @param tol Convergence tolerance.
 //' @param fixed_idx Optional indices of fixed parameters.
 //' @param fixed_values Optional values for fixed parameters.
-//' @param optimization_alg Optimization algorithm.
+//' @param optimization_alg Optimization algorithm: \code{"lbfgs"} (default) or \code{"newton_raphson"}.
 //' @param warm_start_fisher_info Optional initial Fisher Information matrix.
-//' @return A list containing coefficients, log_sigma, and convergence status.
+//' @return A list. If \code{estimate_only = TRUE}: \code{b} (the coefficients
+//'   \eqn{\hat\beta} on the columns of \code{X}), \code{log_sigma}, \code{converged},
+//'   \code{num_iter}, \code{hit_iteration_cap}, \code{gradient_norm} and
+//'   \code{min_eigenvalue_information}. Otherwise: \code{params} (the full
+//'   \eqn{[\hat\beta, \log\hat\sigma]} vector), \code{neg_loglik}/\code{neg_ll} (two
+//'   aliases for the negative log-likelihood), \code{loglik}, the same convergence fields,
+//'   \code{score}, \code{observed_information}/\code{information} (the observed
+//'   information matrix), \code{hessian} (its negative), \code{information_type}
+//'   (\code{"observed"}) and \code{vcov} (the covariance matrix of \code{params}).
 //' @export
 //' @keywords internal
 // [[Rcpp::export]]
@@ -521,34 +641,26 @@ edi::ResultMap fast_weibull_regression_left_interval_censoring_internal(
     std::optional<Eigen::MatrixXd> warm_start_fisher_info = std::nullopt
 ) {
     int p = (int)X.cols();
+    require_square_matrix(warm_start_fisher_info, p + 1, "warm_start_fisher_info");
     FixedParamSpec fixed_spec = make_fixed_param_spec(p + 1, fixed_idx, fixed_values);
     WeibullAFTLikelihoodGeneral fun(y, y_L, y_R, X);
 
-    Eigen::VectorXd params = Eigen::VectorXd::Zero(p + 1);
-    if (warm_start_params.has_value()) {
-        params = *warm_start_params;
-        if (params.size() != p + 1) throw std::invalid_argument("warm_start_params must have length equal to ncol(X) + 1");
-    } else {
-        WeibullStart legacy_start;
-        legacy_start.beta = Eigen::VectorXd::Zero(p);
-        legacy_start.log_sigma = 0.0;
-
-        Eigen::VectorXd y_eff, dead_eff;
-        general_to_effective(y, y_L, y_R, y_eff, dead_eff);
-        WeibullStart start = smart_cold_start ? weibull_aft_start_or_legacy(X, y_eff, dead_eff, legacy_start, fixed_spec) : legacy_start;
-        params = weibull_start_to_params(start);
-    }
-
-    params = apply_fixed_values(params, fixed_spec);
-
-    Eigen::MatrixXd info;
-    const Eigen::MatrixXd* info_ptr = nullptr;
-    if (warm_start_fisher_info.has_value()) {
-        info = *warm_start_fisher_info;
-        info_ptr = &info;
-    }
-
-    LikelihoodFitResult fit = optimize_fixed_likelihood(fun, params, fixed_spec, maxit, tol, optimization_alg, "lbfgs", 0, info_ptr);
+    // Same optimizer as the exact/right-censored path, same conditioning
+    // problem on raw-scale covariates: same internal standardization
+    // (v1.0.6-TODO-163; see make_weibull_column_scaling).
+    LikelihoodFitResult fit = fit_weibull_aft_with_column_scaling(
+        fun,
+        [&](const Eigen::MatrixXd& Xs) { return WeibullAFTLikelihoodGeneral(y, y_L, y_R, Xs); },
+        [&](const Eigen::MatrixXd& Xfit) {
+            WeibullStart legacy_start;
+            legacy_start.beta = Eigen::VectorXd::Zero(p);
+            legacy_start.log_sigma = 0.0;
+            Eigen::VectorXd y_eff, dead_eff;
+            general_to_effective(y, y_L, y_R, y_eff, dead_eff);
+            WeibullStart start = smart_cold_start ? weibull_aft_start_or_legacy(Xfit, y_eff, dead_eff, legacy_start, fixed_spec) : legacy_start;
+            return weibull_start_to_params(start);
+        },
+        X, fixed_spec, warm_start_params, maxit, tol, optimization_alg, warm_start_fisher_info);
 
     if (estimate_only) {
         return edi::ResultMap()
@@ -591,9 +703,9 @@ edi::ResultMap fast_weibull_regression_left_interval_censoring_internal(
 //' @title Compute Weibull Regression Score (General Censoring)
 //' @description Score vector for the Weibull AFT log-likelihood extended to
 //'   left-, right-, and interval-censored responses (see TODO-3 in
-//'   interval_censored_survival_response.md). Exactly one of \code{y[i]} or
-//'   (\code{y_L[i]}, \code{y_R[i]}) must be finite per subject: \code{NA} in
-//'   the unused slot(s).
+//'   interval_censored_survival_response.md). Each subject is either exact
+//'   (\code{y[i]} finite, \code{y_L[i]} and \code{y_R[i]} \code{NA}) or censored
+//'   (\code{y[i]} \code{NA}, \code{y_L[i]} finite, \code{y_R[i]} finite or \code{Inf}).
 //' @param X A numeric matrix of predictors.
 //' @param y Exact survival times, \code{NA} for censored subjects.
 //' @param y_L Censored-interval lower bounds, \code{NA} for exact subjects;
@@ -667,16 +779,25 @@ Eigen::MatrixXd get_weibull_regression_general_hessian_cpp(const Eigen::Map<Eige
 //'   \code{0} for left-censored.
 //' @param y_R Censored-interval upper bounds, \code{NA} for exact subjects;
 //'   \code{Inf} for right-censored.
-//' @param warm_start_params Optional starting values for coefficients.
+//' @param warm_start_params Optional starting values for the full
+//'   \eqn{[\beta, \log\sigma]} parameter vector (length \code{ncol(X) + 1}).
 //' @param smart_cold_start Logical. If TRUE, use an initial OLS-based guess.
 //' @param estimate_only Logical. If TRUE, do not compute variance-covariance.
 //' @param maxit Maximum number of iterations.
 //' @param tol Convergence tolerance.
 //' @param fixed_idx Optional indices of fixed parameters.
 //' @param fixed_values Optional values for fixed parameters.
-//' @param optimization_alg Optimization algorithm.
+//' @param optimization_alg Optimization algorithm: \code{"lbfgs"} (default) or \code{"newton_raphson"}.
 //' @param warm_start_fisher_info Optional initial Fisher Information matrix.
-//' @return A list containing coefficients, log_sigma, and convergence status.
+//' @return A list. If \code{estimate_only = TRUE}: \code{b} (the coefficients
+//'   \eqn{\hat\beta} on the columns of \code{X}), \code{log_sigma}, \code{converged},
+//'   \code{num_iter}, \code{hit_iteration_cap}, \code{gradient_norm} and
+//'   \code{min_eigenvalue_information}. Otherwise: \code{params} (the full
+//'   \eqn{[\hat\beta, \log\hat\sigma]} vector), \code{neg_loglik}/\code{neg_ll} (two
+//'   aliases for the negative log-likelihood), \code{loglik}, the same convergence fields,
+//'   \code{score}, \code{observed_information}/\code{information} (the observed
+//'   information matrix), \code{hessian} (its negative), \code{information_type}
+//'   (\code{"observed"}) and \code{vcov} (the covariance matrix of \code{params}).
 //' @export
 //' @keywords internal
 // [[Rcpp::export]]
@@ -740,19 +861,14 @@ NumericVector compute_weibull_rand_bootstrap_parallel_cpp(
     std::vector<double> results(nsim, NA_REAL);
     double* res_ptr = results.data();
 
-    const bool has_noise = noise_mat.isNotNull();
+    // An empty (0-length) matrix, e.g. matrix(0, 0, 0), is Nullable::isNotNull() == TRUE
+    // but has no data: treat it as absent so noise_ptr[b * n + i] is never read OOB.
     NumericMatrix noise_m;
-    const double* noise_ptr = nullptr;
-    if (has_noise) {
-        noise_m = NumericMatrix(noise_mat);
-        noise_ptr = noise_m.begin();
-    }
+    if (noise_mat.isNotNull()) noise_m = NumericMatrix(noise_mat);
+    const bool has_noise = noise_m.size() > 0;
+    const double* noise_ptr = has_noise ? noise_m.begin() : nullptr;
 
-#ifdef _OPENMP
-    if (num_cores > 1) omp_set_num_threads(num_cores);
-#endif
-
-#pragma omp parallel if(num_cores > 1)
+#pragma omp parallel if(EDI_KERNEL_NUM_THREADS(num_cores) > 1) num_threads(EDI_KERNEL_NUM_THREADS(num_cores))
     {
         Eigen::VectorXd y_b(n), dead_b(n), params0(n_params);
         Eigen::MatrixXd X_b(n, p);
@@ -783,10 +899,14 @@ NumericVector compute_weibull_rand_bootstrap_parallel_cpp(
             // Bootstrap replicates are always exact/right-censored by
             // construction (never interval/left-censored) -- route through
             // the fast kernel per TODO-28's routing principle, no
-            // y_exact/y_L/y_R conversion needed.
-            WeibullAFTLikelihood fun(y_b, dead_b, X_b);
+            // y_exact/y_L/y_R conversion needed. Raw-scale covariates are
+            // standardized for the fit and the treatment coefficient mapped
+            // back (v1.0.6-TODO-163; see make_weibull_column_scaling).
+            WeibullColumnScaling sc = make_weibull_column_scaling(X_b, fspec);
+            WeibullAFTLikelihood fun(y_b, dead_b, sc.active ? sc.Xs : X_b);
             LikelihoodFitResult fit = optimize_fixed_likelihood(
                 fun, params0, fspec, 100, 1e-8, "lbfgs", "", 0, nullptr);
+            if (sc.active && fit.params.size() == n_params) fit.params = sc.T * fit.params;
             if (fit.converged && fit.params.size() > 1 && std::isfinite(fit.params[1]))
                 res_ptr[b] = fit.params[1];
         }

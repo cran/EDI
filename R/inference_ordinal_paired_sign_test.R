@@ -17,13 +17,14 @@
 #' that combine matched-pair and reservoir information.
 #' \code{likelihood_tier = "none"} (\code{supports_likelihood_tests()} is hard
 #' \code{FALSE}): only Wald inference on the proportion scale is exposed.
-#' Bootstrap and jackknife are deliberately unsupported and throw explicit
-#' errors (see \code{approximate_bootstrap_distribution_beta_hat_T()} and
-#' \code{approximate_jackknife_distribution_beta_hat_T()}), since subject-level
-#' resampling or deletion would violate the matched-pair design's dependence
-#' structure; randomization inference (\code{compute_rand_two_sided_pval()})
-#' remains available since it permutes treatment assignment within the design's
-#' own randomization mechanism rather than resampling subjects. Requires a KK
+#' Bootstrap and jackknife are supported and respect the matched-pair
+#' structure: the nonparametric bootstrap
+#' (\code{approximate_bootstrap_distribution_beta_hat_T()}) resamples matched
+#' pairs and reservoir subjects rather than individual subjects, the Bayesian
+#' bootstrap reweights each pair's vote
+#' (\code{compute_estimate_with_bootstrap_weights()}), and the jackknife deletes
+#' whole matched sets by default. Randomization inference
+#' (\code{compute_rand_two_sided_pval()}) is also available. Requires a KK
 #' matching-on-the-fly design (\code{DesignSeqOneByOneKK14}/\code{KK21}) or
 #' \code{DesignFixedBinaryMatch}; a design with no discordant (untied) pairs is
 #' cached as nonestimable for the standard error (point estimate \code{0}) or
@@ -40,6 +41,7 @@
 #' @seealso \href{https://en.wikipedia.org/wiki/Sign_test}{Sign test}
 #'   (Wikipedia).
 #'
+#' @eval rd_small_sample_section("InferenceOrdinalPairedSignTest")
 #' @export
 #' @examples
 #' set.seed(1)
@@ -68,7 +70,14 @@ InferenceOrdinalPairedSignTest = define_inference_class("InferenceOrdinalPairedS
 	# private$compute_z_or_t_{ci,two_sided_pval}_from_s_and_df directly and
 	# never used any InferenceAsympLik likelihood machinery; its
 	# supports_likelihood_tests() has always been FALSE).
-	components = c("BayesianBootstrap", "Wald", "KKPassThrough"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"KKPassThrough"
+	),
 	public = list(
 		#' @description Uses the shared randomization-test two-sided p-value
 		#'   contract; see \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -78,7 +87,9 @@ InferenceOrdinalPairedSignTest = define_inference_class("InferenceOrdinalPairedS
 		#' @param r Number of randomization draws.
 		#' @param delta Null treatment effect.
 		#' @param transform_responses Optional response transformation.
-		#' @param na.rm Whether to drop non-finite draws.
+		#' @param na.rm Drop non-finite draws. They are always dropped (\code{na.rm = FALSE} does not keep
+		#'   them); at least \eqn{\max(10, \lfloor r/10 \rfloor)}{max(10, floor(r/10))} finite draws are
+		#'   required, otherwise \code{NA}. See \code{InferenceRand$compute_rand_two_sided_pval()}.
 		#' @param show_progress Whether to show a progress bar.
 		#' @param permutations Optional pre-computed permutations.
 		#' @param zero_one_logit_clamp Clamp for logit transforms.
@@ -131,8 +142,10 @@ InferenceOrdinalPairedSignTest = define_inference_class("InferenceOrdinalPairedS
 		#'   the higher response, using the mean bootstrap weight of the pair's two
 		#'   rows; \eqn{\hat\beta_T^{(w)}} is the weighted proportion of
 		#'   treatment-favoring pairs minus \code{0.5}. No standard error is
-		#'   computed (\code{s_beta_hat_T} is always \code{NA}). Pairs with no
-		#'   discordant (untied) weighted votes are cached as nonestimable.
+		#'   computed (\code{s_beta_hat_T} is always \code{NA}). With no matched
+		#'   pairs the estimate is cached as nonestimable; when no pair casts a
+		#'   discordant (untied) weighted vote the estimate is \code{0} with an
+		#'   \code{NA} standard error.
 		#' @param subject_or_block_weights Subject-, block-, cluster-, or matched-set
 		#'   bootstrap weights.
 		#' @param estimate_only If \code{TRUE}, compute only the weighted point
@@ -204,7 +217,7 @@ InferenceOrdinalPairedSignTest = define_inference_class("InferenceOrdinalPairedS
 		#' @param  delta  				The null value for \eqn{\beta_T}; must be \code{0}.
 		compute_asymp_two_sided_pval = function(delta = 0){
 			if (should_run_asserts()) {
-				assertNumeric(delta)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 				if (delta != 0) stop("Sign test only supports testing against delta = 0.")
 			}
 			private$shared()

@@ -1,3 +1,26 @@
+# v1.0.6-TODO-141: one shared up-front refusal for left-/interval-censored data,
+# called at the top of every public Bayesian-bootstrap entry point. Every class
+# that accepts general censoring (KMDiff, RestrictedMeanDiff, GehanWilcox,
+# LogRank, WeibullRegr) fits that case with a routine that takes no case weights
+# (interval::icfit(), the interval-censored score tests, survreg's interval
+# path), so each Dirichlet-weighted draw errored inside the loop and the result
+# came back as an NA with a misleading "too few finite draws"/"non-finite
+# replicates" reason (or, for RestrictedMeanDiff's p-value, a silent NA). A
+# plain function rather than a private method or a supports_bayesian_bootstrap()
+# override: the component is lazily installed, and overriding its private gate
+# per class broke lazy component loading (v1.0.6-TODO-90 note). If a class ever
+# gains weighted general-censoring fits, give it an opt-out here.
+edi_stop_if_bayesian_bootstrap_under_general_censoring = function(self, private){
+	if (!isTRUE(private$has_general_censoring)) return(invisible(NULL))
+	stop(
+		class(self)[1L], ": the Bayesian bootstrap is not supported for left-/interval-censored survival data ",
+		"(this class's left-/interval-censored fit takes no case weights, so no Dirichlet-weighted draw can be ",
+		"computed). Use the nonparametric bootstrap instead: compute_bootstrap_confidence_interval() / ",
+		"compute_bootstrap_two_sided_pval().",
+		call. = FALSE
+	)
+}
+
 #' Bayesian Bootstrap-capable Inference
 #'
 #' Abstract class for Dirichlet-weight Bayesian bootstrap inference layered on
@@ -82,8 +105,11 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 		approximate_bayesian_bootstrap_distribution_beta_hat_T = function(B = 501, show_progress = TRUE, debug = FALSE, weighting_unit_type = NULL){
 			if (!isTRUE(private$supports_bayesian_bootstrap()))
 				stop(class(self)[1], " does not support Bayesian bootstrap (supports_bayesian_bootstrap() = FALSE).")
+			edi_stop_if_bayesian_bootstrap_under_general_censoring(self, private)
+			# v1.0.6-TODO-185: restore the caller's operation (not NULL) so a nested call keeps an outer one.
+			prev_resampling_operation = private$active_resampling_operation
 			private$active_resampling_operation = "bayesian_boot"
-			on.exit(private$active_resampling_operation <- NULL, add = TRUE)
+			on.exit(private$active_resampling_operation <- prev_resampling_operation, add = TRUE)
 			if (should_run_asserts()) {
 				private$assert_design_supports_resampling("Bayesian bootstrap inference")
 				private$assert_valid_bootstrap_type(weighting_unit_type)
@@ -105,10 +131,9 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				)
 				set.seed(private$seed)
 			}
-			draws = replicate(
-				as.integer(B),
-				private$bayesian_bootstrap_sample_weights(weighting_unit_type = weighting_unit_type),
-				simplify = FALSE
+			draws = private$bayesian_bootstrap_sample_weight_draws(
+				B = as.integer(B),
+				weighting_unit_type = weighting_unit_type
 			)
 			run_one_iter = function(worker_inf) {
 				draw = draws[[1L]]
@@ -126,7 +151,7 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 					iter_val = withCallingHandlers(
 						tryCatch({
 							if (!is.null(worker_state)) {
-								private$load_resampling_draw_into_worker("bayesian_boot", worker_state, draw)
+								private$load_bayesian_bootstrap_draw_into_worker(worker_state = worker_state, draw = draw)
 								private$compute_bayesian_bootstrap_worker_estimate(worker_state)
 							} else {
 								worker_inf$.__enclos_env__$private$current_bayesian_bootstrap_context = draw$context
@@ -142,6 +167,13 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 					list(val = as.numeric(iter_val)[1L], errors = iter_errs, warnings = iter_warns)
 				}
 				actual_debug_cores = private$effective_parallel_cores("bootstrap", self$num_cores)
+				# The non-reusable branch duplicates an R6 inference object inside a
+				# forked debug worker.  Some of those fits enter OpenMP before the
+				# fork, which can leave an inherited runtime mutex permanently locked.
+				# Debug output is diagnostic rather than throughput-sensitive, so keep
+				# that branch in the parent process. The ordinary path applies the same
+				# non-reusable-worker safety clamp below, before any warmup can fork.
+				if (!isTRUE(private$use_reusable_bootstrap_worker())) actual_debug_cores = 1L
 				chunk_n = max(1L, min(as.integer(actual_debug_cores), as.integer(B)))
 				chunk_id = ceiling(seq_len(B) / ceiling(B / chunk_n))
 				chunks = split(seq_len(B), chunk_id)
@@ -188,18 +220,25 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				))
 			}
 			actual_cores = private$effective_parallel_cores("bootstrap", self$num_cores)
+			if (!isTRUE(private$use_reusable_bootstrap_worker())) {
+				# The per-draw duplicate() fallback can enter OpenMP during the
+				# warmup and then fork in par_lapply(), inheriting a locked
+				# runtime mutex. Keep only this legacy worker strategy serial until
+				# its fork-after-OpenMP lifecycle is made safe.
+				actual_cores = 1L
+			}
 			if (actual_cores > 1L) {
 				do_warmup_iter = if (isTRUE(private$use_reusable_bootstrap_worker())) {
 					function() {
 						worker_state = private$create_bootstrap_worker_state()
 						draw = draws[[1L]]
-						private$load_resampling_draw_into_worker("bayesian_boot", worker_state, draw)
+						private$load_bayesian_bootstrap_draw_into_worker(worker_state = worker_state, draw = draw)
 						tryCatch(private$compute_bayesian_bootstrap_worker_estimate(worker_state), error = function(e) NA_real_)
 					}
 				} else {
+					worker_inf = inf_template$duplicate(make_fork_cluster = FALSE)
+					draw = draws[[1L]]
 					function() {
-						worker_inf = inf_template$duplicate(make_fork_cluster = FALSE)
-						draw = draws[[1L]]
 						tryCatch({
 							worker_inf$.__enclos_env__$private$current_bayesian_bootstrap_context = draw$context
 							as.numeric(worker_inf$compute_estimate_with_bootstrap_weights(
@@ -223,12 +262,13 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 					show_progress = show_progress
 				)
 			} else {
-				unlist(private$par_lapply(
-					seq_along(draws),
-					function(idx) {
+				chunk_n = max(1L, min(as.integer(actual_cores), length(draws)))
+				chunk_size = as.integer(ceiling(length(draws) / chunk_n))
+				draw_chunks = split(draws, ceiling(seq_along(draws) / chunk_size))
+				process_draw_chunk = function(draw_chunk) {
+					worker_inf = inf_template$duplicate(make_fork_cluster = FALSE)
+					vapply(draw_chunk, function(draw) {
 						private$check_bootstrap_replicate_deadline("Bayesian bootstrap replicate")
-						worker_inf = inf_template$duplicate(make_fork_cluster = FALSE)
-						draw = draws[[idx]]
 						out = tryCatch({
 							worker_inf$.__enclos_env__$private$current_bayesian_bootstrap_context = draw$context
 							as.numeric(worker_inf$compute_estimate_with_bootstrap_weights(
@@ -238,7 +278,17 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 						}, error = function(e) NA_real_)
 						private$check_bootstrap_replicate_deadline("Bayesian bootstrap replicate")
 						out
-					},
+					}, numeric(1))
+				}
+				# Keep only the per-chunk draw slice and the one inference template
+				# needed for that chunk in the function's serialization environment.
+				process_draw_chunk_env = new.env(parent = asNamespace("EDI"))
+				process_draw_chunk_env$inf_template = inf_template
+				process_draw_chunk_env$private = private
+				environment(process_draw_chunk) = process_draw_chunk_env
+				unlist(private$par_lapply(
+					draw_chunks,
+					process_draw_chunk,
 					n_cores = actual_cores,
 					show_progress = show_progress,
 					export_list = list(inf_template = inf_template, draws = draws)
@@ -258,27 +308,53 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 		#'   \code{"studentized"} / \code{"bootstrap-t"} (pivots by replicate SE from
 		#'   \code{compute_estimate_with_bootstrap_weights(..., estimate_only = FALSE)}),
 		#'   and \code{"bca"} (bias-corrected and accelerated via leave-one-unit-out
-		#'   Bayesian jackknife).
+		#'   Bayesian jackknife). The \code{"bca"} p-value is the floor \eqn{2/B} when
+		#'   \code{delta} lies outside every BCa interval (for example outside the range of the
+		#'   draws), and \code{NA} only when the BCa adjustment is degenerate: on the
+		#'   order-statistic boundary (one \code{edi_bootstrap_bca_boundary_warning} per
+		#'   object) or with an unstable bias correction or acceleration (one
+		#'   \code{edi_bootstrap_bca_unstable_warning} per object). It is also \code{NA} when
+		#'   the Bayesian jackknife has fewer than 5 weighting units (e.g. 4 blocks with
+		#'   \code{weighting_unit_type = "resample_blocks"}; reason
+		#'   \code{"bayesian_bootstrap_bca_jackknife_too_few_deletion_units"}) or fewer than 2
+		#'   finite replicates (\code{"bayesian_bootstrap_bca_jackknife_unavailable"}), with one
+		#'   \code{edi_procedure_na_warning}.
 		#' @param na.rm If \code{TRUE}, discard non-finite bootstrap replicates before
-		#'   computing the p-value. Otherwise, any non-finite replicate returns
-		#'   \code{NA}.
+		#'   computing the p-value. Default \code{FALSE}, in which case any non-finite
+		#'   replicate returns \code{NA} (with a once-per-object warning of class
+		#'   \code{edi_bootstrap_nonfinite_na_warning} saying how many replicates were
+		#'   non-finite). The confidence-interval method drops non-finite replicates
+		#'   by default, so it can be finite when this p-value is \code{NA}.
+		#'   \code{na.rm = TRUE} drops them here too, subject to
+		#'   \code{min_number_usable_samples} and \code{min_fraction_usable_samples}.
 		#' @param show_progress A flag indicating whether a progress bar should be displayed.
 		#' @param min_number_usable_samples Minimum number of finite Bayesian-bootstrap
 		#'   replicates required after filtering. Default 5.
 		#' @param weighting_unit_type Optional Bayesian-bootstrap weighting-unit
 		#'   scheme. See
 		#'   \code{\link[EDI:InferenceBayesianBootstrap]{InferenceBayesianBootstrap$approximate_bayesian_bootstrap_distribution_beta_hat_T}()}.
+		#' @param min_fraction_usable_samples Minimum fraction of the \code{B} replicates that
+		#'   must be finite when \code{na.rm = TRUE} (for the studentized types: a finite
+		#'   estimate and a positive finite standard error). A number in \eqn{[0, 1]}; default
+		#'   \code{0.95}, which mirrors the 5\% cap on invalid intervals that EDI's coverage
+		#'   calibration applies to confidence intervals. Below it the p-value is \code{NA}
+		#'   with the recorded reason \code{"bayesian_bootstrap_too_few_valid_replicates_fraction"}
+		#'   and one \code{edi_procedure_na_warning} (silent inside an outer resampling
+		#'   operation). \code{0} turns the check off; \code{1} requires every replicate.
+		#'   Ignored when \code{na.rm = FALSE}.
 		#'
 		#' @return A numeric two-sided p-value, or \code{NA_real_} if too few usable
 		#'   replicates remain or the estimate is non-finite.
-		compute_bayesian_bootstrap_two_sided_pval = function(delta = 0, B = 501, type = NULL, na.rm = FALSE, show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL){
+		compute_bayesian_bootstrap_two_sided_pval = function(delta = 0, B = 501, type = NULL, na.rm = FALSE, show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL, min_fraction_usable_samples = 0.95){
 			if (!isTRUE(private$supports_bayesian_bootstrap()))
 				stop(class(self)[1], " does not support Bayesian bootstrap (supports_bayesian_bootstrap() = FALSE).")
+			edi_stop_if_bayesian_bootstrap_under_general_censoring(self, private)
 			if (should_run_asserts()) {
-				assertNumeric(delta, len = 1)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 				assertCount(B, positive = TRUE)
 				assertCount(min_number_usable_samples, positive = TRUE)
 				assertFlag(na.rm)
+				assert_min_fraction_usable_samples(min_fraction_usable_samples)
 			}
 			type = tolower(type %||% "percentile")
 			if (should_run_asserts()) {
@@ -290,10 +366,14 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				return(NA_real_)
 			}
 			private$clear_nonestimable_state()
+			edi_clear_procedure_failure(private, "bayesian_bootstrap")
 			if (type == "bca" && private$mark_jackknife_nonestimable_if_block_unsupported(unit = "auto")) {
 				return(NA_real_)
 			}
 			if (type %in% c("studentized", "bootstrap-t")) {
+				# NA for missing/unstable SEs warns like the CI does (v1.0.6-TODO-140); silent inside resampling.
+				warn_studentized_na = function(reason) edi_warn_procedure_na(self, private,
+					procedure = "Bayesian bootstrap p-value", reason = reason, detail = bootstrap_studentized_se_na_detail())
 				boot_stats = private$approximate_bayesian_bootstrap_statistics_beta_hat_T(
 					B = B, show_progress = show_progress, na.rm = isTRUE(na.rm),
 					require_se = TRUE, weighting_unit_type = weighting_unit_type
@@ -301,6 +381,7 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				se_hat = tryCatch(private$infer_original_se(), error = function(e) NA_real_)
 				if (!is.finite(se_hat) || se_hat <= 0) {
 					if (isTRUE(private$harden)) private$cache_nonestimable_se("bayesian_bootstrap_original_standard_error_unavailable")
+					warn_studentized_na("bayesian_bootstrap_original_standard_error_unavailable")
 					return(NA_real_)
 				}
 				t_boot = tryCatch(
@@ -315,11 +396,23 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 					error = function(e) numeric(0)
 				)
 				if (length(t_boot) < as.integer(min_number_usable_samples)) {
-					if (isTRUE(private$harden)) private$cache_nonestimable_se("bayesian_bootstrap_unstable_studentized_standard_errors")
+					if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_unstable_studentized_standard_errors", "se")
+					warn_studentized_na("bayesian_bootstrap_unstable_studentized_standard_errors")
+					return(NA_real_)
+				}
+				# v1.0.6-TODO-12: na.rm = TRUE needs min_fraction_usable_samples of the B replicates.
+				if (isTRUE(na.rm) && bootstrap_valid_fraction_too_low(length(boot_stats$theta), B, min_fraction_usable_samples)) {
+					if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_too_few_valid_replicates_fraction", "se")
+					edi_warn_procedure_na(self, private, procedure = "Bayesian bootstrap p-value",
+						reason = "bayesian_bootstrap_too_few_valid_replicates_fraction",
+						detail = bootstrap_valid_fraction_na_detail(length(boot_stats$theta), B, min_fraction_usable_samples,
+							what = "replicates (estimate and standard error)"))
 					return(NA_real_)
 				}
 				if (private$bootstrap_estimates_extreme(boot_stats$theta, est = est)) {
-					if (isTRUE(private$harden)) private$cache_nonestimable_estimate("bayesian_bootstrap_extreme_finite_estimates")
+					if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_extreme_finite_estimates", "estimate")
+					edi_warn_procedure_na(self, private, procedure = "Bayesian bootstrap p-value",
+						reason = "bayesian_bootstrap_extreme_finite_estimates", detail = bootstrap_extreme_na_detail())
 					return(NA_real_)
 				}
 				t_obs = abs(est - delta) / se_hat
@@ -332,15 +425,30 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 			)
 			if (isTRUE(na.rm)) boot_distr = boot_distr[is.finite(boot_distr)]
 			else if (any(!is.finite(boot_distr))) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate("bayesian_bootstrap_nonfinite_estimates")
+				edi_warn_bootstrap_nonfinite_na_once(self, private, boot_distr, fn = "compute_bayesian_bootstrap_two_sided_pval")
+				if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_nonfinite_estimates", "estimate")
 				return(NA_real_)
 			}
 			if (length(boot_distr) < as.integer(min_number_usable_samples)) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate("bayesian_bootstrap_too_few_finite_estimates")
+				if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_too_few_finite_estimates", "estimate")
+				# v1.0.6-TODO-145: warn instead of a silent NA (silent inside resampling).
+				edi_warn_procedure_na(self, private, procedure = "Bayesian bootstrap p-value",
+					reason = "bayesian_bootstrap_too_few_finite_estimates",
+					detail = bootstrap_too_few_finite_na_detail(length(boot_distr), B, min_number_usable_samples))
+				return(NA_real_)
+			}
+			# v1.0.6-TODO-12: na.rm = TRUE needs min_fraction_usable_samples of the B replicates.
+			if (isTRUE(na.rm) && bootstrap_valid_fraction_too_low(length(boot_distr), B, min_fraction_usable_samples)) {
+				if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_too_few_valid_replicates_fraction", "estimate")
+				edi_warn_procedure_na(self, private, procedure = "Bayesian bootstrap p-value",
+					reason = "bayesian_bootstrap_too_few_valid_replicates_fraction",
+					detail = bootstrap_valid_fraction_na_detail(length(boot_distr), B, min_fraction_usable_samples))
 				return(NA_real_)
 			}
 			if (private$bootstrap_estimates_extreme(boot_distr, est = est)) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_estimate("bayesian_bootstrap_extreme_finite_estimates")
+				if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_extreme_finite_estimates", "estimate")
+				edi_warn_procedure_na(self, private, procedure = "Bayesian bootstrap p-value",
+					reason = "bayesian_bootstrap_extreme_finite_estimates", detail = bootstrap_extreme_na_detail())
 				return(NA_real_)
 			}
 			if (type == "percentile") {
@@ -358,21 +466,36 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				return(min(1, max(2 / n_bs, mean(D_boot >= D_obs))))
 			}
 			if (type == "bca") {
+				# v1.0.6-TODO-165: an unavailable BCa p-value warns once instead of a silent NA
+				# (silent inside resampling). The jackknife-gate and boundary NAs inside
+				# pval_bayesian_bca() record a reason and warn already, so they are skipped here.
+				warn_bca_na = function(detail = NULL) edi_warn_procedure_na(self, private,
+					procedure = "Bayesian bootstrap p-value", reason = "bayesian_bootstrap_bca_pvalue_unavailable", detail = detail)
 				p_value = tryCatch(
 					private$pval_bayesian_bca(boot_distr, est, delta, weighting_unit_type = weighting_unit_type),
 					error = function(e) {
-						if (isTRUE(private$harden)) private$cache_nonestimable_se("bayesian_bootstrap_bca_pvalue_unavailable")
-						NA_real_
+						if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_bca_pvalue_unavailable", "se")
+						warn_bca_na(paste0("The BCa p-value failed: ", conditionMessage(e)))
+						structure(NA_real_, edi_bca_warned = TRUE)
 					}
 				)
-				if (!is.finite(p_value) && isTRUE(private$harden) && !isTRUE(self$is_nonestimable())) {
-					private$cache_nonestimable_se("bayesian_bootstrap_bca_pvalue_unavailable")
+				bca_warned = isTRUE(attr(p_value, "edi_bca_warned"))
+				p_value = as.numeric(p_value)
+				if (!is.finite(p_value) && !bca_warned && !isTRUE(self$is_nonestimable()) && !edi_has_procedure_failure(private, "bayesian_bootstrap")) {
+					if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_bca_pvalue_unavailable", "se")
+					warn_bca_na()
 				}
 				return(p_value)
 			}
 			se_boot = stats::sd(boot_distr)
 			if (!is.finite(se_boot) || se_boot <= 0) {
-				if (isTRUE(private$harden)) private$cache_nonestimable_se("bayesian_bootstrap_standard_error_unavailable")
+				if (isTRUE(private$harden)) edi_record_procedure_failure(self, private, "bayesian_bootstrap_standard_error_unavailable", "se")
+				# v1.0.6-TODO-185: warn instead of a silent NA (silent inside resampling).
+				edi_warn_procedure_na(self, private, procedure = "Bayesian bootstrap p-value",
+					reason = "bayesian_bootstrap_standard_error_unavailable",
+					detail = paste0("The ", length(boot_distr), " finite Bayesian-bootstrap draws have no spread ",
+						"(standard deviation ", format(se_boot, digits = 3), "), so the normal-approximation ",
+						"(type = \"wald\") p-value is undefined."))
 				return(NA_real_)
 			}
 			n_bs = length(boot_distr)
@@ -388,9 +511,24 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 		#'   \code{"studentized"} / \code{"bootstrap-t"} (pivots by replicate SE from
 		#'   \code{compute_estimate_with_bootstrap_weights(..., estimate_only = FALSE)}),
 		#'   and \code{"bca"} (bias-corrected and accelerated via leave-one-unit-out
-		#'   Bayesian jackknife).
-		#' @param na.rm If \code{TRUE}, discard non-finite bootstrap replicates before
-		#'   constructing the interval.
+		#'   Bayesian jackknife). As for the nonparametric bootstrap, \code{"bca"}
+		#'   needs B of about 501 or more: at small B the adjusted tail probabilities
+		#'   fall within two order statistics of the ends of the bootstrap
+		#'   distribution and the interval is \code{c(NA, NA)} (reason
+		#'   \code{"bayesian_bootstrap_bca_adjustment_on_boundary"}, one
+		#'   \code{edi_bootstrap_bca_boundary_warning} per object); use
+		#'   \code{type = "percentile"} for small B. It is also \code{c(NA, NA)} when the
+		#'   bias correction or acceleration is unstable (reason
+		#'   \code{"bayesian_bootstrap_bca_unstable_bias_or_acceleration"}, one
+		#'   \code{edi_bootstrap_bca_unstable_warning} per object; a larger B does not help,
+		#'   use \code{type = "percentile"}). It is \code{c(NA, NA)} as well when the Bayesian
+		#'   jackknife has fewer than 5 weighting units (the same minimum as
+		#'   \code{compute_jackknife_std_error()}; reason
+		#'   \code{"bayesian_bootstrap_bca_jackknife_too_few_deletion_units"}) or fewer than 2
+		#'   finite replicates (\code{"bayesian_bootstrap_bca_jackknife_unavailable"}), with one
+		#'   \code{edi_procedure_na_warning}. Each such \code{NA} raises only that one warning.
+		#' @param na.rm If \code{TRUE} (default), discard non-finite bootstrap
+		#'   replicates before constructing the interval.
 		#' @param show_progress A flag indicating whether a progress bar should be displayed.
 		#' @param min_number_usable_samples Minimum number of finite Bayesian-bootstrap
 		#'   replicates required after filtering. Default 5.
@@ -404,8 +542,9 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 		compute_bayesian_bootstrap_confidence_interval = function(alpha = 0.05, B = 501, type = NULL, na.rm = TRUE, show_progress = TRUE, min_number_usable_samples = 5L, weighting_unit_type = NULL){
 			if (!isTRUE(private$supports_bayesian_bootstrap()))
 				stop(class(self)[1], " does not support Bayesian bootstrap (supports_bayesian_bootstrap() = FALSE).")
+			edi_stop_if_bayesian_bootstrap_under_general_censoring(self, private)
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 				assertCount(B, positive = TRUE)
 				assertCount(min_number_usable_samples, positive = TRUE)
 			}
@@ -414,6 +553,9 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				assertChoice(type, private$bayesian_bootstrap_ci_types)
 			}
 			est = as.numeric(self$compute_estimate())[1L]
+			edi_clear_procedure_failure(private, "bayesian_bootstrap")
+			private$cached_values$ci_call_failure_reason = NA_character_
+			on.exit({private$cached_values$ci_call_failure_reason <- NULL; private$cached_values$ci_call_ctx <- NULL}, add = TRUE)
 			ci = c(NA_real_, NA_real_)
 			names(ci) = paste0(c(alpha / 2, 1 - alpha / 2) * 100, "%")
 			if (!is.finite(est)) {
@@ -441,7 +583,7 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				if (private$studentized_interval_scale_unstable(theta = boot_stats$theta, ci = ci, est = est, alpha = alpha)) {
 					return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_unstable_studentized_interval", stage = "se"))
 				}
-				if (private$bootstrap_confidence_interval_extreme(ci, est = est)) {
+				if (private$bootstrap_confidence_interval_extreme(ci, est = est, theta = boot_stats$theta)) {
 					return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_extreme_confidence_interval", stage = "se"))
 				}
 				return(ci)
@@ -451,11 +593,12 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				show_progress = show_progress,
 				weighting_unit_type = weighting_unit_type
 			)
+			private$cached_values$ci_call_ctx = list(B = B, alpha = alpha, all_finite = all(is.finite(boot_distr)))
 			boot_distr = boot_distr[is.finite(boot_distr)]
 			if (length(boot_distr) < as.integer(min_number_usable_samples)) {
 				return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_too_few_finite_estimates", stage = "estimate"))
 			}
-			if (private$bootstrap_estimates_extreme(boot_distr, est = est)) {
+			if (private$bootstrap_ci_estimates_extreme(boot_distr, est = est)) {
 				return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_extreme_finite_estimates", stage = "estimate"))
 			}
 			if (type == "wald") {
@@ -465,7 +608,7 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				}
 				z = stats::qnorm(1 - alpha / 2)
 				ci[] = c(est - z * se_boot, est + z * se_boot)
-				if (private$bootstrap_confidence_interval_extreme(ci, est = est)) {
+				if (private$bootstrap_confidence_interval_extreme(ci, est = est, theta = boot_distr)) {
 					return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_extreme_confidence_interval", stage = "se"))
 				}
 				return(ci)
@@ -478,7 +621,7 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				if (length(ci) < 2L || !all(is.finite(ci[1:2]))) {
 					return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_bca_ci_unavailable", stage = "se"))
 				}
-				if (private$bootstrap_confidence_interval_extreme(ci, est = est)) {
+				if (private$bootstrap_confidence_interval_extreme(ci, est = est, theta = boot_distr)) {
 					return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_extreme_confidence_interval", stage = "se"))
 				}
 				return(ci)
@@ -487,7 +630,7 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 			if (length(ci) < 2L || !all(is.finite(ci[1:2]))) {
 				return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_ci_unavailable", stage = "estimate"))
 			}
-			if (private$bootstrap_confidence_interval_extreme(ci, est = est)) {
+			if (private$bootstrap_confidence_interval_extreme(ci, est = est, theta = boot_distr)) {
 				return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_extreme_confidence_interval", stage = "estimate"))
 			}
 			ci
@@ -575,18 +718,42 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				n_units = n
 			)
 		},
-		bayesian_bootstrap_sample_weights = function(weighting_unit_type = NULL){
+		bayesian_bootstrap_sample_weight_draws = function(B, weighting_unit_type = NULL){
 			ctx = private$build_bayesian_bootstrap_context(weighting_unit_type = weighting_unit_type)
-			subject_or_block_weights = numeric(ctx$n_units)
-			for (group_id in unique(ctx$unit_group_id)) {
-				idx = which(ctx$unit_group_id == group_id)
-				draw = stats::rgamma(length(idx), shape = 1, rate = 1)
-				subject_or_block_weights[idx] = draw / sum(draw) * length(idx)
-			}
-			list(
-				subject_or_block_weights = as.numeric(subject_or_block_weights),
-				context = ctx
+			B = as.integer(B)
+			if (B < 1L) return(list())
+			# Keep the historical RNG order: replicate first, then groups in their
+			# first-observed order.  This makes one vectorized rgamma() call exactly
+			# equivalent to the former nested replicate()/group loop.
+			group_id = ctx$unit_group_id
+			group_order = order(match(group_id, unique(group_id)), seq_along(group_id))
+			grouped_id = group_id[group_order]
+			grouped_draws = matrix(
+				stats::rgamma(B * ctx$n_units, shape = 1, rate = 1),
+				nrow = ctx$n_units,
+				ncol = B
 			)
+			for (id in unique(grouped_id)) {
+				idx = which(grouped_id == id)
+				grouped_draws[idx, ] = sweep(
+					grouped_draws[idx, , drop = FALSE],
+					2L,
+					colSums(grouped_draws[idx, , drop = FALSE]),
+					"/"
+				) * length(idx)
+			}
+			weights = matrix(NA_real_, nrow = ctx$n_units, ncol = B)
+			weights[group_order, ] = grouped_draws
+			lapply(seq_len(B), function(b) list(
+				subject_or_block_weights = as.numeric(weights[, b]),
+				context = ctx
+			))
+		},
+		bayesian_bootstrap_sample_weights = function(weighting_unit_type = NULL){
+			private$bayesian_bootstrap_sample_weight_draws(
+				B = 1L,
+				weighting_unit_type = weighting_unit_type
+			)[[1L]]
 		},
 		expand_subject_or_block_weights_to_row_weights = function(subject_or_block_weights){
 			ctx = private$current_bayesian_bootstrap_context
@@ -594,14 +761,20 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 				stop("No Bayesian-bootstrap context is installed on this inference object.", call. = FALSE)
 			}
 			if (should_run_asserts()) {
-				assertNumeric(subject_or_block_weights, len = ctx$n_units, lower = 0, any.missing = FALSE)
+				assertNumeric(subject_or_block_weights, len = ctx$n_units, lower = 0, any.missing = FALSE, finite = TRUE)
 			}
 			as.numeric(subject_or_block_weights[ctx$row_to_unit])
 		},
 		load_bayesian_bootstrap_weights_into_worker = function(worker_state, draw){
 			worker_priv = worker_state$worker$.__enclos_env__$private
-			worker_priv$current_bayesian_bootstrap_subject_or_block_weights = as.numeric(draw$subject_or_block_weights)
+			subject_or_block_weights = as.numeric(draw$subject_or_block_weights)
+			worker_priv$current_bayesian_bootstrap_subject_or_block_weights = subject_or_block_weights
 			worker_priv$current_bayesian_bootstrap_context = draw$context
+			worker_priv$bootstrap_qr_positive_weights = length(subject_or_block_weights) > 0L &&
+				all(is.finite(subject_or_block_weights) & subject_or_block_weights > 0)
+			if (!isTRUE(worker_priv$bootstrap_qr_positive_weights)) {
+				worker_priv$bootstrap_qr_rank_certificate = NULL
+			}
 		},
 		load_bayesian_bootstrap_draw_into_worker = function(worker_state, draw, ...){
 			private$load_bayesian_bootstrap_weights_into_worker(worker_state, draw)
@@ -618,8 +791,10 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 			theta
 		},
 		approximate_bayesian_bootstrap_statistics_beta_hat_T = function(B = 501, show_progress = TRUE, na.rm = TRUE, require_se = FALSE, weighting_unit_type = NULL) {
+			# v1.0.6-TODO-185: restore the caller's operation (not NULL) so a nested call keeps an outer one.
+			prev_resampling_operation = private$active_resampling_operation
 			private$active_resampling_operation = "bayesian_boot"
-			on.exit(private$active_resampling_operation <- NULL, add = TRUE)
+			on.exit(private$active_resampling_operation <- prev_resampling_operation, add = TRUE)
 			if (!isTRUE(require_se)) {
 				theta = self$approximate_bayesian_bootstrap_distribution_beta_hat_T(
 					B = B, show_progress = show_progress, weighting_unit_type = weighting_unit_type
@@ -647,6 +822,15 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 			}
 			inf_work = self$duplicate(make_fork_cluster = FALSE)
 			inf_work$num_cores = 1L
+			# Keep the studentized/bootstrap-t path on the same parent-batched
+			# gamma-draw implementation as the ordinary distribution path.  A
+			# length-B draw batch consumes exactly the historical replicate-then-
+			# group RNG stream, while avoiding B context constructions and B small
+			# rgamma() calls before the serial SE refits below.
+			draws = private$bayesian_bootstrap_sample_weight_draws(
+				B = as.integer(B),
+				weighting_unit_type = weighting_unit_type
+			)
 			stats_mat = matrix(NA_real_, nrow = B, ncol = 2L)
 			pb = if (isTRUE(show_progress) && B > 1L) {
 				pb_obj = utils::txtProgressBar(min = 0, max = B, style = 3)
@@ -655,7 +839,7 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 			} else NULL
 			for (b in seq_len(B)) {
 				private$check_bootstrap_replicate_deadline("Bayesian bootstrap statistic replicate")
-				draw = private$bayesian_bootstrap_sample_weights(weighting_unit_type = weighting_unit_type)
+				draw = draws[[b]]
 				tryCatch({
 					inf_work$.__enclos_env__$private$current_bayesian_bootstrap_context = draw$context
 					theta_b = as.numeric(inf_work$compute_estimate_with_bootstrap_weights(
@@ -679,8 +863,10 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 			result
 		},
 		approximate_bayesian_jackknife_distribution_beta_hat_T = function(weighting_unit_type = NULL) {
+			# v1.0.6-TODO-185: restore the caller's operation (not NULL) so a nested call keeps an outer one.
+			prev_resampling_operation = private$active_resampling_operation
 			private$active_resampling_operation = "bayesian_boot"
-			on.exit(private$active_resampling_operation <- NULL, add = TRUE)
+			on.exit(private$active_resampling_operation <- prev_resampling_operation, add = TRUE)
 			if (private$mark_jackknife_nonestimable_if_block_unsupported(unit = "auto")) {
 				return(numeric(0))
 			}
@@ -717,24 +903,43 @@ InferenceBayesianBootstrap = R6::R6Class("InferenceBayesianBootstrap",
 			jack
 		},
 		ci_bayesian_bca = function(boot_distr, alpha, est, weighting_unit_type = NULL) {
-			jack = private$approximate_bayesian_jackknife_distribution_beta_hat_T(weighting_unit_type = weighting_unit_type)
-			jack = jack[is.finite(jack)]
-			if (length(jack) < 2L) {
-				return(private$missing_bootstrap_ci(alpha, "bayesian_bootstrap_bca_jackknife_unavailable", stage = "se"))
+			jack_all = private$approximate_bayesian_jackknife_distribution_beta_hat_T(weighting_unit_type = weighting_unit_type)
+			jack = jack_all[is.finite(jack_all)]
+			# v1.0.6-TODO-135 follow-up: also NA below EDI_JACKKNIFE_MIN_DELETION_UNITS units.
+			reason = edi_bca_jackknife_gate_reason(private, jack_all, jack, "bayesian_bootstrap_bca_", block_check = FALSE)
+			if (!is.null(reason)) {
+				too_few_units = grepl("jackknife_too_few_deletion_units$", reason)
+				# One warning per NA: the specific one for too few units, else missing_bootstrap_ci()'s.
+				if (too_few_units) edi_warn_bca_jackknife_unavailable(self, private, reason,
+					"Bayesian bootstrap confidence interval (type = \"bca\")", n_units = length(jack_all))
+				return(private$missing_bootstrap_ci(alpha, reason, stage = "se", warn = !too_few_units))
 			}
 			private$bca_ci_core(boot_distr, alpha, est, jack, reason_prefix = "bayesian_bootstrap_bca_", on_failure = function(reason){
-				private$missing_bootstrap_ci(alpha, reason, stage = "se")
+				# v1.0.6-TODO-116: when the specific BCa boundary/unstable warning covers this NA, it is
+				# the only warning (as on the plain bootstrap path); the generic procedure-NA warning
+				# from missing_bootstrap_ci() is kept for every other reason.
+				ctx = private$cached_values$ci_call_ctx
+				bca_specific = !is.null(ctx) && isTRUE(ctx$all_finite) &&
+					grepl("(adjustment_on_boundary|unstable_bias_or_acceleration)$", reason)
+				if (bca_specific) edi_warn_bca_boundary_once(self, private, ctx$B, "bca", reason, ctx$alpha)
+				private$missing_bootstrap_ci(alpha, reason, stage = "se", warn = !bca_specific)
 			})
 		},
 		pval_bayesian_bca = function(boot_distr, est, delta, weighting_unit_type = NULL) {
-			jack = private$approximate_bayesian_jackknife_distribution_beta_hat_T(weighting_unit_type = weighting_unit_type)
-			jack = jack[is.finite(jack)]
-			if (length(jack) < 2L) {
-				private$cache_nonestimable_se("bayesian_bootstrap_bca_jackknife_unavailable")
+			jack_all = private$approximate_bayesian_jackknife_distribution_beta_hat_T(weighting_unit_type = weighting_unit_type)
+			jack = jack_all[is.finite(jack_all)]
+			# v1.0.6-TODO-135 follow-up: also NA below EDI_JACKKNIFE_MIN_DELETION_UNITS units.
+			reason = edi_bca_jackknife_gate_reason(private, jack_all, jack, "bayesian_bootstrap_bca_", block_check = FALSE)
+			if (!is.null(reason)) {
+				edi_record_procedure_failure(self, private, reason, "se")
+				edi_warn_bca_jackknife_unavailable(self, private, reason, "Bayesian bootstrap p-value (type = \"bca\")",
+					n_units = length(jack_all))
 				return(NA_real_)
 			}
 			private$bca_pval_core(boot_distr, est, delta, jack, reason_prefix = "bayesian_bootstrap_bca_", on_failure = function(reason){
-				private$cache_nonestimable_se(reason)
+				edi_record_procedure_failure(self, private, reason, "se")
+				# v1.0.6-TODO-114: warn like the BCa CI does on the same boundary (no-op for other reasons)
+				edi_warn_bca_boundary_once(self, private, length(boot_distr), "bca", reason, what = "p-value")
 				NA_real_
 			})
 		},

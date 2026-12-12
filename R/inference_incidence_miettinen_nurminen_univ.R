@@ -42,11 +42,18 @@
 #' }
 #' @concept risk difference
 #' @concept Miettinen-Nurminen
+#' @eval rd_small_sample_section("InferenceIncidMiettinenNurminenRiskDiff")
 #' @export
 InferenceIncidMiettinenNurminenRiskDiff = define_inference_class(
 	classname = "InferenceIncidMiettinenNurminenRiskDiff",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald"
+	),
 	public = list(
 		#' @description Uses the shared randomization two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceRand]{InferenceRand}}.
@@ -54,10 +61,10 @@ InferenceIncidMiettinenNurminenRiskDiff = define_inference_class(
 		#' @description Initialize a Miettinen-Nurminen risk-difference inference object for a
 		#' completed design with an incidence response.
 		#' @param des_obj A completed \code{DesignSeqOneByOne} object with an incidence response.
-		#' @param model_formula   Optional formula for covariate adjustment. If \code{NULL} (default),
-		#'   the formula from the design object is used and its pre-computed design matrix is
-		#'   reused. If a formula is provided, a new design matrix is constructed from the
-		#'   design's imputed covariates.
+		#' @param model_formula Optional formula, accepted for interface consistency
+		#'   with the covariate-adjusted classes. It is ignored: this class is
+		#'   unadjusted and its estimate, confidence interval and p-value use only the
+		#'   treatment assignments and responses.
 		#' @param verbose Whether to print progress messages.
 		#'
 		#' @examples
@@ -137,8 +144,9 @@ InferenceIncidMiettinenNurminenRiskDiff = define_inference_class(
 		#'   interval is 1 - \code{alpha}. The default is 0.05.
 		#' @param pval_epsilon Bisection tolerance for CI bounds.
 		compute_asymp_confidence_interval = function(alpha = 0.05, pval_epsilon = 1e-7){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(alpha, lower = .Machine$double.xmin, upper = 1 - .Machine$double.xmin)
+				assertNumeric(alpha, len = 1, lower = .Machine$double.xmin, upper = 1 - .Machine$double.eps, any.missing = FALSE)
 			}
 			private$shared()
 			counts = private$cached_values$mn_counts
@@ -153,8 +161,9 @@ InferenceIncidMiettinenNurminenRiskDiff = define_inference_class(
 		#'   \code{delta}} (see class documentation for the full method).
 		#' @param delta The null treatment effect on the risk-difference scale.
 		compute_asymp_two_sided_pval = function(delta = 0){
+			edi_warn_cluster_independence_once(self, private, "wald")
 			if (should_run_asserts()) {
-				assertNumeric(delta, len = 1)
+				assertNumeric(delta, len = 1, finite = TRUE, any.missing = FALSE)
 			}
 			private$shared()
 			counts = private$cached_values$mn_counts

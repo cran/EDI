@@ -9,7 +9,7 @@ top of the existing nonparametric bootstrap infrastructure.
 }
 \keyword{internal}
 \section{Super classes}{
-\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}} -> \code{\link[EDI:InferenceRandBootstrap]{InferenceRandBootstrap}} -> \code{\link[EDI:InferenceRandBootstrapCI]{InferenceRandBootstrapCI}} -> \code{InferenceBayesianBootstrap}
+\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceResamplingCore]{InferenceResamplingCore}} -> \code{\link[EDI:InferenceRand]{InferenceRand}} -> \code{\link[EDI:InferenceRandCI]{InferenceRandCI}} -> \code{\link[EDI:InferenceNonParamBootstrap]{InferenceNonParamBootstrap}} -> \code{\link[EDI:InferenceRandBootstrap]{InferenceRandBootstrap}} -> \code{\link[EDI:InferenceRandBootstrapCI]{InferenceRandBootstrapCI}} -> \code{InferenceBayesianBootstrap}
 }
 \section{Methods}{
 \subsection{Public methods}{
@@ -69,6 +69,7 @@ top of the existing nonparametric bootstrap infrastructure.
 <details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -78,15 +79,20 @@ top of the existing nonparametric bootstrap infrastructure.
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -230,7 +236,8 @@ family.}
   na.rm = FALSE,
   show_progress = TRUE,
   min_number_usable_samples = 5L,
-  weighting_unit_type = NULL
+  weighting_unit_type = NULL,
+  min_fraction_usable_samples = 0.95
 )}
     \if{html}{\out{</div>}}
   }
@@ -244,16 +251,40 @@ family.}
 \code{"studentized"} / \code{"bootstrap-t"} (pivots by replicate SE from
 \code{compute_estimate_with_bootstrap_weights(..., estimate_only = FALSE)}),
 and \code{"bca"} (bias-corrected and accelerated via leave-one-unit-out
-Bayesian jackknife).}
+Bayesian jackknife). The \code{"bca"} p-value is the floor \eqn{2/B} when
+\code{delta} lies outside every BCa interval (for example outside the range of the
+draws), and \code{NA} only when the BCa adjustment is degenerate: on the
+order-statistic boundary (one \code{edi_bootstrap_bca_boundary_warning} per
+object) or with an unstable bias correction or acceleration (one
+\code{edi_bootstrap_bca_unstable_warning} per object). It is also \code{NA} when
+the Bayesian jackknife has fewer than 5 weighting units (e.g. 4 blocks with
+\code{weighting_unit_type = "resample_blocks"}; reason
+\code{"bayesian_bootstrap_bca_jackknife_too_few_deletion_units"}) or fewer than 2
+finite replicates (\code{"bayesian_bootstrap_bca_jackknife_unavailable"}), with one
+\code{edi_procedure_na_warning}.}
       \item{\code{na.rm}}{If \code{TRUE}, discard non-finite bootstrap replicates before
-computing the p-value. Otherwise, any non-finite replicate returns
-\code{NA}.}
+computing the p-value. Default \code{FALSE}, in which case any non-finite
+replicate returns \code{NA} (with a once-per-object warning of class
+\code{edi_bootstrap_nonfinite_na_warning} saying how many replicates were
+non-finite). The confidence-interval method drops non-finite replicates
+by default, so it can be finite when this p-value is \code{NA}.
+\code{na.rm = TRUE} drops them here too, subject to
+\code{min_number_usable_samples} and \code{min_fraction_usable_samples}.}
       \item{\code{show_progress}}{A flag indicating whether a progress bar should be displayed.}
       \item{\code{min_number_usable_samples}}{Minimum number of finite Bayesian-bootstrap
 replicates required after filtering. Default 5.}
       \item{\code{weighting_unit_type}}{Optional Bayesian-bootstrap weighting-unit
 scheme. See
 \code{\link[EDI:InferenceBayesianBootstrap]{InferenceBayesianBootstrap$approximate_bayesian_bootstrap_distribution_beta_hat_T}()}.}
+      \item{\code{min_fraction_usable_samples}}{Minimum fraction of the \code{B} replicates that
+must be finite when \code{na.rm = TRUE} (for the studentized types: a finite
+estimate and a positive finite standard error). A number in \eqn{[0, 1]}; default
+\code{0.95}, which mirrors the 5\% cap on invalid intervals that EDI's coverage
+calibration applies to confidence intervals. Below it the p-value is \code{NA}
+with the recorded reason \code{"bayesian_bootstrap_too_few_valid_replicates_fraction"}
+and one \code{edi_procedure_na_warning} (silent inside an outer resampling
+operation). \code{0} turns the check off; \code{1} requires every replicate.
+Ignored when \code{na.rm = FALSE}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -292,9 +323,24 @@ scheme. See
 \code{"studentized"} / \code{"bootstrap-t"} (pivots by replicate SE from
 \code{compute_estimate_with_bootstrap_weights(..., estimate_only = FALSE)}),
 and \code{"bca"} (bias-corrected and accelerated via leave-one-unit-out
-Bayesian jackknife).}
-      \item{\code{na.rm}}{If \code{TRUE}, discard non-finite bootstrap replicates before
-constructing the interval.}
+Bayesian jackknife). As for the nonparametric bootstrap, \code{"bca"}
+needs B of about 501 or more: at small B the adjusted tail probabilities
+fall within two order statistics of the ends of the bootstrap
+distribution and the interval is \code{c(NA, NA)} (reason
+\code{"bayesian_bootstrap_bca_adjustment_on_boundary"}, one
+\code{edi_bootstrap_bca_boundary_warning} per object); use
+\code{type = "percentile"} for small B. It is also \code{c(NA, NA)} when the
+bias correction or acceleration is unstable (reason
+\code{"bayesian_bootstrap_bca_unstable_bias_or_acceleration"}, one
+\code{edi_bootstrap_bca_unstable_warning} per object; a larger B does not help,
+use \code{type = "percentile"}). It is \code{c(NA, NA)} as well when the Bayesian
+jackknife has fewer than 5 weighting units (the same minimum as
+\code{compute_jackknife_std_error()}; reason
+\code{"bayesian_bootstrap_bca_jackknife_too_few_deletion_units"}) or fewer than 2
+finite replicates (\code{"bayesian_bootstrap_bca_jackknife_unavailable"}), with one
+\code{edi_procedure_na_warning}. Each such \code{NA} raises only that one warning.}
+      \item{\code{na.rm}}{If \code{TRUE} (default), discard non-finite bootstrap
+replicates before constructing the interval.}
       \item{\code{show_progress}}{A flag indicating whether a progress bar should be displayed.}
       \item{\code{min_number_usable_samples}}{Minimum number of finite Bayesian-bootstrap
 replicates required after filtering. Default 5.}

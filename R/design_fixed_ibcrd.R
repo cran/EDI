@@ -19,11 +19,18 @@
 #' \strong{Draw mechanism.} \code{draw_ws_raw(r)} delegates to
 #' \code{generate_permutations_ibcrd_cpp()}, which builds one base allocation vector
 #' (\eqn{n_T} ones followed by \eqn{n - n_T} zeros) and independently
-#' shuffles (Fisher-Yates via \code{std::shuffle}) a fresh copy of it
-#' per replicate column, seeded from R's own RNG stream (so \code{seed} does govern
-#' reproducibility here, unlike the A-/D-optimal exchange searches).
+#' shuffles (portable Fisher-Yates) a fresh copy of it
+#' per replicate column, seeded from R's own RNG stream (so \code{seed} governs
+#' reproducibility here).
 #' \code{assign_w_to_all_subjects()} draws one such allocation (\code{r = 1}) and applies
 #' it to all subjects.
+#'
+#' \strong{Rounding of the treated count.} \eqn{n_T} is R's \code{round(n * prob_T)},
+#' which rounds a .5 tie to even (e.g. \code{n = 21}, \code{prob_T = 0.5} gives 10
+#' treated), the same count \code{\link[EDI:DesignSeqOneByOneiBCRD]{DesignSeqOneByOneiBCRD}}
+#' targets. The realized allocation and every randomization redraw come from the same
+#' kernel, so they always agree. (Before v1.0.6 a .5 tie was rounded up here, giving 11
+#' treated at \code{n = 21}.)
 #'
 #' \strong{Single implicit block.} The constructor sets \code{private$m} to a constant
 #' vector of 1s (a single block containing every subject) once \code{n} is known, so that
@@ -56,7 +63,12 @@ DesignFixediBCRD = define_design_class(
 		#'   draw (unlike \code{\link[EDI:DesignFixedBernoulli]{DesignFixedBernoulli}},
 		#'   where it is random).
 		#' @param include_is_missing_as_a_new_feature     Flag for missingness indicators.
-		#' @param  n  		The sample size.
+		#' @param n The sample size. If \code{NULL} (default), \code{n} is set to
+		#'   \code{nrow(X_all)} when the subjects are added with
+		#'   \code{add_all_subjects_to_experiment()}; a given \code{n} must equal
+		#'   \code{nrow(X_all)}. Assigning before the subjects are added needs \code{n}
+		#'   (a covariate-free design such as iBCRD or Bernoulli can then assign without
+		#'   \code{X}).
 		#' @param verbose A flag for verbosity.
 		#' @param missingness_method How to handle missing values in covariates.
 		#' @param design_formula A formula object.
@@ -84,10 +96,15 @@ DesignFixediBCRD = define_design_class(
 	private = list(
 		draw_ws_raw = function(r){
 			private$maybe_set_seed()
+			# v1.0.6-TODO-234: n_T is R's round(n * prob_T) (half to even), the count
+			# DesignSeqOneByOneiBCRD targets. The kernel rounds with std::round (half away
+			# from zero), so hand it n_T / n: std::round(n * (n_T / n)) lands exactly on n_T.
+			n = as.integer(self$get_n())
+			n_T = round(n * private$prob_T)
 			generate_permutations_ibcrd_cpp(
-				as.integer(self$get_n()),
+				n,
 				as.integer(r),
-				as.numeric(private$prob_T)
+				as.numeric(n_T / n)
 			)$w_mat
 		}
 	)

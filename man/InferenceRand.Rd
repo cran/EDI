@@ -5,10 +5,56 @@
 \title{Randomization-based Inference}
 \description{
 Abstract class for randomization-based inference.
+
+Randomization p-values count the observed allocation as one of the \eqn{B} finite
+reference draws, \eqn{(1 + b)/(1 + B)} per tail (two-sided: the smaller tail doubled,
+capped at 1), so they are exact and never 0; the realized allocation is never also one of
+the reference draws; see \code{compute_rand_two_sided_pval()}.
+
+For survival outcomes with left- or interval-censoring, a nonzero
+  \code{delta} shifts the censoring bounds \code{y_L} and \code{y_R} of the
+  treated exactly as it shifts exact times: multiplicatively by
+  \eqn{e^{\delta}}{exp(delta)} under the default \code{"log"} transform, so
+  bounds of 0 and \code{Inf} stay where they are.
+
+  The p-value always comes from randomization draws of the assignment vector
+  \eqn{w} from the design, for every response type including incidence on
+  matched-pair and Bernoulli designs. (Before EDI 1.0.5 such incidence designs
+  instead returned the Zhang exact combined test, which does not use the draws
+  and was markedly more conservative; it is still available explicitly through
+  the \code{type = "Zhang"} argument of classes that offer it.) Non-finite
+  reference statistics are dropped (for any \code{na.rm}) and \eqn{B} above is
+  the number of finite ones. At least \eqn{\max(10, \lfloor r/10 \rfloor)}{max(10, floor(r/10))} finite
+  reference statistics are required (10\% of the draws, and never fewer than
+  10), otherwise \code{NA} is returned.
+  A nonzero \code{delta} is not supported for incidence responses. \code{delta}
+  is a shift of the responses, not a value of the estimand: \code{delta = 0} is the
+  sharp null of no effect for every class, including ratio estimands (risk ratio
+  1, log risk ratio 0).
+}
+\references{
+Monte Carlo randomization p-value (v1.2.0-TODO-207; see \code{[PhipsonSmyth2010]}
+  in REFERENCES.md): Phipson, B. and Smyth, G. K. (2010). Permutation P-values should never
+  be zero: calculating exact P-values when permutations are randomly drawn.
+  \emph{Statistical Applications in Genetics and Molecular Biology}, 9(1), Article 39,
+  \doi{10.2202/1544-6115.1585}; also arXiv:1603.05766. The same rule is implemented by
+  \code{permp()} in the CRAN package statmod (\url{https://CRAN.R-project.org/package=statmod};
+  help page \url{https://search.r-project.org/CRAN/refmans/statmod/html/permp.html}).
+  Hemerik, J. and Goeman, J. (2017). Exact testing with random permutations.
+  \emph{TEST}, \doi{10.1007/s11749-017-0571-1}; arXiv:1411.7565.
+  Howes, M. (2023). Markov chain Monte Carlo significance tests. arXiv:2310.04924.
+  Fischer, L. and Ramdas, A. (2025). Sequential Monte-Carlo testing by betting.
+  \emph{Journal of the Royal Statistical Society Series B}, qkaf014,
+  \doi{10.1093/jrsssb/qkaf014}; arXiv:2401.07365.
+  Zeng, Z., Adjaho, C., Bucarey, A., Qin, C., Zhang, R., Hoban, P., Johari, R. and
+  Wager, S. (2026). Sequentially-rerandomized switchback experiments. arXiv:2604.02489.
+  Coppock, A. Randomization inference with ri2 (vignette of the CRAN package ri2,
+  \url{https://CRAN.R-project.org/package=ri2};
+  \url{https://alexandercoppock.com/ri2/articles/ri2_vignette.html}).
 }
 \keyword{internal}
-\section{Super class}{
-\code{\link[EDI:Inference]{Inference}} -> \code{InferenceRand}
+\section{Super classes}{
+\code{\link[EDI:Inference]{Inference}} -> \code{\link[EDI:InferenceResamplingCore]{InferenceResamplingCore}} -> \code{InferenceRand}
 }
 \section{Methods}{
 \subsection{Public methods}{
@@ -22,6 +68,7 @@ Abstract class for randomization-based inference.
 \if{html}{\out{<details><summary>+ inherited public methods from Inference</summary>
 <ul>
   <li><a href='../../EDI/html/Inference.html#method-Inference-capabilities'><code>Inference$capabilities()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-clear_randomization_cache'><code>Inference$clear_randomization_cache()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_confidence_interval'><code>Inference$compute_asymp_confidence_interval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_asymp_two_sided_pval'><code>Inference$compute_asymp_two_sided_pval()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-compute_estimate'><code>Inference$compute_estimate()</code></a></li>
@@ -31,15 +78,20 @@ Abstract class for randomization-based inference.
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_analysis_data'><code>Inference$get_analysis_data()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_covariates'><code>Inference$get_covariates()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_design_object'><code>Inference$get_design_object()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_estimand'><code>Inference$get_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_model_formula'><code>Inference$get_model_formula()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_reason'><code>Inference$get_nonestimable_reason()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_nonestimable_stage'><code>Inference$get_nonestimable_stage()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_optimization_alg'><code>Inference$get_optimization_alg()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_procedure_validity'><code>Inference$get_procedure_validity()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response'><code>Inference$get_response()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_response_type'><code>Inference$get_response_type()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_summary'><code>Inference$get_summary()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-get_supported_estimands'><code>Inference$get_supported_estimands()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-get_treatment'><code>Inference$get_treatment()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-initialize'><code>Inference$initialize()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-is_nonestimable'><code>Inference$is_nonestimable()</code></a></li>
+  <li><a href='../../EDI/html/Inference.html#method-Inference-set_estimand'><code>Inference$set_estimand()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_optimization_alg'><code>Inference$set_optimization_alg()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-set_seed'><code>Inference$set_seed()</code></a></li>
   <li><a href='../../EDI/html/Inference.html#method-Inference-supports'><code>Inference$supports()</code></a></li>
@@ -68,14 +120,34 @@ Abstract class for randomization-based inference.
     \describe{
       \item{\code{r}}{Number of randomization vectors. Default 501.}
       \item{\code{delta}}{The null difference. Default 0.}
-      \item{\code{transform_responses}}{Type of transformation. Default "none".}
+      \item{\code{transform_responses}}{Type of transformation. Default "none".
+Allowed values: \code{"none"} (the default), \code{"log"} and \code{"logit"}.
+Here \code{"none"} is an additive shift for every response type (unlike
+\code{compute_rand_two_sided_pval()}, which first resolves \code{"none"} to
+\code{"logit"} for proportion and \code{"log"} for count and survival responses).
+\code{"log"} multiplies the treated responses by \eqn{e^\delta}{exp(delta)}
+(counts are then rounded); \code{"logit"} adds \eqn{\delta} on the logit scale
+(see \code{zero_one_logit_clamp}). The value is not validated: the shared
+shift code treats any other string as an additive shift. With \code{delta = 0}
+no response is shifted, so the value does not change the result.}
       \item{\code{show_progress}}{Show progress bar. Default TRUE.}
-      \item{\code{permutations}}{Pre-computed permutations. Default NULL.}
+      \item{\code{permutations}}{Pre-computed permutations. Default NULL.
+\code{NULL} (the default) draws them from the design. Otherwise a list with
+element \code{w_mat}, a numeric \eqn{n \times r}{n x r} matrix of 0/1 assignment
+vectors (one column per draw, rows in subject order, 1 = treatment) with at least
+\code{r} columns, and optionally \code{m_mat}, a matching \eqn{n \times r}{n x r}
+matrix of block/match ids per draw (\code{NULL} otherwise). A bare matrix is not
+accepted. The draws are not validated (row count, 0/1 coding and column count are
+not checked), so they must come from the design's own randomization mechanism for
+the test to be valid.}
       \item{\code{debug}}{If \code{TRUE}, return a list with the distribution values and
 per-iteration diagnostics including error messages, warning messages, counts of each,
 and summary proportions for iterations with errors, warnings, and illegal (non-finite)
 values. Runs serially. Default \code{FALSE}.}
-      \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
+      \item{\code{zero_one_logit_clamp}}{Clamping distance from the 0/1 boundaries used by the
+\code{"logit"} response transform: responses are clamped to
+\code{[zero_one_logit_clamp, 1 - zero_one_logit_clamp]} before taking the logit,
+so exact 0 and 1 values stay finite. Default \code{.Machine$double.eps}.}
     }
     \if{html}{\out{</div>}}
   }
@@ -131,7 +203,8 @@ values. Runs serially. Default \code{FALSE}.}
   na.rm = TRUE,
   show_progress = TRUE,
   permutations = NULL,
-  zero_one_logit_clamp = .Machine$double.eps
+  zero_one_logit_clamp = .Machine$double.eps,
+  alternative = "two.sided"
 )}
     \if{html}{\out{</div>}}
   }
@@ -140,11 +213,69 @@ values. Runs serially. Default \code{FALSE}.}
     \describe{
       \item{\code{r}}{Number of randomization vectors.}
       \item{\code{delta}}{Null difference.}
-      \item{\code{transform_responses}}{Transformation.}
-      \item{\code{na.rm}}{Remove NAs.}
+      \item{\code{transform_responses}}{Transformation.
+Allowed values: \code{"none"} (the default), \code{"log"} and \code{"logit"}.
+\code{"none"} resolves by response type: an additive shift for continuous
+responses, \code{"logit"} for proportion and \code{"log"} for count and survival.
+\code{"log"} multiplies the treated responses by \eqn{e^\delta}{exp(delta)}
+(counts are then rounded); \code{"logit"} adds \eqn{\delta} on the logit scale
+(see \code{zero_one_logit_clamp}). The value is not validated: the shared
+shift code treats any other string as an additive shift. With \code{delta = 0}
+no response is shifted, so the value does not change the result.}
+      \item{\code{na.rm}}{Drop non-finite draws. Non-finite reference statistics
+(draws whose statistic is \code{NA}, \code{NaN} or infinite) are always dropped
+silently and the p-value is computed over the finite draws only;
+\code{na.rm = FALSE} does not change this (it must still be a flag). See
+Details for the minimum number of finite draws required.}
       \item{\code{show_progress}}{Show progress.}
-      \item{\code{permutations}}{Pre-computed permutations.}
-      \item{\code{zero_one_logit_clamp}}{The clamping amount for exact 0 and 1 values when logging}
+      \item{\code{permutations}}{Pre-computed permutations.
+\code{NULL} (the default) draws them from the design. Otherwise a list with
+element \code{w_mat}, a numeric \eqn{n \times r}{n x r} matrix of 0/1 assignment
+vectors (one column per draw, rows in subject order, 1 = treatment) with at least
+\code{r} columns, and optionally \code{m_mat}, a matching \eqn{n \times r}{n x r}
+matrix of block/match ids per draw (\code{NULL} otherwise). A bare matrix is not
+accepted. The draws are not validated (row count, 0/1 coding and column count are
+not checked), so they must come from the design's own randomization mechanism for
+the test to be valid. Random draws are used as they are. A full enumeration of
+the assignment space contains the realized allocation, which the rule below
+already counts once, so one column identical to the realized assignment is
+removed before counting (the p-value is then the exact enumeration p-value,
+\eqn{b/N} over all \eqn{N} allocations). That happens when the list has
+\code{enumeration = TRUE} (an error if the realized allocation is not among the
+first \code{r} columns), or, with \code{enumeration} absent, when the first
+\code{r} columns are pairwise distinct, all have the realized number of treated
+units, number \code{choose(n, n_T)} and \code{m_mat} is \code{NULL} (the whole
+complete-randomization support); \code{enumeration = FALSE} turns it off.}
+      \item{\code{zero_one_logit_clamp}}{Clamping distance from the 0/1 boundaries used by the
+\code{"logit"} response transform: responses are clamped to
+\code{[zero_one_logit_clamp, 1 - zero_one_logit_clamp]} before taking the logit,
+so exact 0 and 1 values stay finite. Default \code{.Machine$double.eps}.}
+      \item{\code{alternative}}{One of \code{"two.sided"} (default), \code{"greater"} or
+\code{"less"}. Let \eqn{B} be the number of finite reference statistics
+\eqn{T_0}, \eqn{b_{\ge}}{b_ge} the number with \eqn{T_0 \ge t} and
+\eqn{b_{\le}}{b_le} the number with \eqn{T_0 \le t}. The observed allocation
+counts as one draw, so each tail is \eqn{(1 + b)/(1 + B)}. The default
+doubles the smaller tail and caps at 1,
+\eqn{\min(1, 2(1 + \min(b_{\ge}, b_{\le}))/(1 + B))}{min(1, 2 (1 + min(b_ge, b_le)) / (1 + B))},
+which assumes a signed, roughly symmetric statistic; its smallest value is
+\eqn{2/(B + 1)}. For a non-negative, one-tailed-by-construction
+statistic (a squared difference, a chi-square or omnibus statistic, an
+absolute value) the doubled smaller tail is wrong -- it counts the
+uninformative lower tail as evidence -- so pass \code{"greater"}, which
+returns the upper-tail p-value \eqn{(1 + b_{\ge})/(1 + B)}{(1 + b_ge) / (1 + B)}
+(no doubling, smallest value \eqn{1/(B + 1)}); \code{"less"} returns
+\eqn{(1 + b_{\le})/(1 + B)}{(1 + b_le) / (1 + B)}. This is the exact Monte Carlo
+p-value of Phipson and Smyth (2010): with \eqn{B} independent draws from the
+design the test rejects a true sharp null with probability at most
+\eqn{\alpha}, and the p-value is never 0. (Before EDI 1.0.5 the rule was
+\eqn{b/B} with a floor of \eqn{2/B}, whose size was above \eqn{\alpha} by
+about \eqn{1/B}; v1.2.0-TODO-207.) A tie with \eqn{t} (within a relative
+tolerance) counts in both tails. The realized allocation is never counted
+twice: when the draws come from the design's own seed (no inference seed, or the
+same value), the first draw of that stream, which a seeded fixed design makes
+equal to its realized allocation, is skipped, and a supplied full enumeration has
+its copy removed (see \code{permutations}; v1.2.0-TODO-263). A later random draw
+that equals the realized allocation by chance is kept, as the rule requires.}
     }
     \if{html}{\out{</div>}}
   }

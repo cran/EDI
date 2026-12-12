@@ -6,6 +6,27 @@
 #' Legacy inference class. This class is retained for backwards compatibility
 #' and is not comprehensively tested by the package comprehensive-test harness.
 #'
+#' @details
+#' The standard error is the extended Robins (1988) variance estimator of
+#' Azriel, Krieger and Kapelner (2026, Equations 12-13): the per-block Robins
+#' bound plus a Jensen term. It is conservative only when blocks are large
+#' enough to estimate each block's success probabilities. With small blocks it
+#' is not: on matched pairs (block size 2) the per-block term is identically
+#' zero, and in a null simulation (n = 200, 100 pairs) the standard error was
+#' about 0.68 of the estimate's true standard deviation, giving a 5\% Wald test
+#' a size of about 0.14-0.18 and 95\% intervals about 86\% coverage. With
+#' blocks of about 10 or more it is conservative. For small blocks or matched
+#' pairs prefer \code{\link[EDI:InferenceIncidCMH]{InferenceIncidCMH}}, whose
+#' variance estimator is conservative in finite samples for any balanced
+#' design.
+#'
+#' @references
+#' Azriel, D., Krieger, A. M. and Kapelner, A. (2026). Optimal designs with
+#' robust inference for binary treatment effects. arXiv:2607.05768.
+#'
+#' Robins, J. M. (1988). Confidence intervals for causal parameters.
+#' \emph{Statistics in Medicine}, 7(7), 773-785.
+#'
 #' @examples
 #' seq_des = DesignSeqOneByOneRandomBlockSize$new(n = 20, response_type = 'incidence',
 #'   strata_cols = 'x1')
@@ -16,17 +37,27 @@
 #' seq_des$add_all_subject_responses(rbinom(20, 1, 0.5))
 #' inf = InferenceIncidExtendedRobins$new(seq_des)
 #' inf$compute_estimate()
+#' @eval rd_small_sample_section("InferenceIncidExtendedRobins")
 #' @export
 InferenceIncidExtendedRobins = define_inference_class(
 	classname = "InferenceIncidExtendedRobins",
 	inherit = Inference,
-	components = c("BayesianBootstrap", "Wald", "SimpleMeanDifference"),
+	components = c(
+		"RandomizationCI",
+		"RandomizationBootstrapCI",
+		"BayesianBootstrap",
+		"Jackknife",
+		"Wald",
+		"SimpleMeanDifference"
+	),
 	public = list(
 		#' @description Uses the randomization-CI layer's two-sided p-value contract
 		#'   (\code{InferenceRandCI}'s version, not \code{InferenceRand}'s): for
-		#'   incidence responses this dispatches to the Zhang exact randomization
-		#'   test where applicable rather than refusing outright, matching this
-		#'   class's pre-migration old-ladder behavior (it inherited from
+		#'   incidence responses it does not refuse outright; the default p-value
+		#'   comes from the randomization draws, and the Zhang exact randomization
+		#'   test is used only when \code{type = "Zhang"} is passed explicitly
+		#'   (where applicable). This matches this class's pre-migration
+		#'   old-ladder behavior of not refusing (it inherited from
 		#'   \code{InferenceAllSimpleAverageDiff}, whose own pin was already
 		#'   corrected to \code{InferenceRandCI} -- see that file's identical
 		#'   rationale). This class independently composes the same components
@@ -41,14 +72,23 @@ InferenceIncidExtendedRobins = define_inference_class(
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
 		#' @param alpha Numeric. Significance level (default 0.05).
 		compute_asymp_confidence_interval = function(alpha = 0.05){
-			private$get_standard_error()
+			# Found by the v1.0.6-TODO-327 sweep test
+			# (test-asymp-ci-and-pval-defined-for-every-supported-testing-type.R): on
+			# a fresh object this returned NA with no recorded reason, because only
+			# the SE was computed and beta_hat_T was still NULL. Compute the estimate
+			# first, and re-store the Robins SE as s_beta_hat_T (the cached branch of
+			# get_standard_error() returns it without doing so).
+			if (is.null(private$cached_values$beta_hat_T)) self$compute_estimate(estimate_only = TRUE)
+			private$cached_values$s_beta_hat_T = private$get_standard_error()
 			private$compute_z_or_t_ci_from_s_and_df(alpha)
 		},
 		#' @description Uses the shared asymptotic two-sided p-value contract; see
 		#'   \code{\link[EDI:InferenceAsymp]{InferenceAsymp}}.
 		#' @param delta Numeric. Null treatment effect value (default 0).
 		compute_asymp_two_sided_pval = function(delta = 0){
-			private$get_standard_error()
+			# See compute_asymp_confidence_interval().
+			if (is.null(private$cached_values$beta_hat_T)) self$compute_estimate(estimate_only = TRUE)
+			private$cached_values$s_beta_hat_T = private$get_standard_error()
 			private$compute_z_or_t_two_sided_pval_from_s_and_df(delta)
 		},
 		#' @description Initialize Extended Robins blocked-design incidence inference.
@@ -59,7 +99,6 @@ InferenceIncidExtendedRobins = define_inference_class(
 		initialize = function(des_obj, model_formula = NULL, verbose = FALSE){
 			stop_if_design_incompatible(private$design_compatibility_reason, des_obj, list(
 				extended_robins_requires_blocking_design = "InferenceIncidExtendedRobins requires a blocking design with equal block sizes and even allocation.",
-				extended_robins_requires_even_allocation = "InferenceIncidExtendedRobins requires a blocking design with even allocation.",
 				extended_robins_requires_equal_block_sizes = "InferenceIncidExtendedRobins requires a blocking design with equal block sizes."
 			))
 
@@ -74,11 +113,13 @@ InferenceIncidExtendedRobins = define_inference_class(
 	),
 	private = list(
 		requires_blocking_design = function() TRUE,
+		# Even allocation is declared through the registry (TODO-183), enforced
+		# by the Inference root and filtered on by discovery.
+		requires_even_allocation = function() TRUE,
 		# Discovery-time counterpart of initialize()'s design-structure stop()s
-		# above (even allocation; equal block sizes) -- requires_blocking_design
-		# = TRUE above already covers "blocking or not" generically, but even
-		# allocation and equal block sizes are structure requirements neither
-		# that flag nor infer_inference_response_types() has vocabulary for.
+		# above (blocking; equal block sizes) -- requires_blocking_design = TRUE
+		# already covers "blocking or not" generically, but equal block sizes is
+		# a structure requirement no registry flag has vocabulary for.
 		# Self/private-free so it's safe to call unbound against a candidate
 		# des_obj before construction (a non-blocking des_obj is already
 		# filtered out by requires_blocking_design before this would run, but
@@ -88,9 +129,6 @@ InferenceIncidExtendedRobins = define_inference_class(
 		design_compatibility_reason = function(des_obj){
 			if (!isTRUE(des_obj$is_blocking_design())) {
 				return("extended_robins_requires_blocking_design")
-			}
-			if (!isTRUE(des_obj$get_prob_T() == 0.5)) {
-				return("extended_robins_requires_even_allocation")
 			}
 			block_sizes = as.integer(table(des_obj$get_block_ids()))
 			if (length(block_sizes) > 1L && any(block_sizes != block_sizes[1L])) {

@@ -25,6 +25,8 @@ InferenceExtBcaBootstrapCI = list(
 	public = list(),
 	private = list(
 		# Shared BCa confidence-interval math (Efron 1987; Efron & Tibshirani 1993).
+		# `strata` (v1.0.6-TODO-231): the stratum of each element of `jack` when the jackknife is
+		# the stratified one (see edi_jackknife_acceleration()), else NULL.
 		# `jack` must already be the finite jackknife replicate distribution (length >= 2);
 		# callers are responsible for sourcing it (plain vs. Bayesian jackknife) and for
 		# handling the "too few jackknife replicates" case themselves, since that failure
@@ -33,14 +35,16 @@ InferenceExtBcaBootstrapCI = list(
 		# "unstable_bias_or_acceleration") -- the caller supplies `reason_prefix` so the
 		# cached nonestimable-reason string matches its own family's existing vocabulary
 		# ("bootstrap_bca_..." vs "bayesian_bootstrap_bca_...").
-		bca_ci_core = function(boot_distr, alpha, est, jack, reason_prefix, on_failure){
-			p_less = mean(boot_distr < est)
-			p_less = pmin(1 - .Machine$double.eps, pmax(.Machine$double.eps, p_less))
-			z0 = stats::qnorm(p_less)
-			jack_bar = mean(jack)
-			num = sum((jack_bar - jack)^3)
-			den = 6 * (sum((jack_bar - jack)^2)^(3/2))
-			a = if (is.finite(den) && den > 0) num / den else 0
+		# Mid-rank bootstrap CDF at x: ties count half. With a discrete bootstrap
+		# distribution (medians, quantiles, counts) many replicates equal est exactly, and
+		# the strict mean(boot < est) biases z0 negative (Efron & Tibshirani 1993, 14.3).
+		bca_midrank_cdf = function(boot_distr, x){
+			p = mean(boot_distr < x) + 0.5 * mean(boot_distr == x)
+			pmin(1 - .Machine$double.eps, pmax(.Machine$double.eps, p))
+		},
+		bca_ci_core = function(boot_distr, alpha, est, jack, reason_prefix, on_failure, strata = NULL){
+			z0 = stats::qnorm(private$bca_midrank_cdf(boot_distr, est))
+			a = edi_jackknife_acceleration(jack, strata)
 			if (!is.finite(z0) || !is.finite(a) || abs(z0) > 2.5 || abs(a) > 1) {
 				return(on_failure(paste0(reason_prefix, "unstable_bias_or_acceleration")))
 			}
@@ -65,14 +69,9 @@ InferenceExtBcaBootstrapCI = list(
 		# Shared BCa two-sided p-value math -- see bca_ci_core() above for the shared
 		# bias-correction (z0) / acceleration (a) derivation; this additionally maps a
 		# tested null value `delta` through the same adjustment to get a two-sided p-value.
-		bca_pval_core = function(boot_distr, est, delta, jack, reason_prefix, on_failure){
-			p_less = mean(boot_distr < est)
-			p_less = pmin(1 - .Machine$double.eps, pmax(.Machine$double.eps, p_less))
-			z0 = stats::qnorm(p_less)
-			jack_bar = mean(jack)
-			num = sum((jack_bar - jack)^3)
-			den = 6 * (sum((jack_bar - jack)^2)^(3/2))
-			a = if (is.finite(den) && den > 0) num / den else 0
+		bca_pval_core = function(boot_distr, est, delta, jack, reason_prefix, on_failure, strata = NULL){
+			z0 = stats::qnorm(private$bca_midrank_cdf(boot_distr, est))
+			a = edi_jackknife_acceleration(jack, strata)
 			if (!is.finite(z0) || !is.finite(a) || abs(z0) > 2.5 || abs(a) > 1) {
 				return(on_failure(paste0(reason_prefix, "unstable_bias_or_acceleration")))
 			}
@@ -86,20 +85,34 @@ InferenceExtBcaBootstrapCI = list(
 			if (any(!is.finite(adj_ci)) || any(adj_ci <= 2 * prob_eps) || any(adj_ci >= 1 - 2 * prob_eps)) {
 				return(on_failure(paste0(reason_prefix, "adjustment_on_boundary")))
 			}
-			p_delta = mean(boot_distr < delta)
-			p_delta = pmin(1 - .Machine$double.eps, pmax(.Machine$double.eps, p_delta))
-			z_delta = stats::qnorm(p_delta)
+			# v1.0.6-TODO-75 / v1.0.6-TODO-114: when delta cannot be reached by any BCa interval the
+			# p-value is the smallest one this B can report, not NA. The BCa p-value is the alpha at
+			# which a BCa endpoint equals delta. The endpoint for tail level z is
+			#   z_end = z0 + (z0 + z) / (1 - a (z0 + z))   (in normal-score space of the bootstrap CDF),
+			# which never leaves the bootstrap support [min, max] (its quantile is taken from the
+			# draws) and, for a != 0, never crosses z0 - 1/a. So (i) a delta outside the bootstrap
+			# support, and (ii) a delta with 1 + a (z_delta - z0) <= 0, lies outside every BCa interval
+			# at every level: the exact BCa p-value is below anything B draws can resolve. We report
+			# the 2/B floor that the percentile, symmetric and studentized types report in the same
+			# situation. The old code clamped the CDF to machine epsilon (qnorm = -8.1), tripped the
+			# |adj_z| > 8 check and returned NA silently. A large finite |adj_z| on the monotone
+			# branch is likewise just a far-tail delta, so it also gets the floor.
+			p_floor = 2 / length(boot_distr)
+			F_delta = mean(boot_distr < delta) + 0.5 * mean(boot_distr == delta)
+			if (F_delta <= 0 || F_delta >= 1) return(p_floor)
+			z_delta = stats::qnorm(F_delta)
 			s = z_delta - z0
 			denom = 1 + a * s
-			if (!is.finite(denom) || abs(denom) < sqrt(.Machine$double.eps)) {
+			if (!is.finite(denom)) {
 				return(on_failure(paste0(reason_prefix, "unstable_bias_or_acceleration")))
 			}
+			if (denom <= sqrt(.Machine$double.eps)) return(p_floor)
 			adj_z = s / denom - z0
-			if (!is.finite(adj_z) || abs(adj_z) > 8) {
+			if (!is.finite(adj_z)) {
 				return(on_failure(paste0(reason_prefix, "adjustment_on_boundary")))
 			}
-			p_raw = min(1, 2 * min(stats::pnorm(adj_z), 1 - stats::pnorm(adj_z)))
-			min(1, max(2 / length(boot_distr), p_raw))
+			p_raw = min(1, 2 * min(stats::pnorm(adj_z), stats::pnorm(-adj_z)))
+			min(1, max(p_floor, p_raw))
 		}
 	)
 )
